@@ -469,7 +469,8 @@ def test_preview_composites_facecam_circle_and_shorts_canvas(fakes, ready_projec
         key = storage.new_key(p.id, "mp4")
         path = storage.path(key)
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
-                        f"color=c=white:size=640x360:rate=30:duration={DURATION / 1000}", "-pix_fmt", "yuv420p",
+                        f"color=c=white:size=640x360:rate=30:duration={DURATION / 1000}",
+                        "-vf", "drawbox=c=black:t=fill:enable='gte(t,3.5)'", "-pix_fmt", "yuv420p",
                         "-c:v", "libx264", "-preset", "ultrafast", str(path)], check=True)  # fmt: skip
         db.add(Asset(project_id=p.id, kind=AssetKind.facecam_final, storage_key=key, sha256="x", size=1,
                      mime="video/mp4", meta={"duration_ms": DURATION}))  # fmt: skip
@@ -486,16 +487,24 @@ def test_preview_composites_facecam_circle_and_shorts_canvas(fakes, ready_projec
         p = db.get(Project, _uuid.UUID(pid))
         cx, cy, dia = facecam_geometry(style.canvas(style.active(db), p), 1280, 720)
         prev = storage.path(latest_asset(db, p.id, "preview").storage_key)
-    raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", "3.0", "-i", str(prev), "-frames:v", "1",  # noqa: S603, S607
-                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout  # fmt: skip
 
-    def px(x: float, y: float) -> tuple[int, ...]:
+    def frame(t: str) -> bytes:
+        return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", t, "-i", str(prev), "-frames:v", "1",  # noqa: S603, S607
+                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout  # fmt: skip
+
+    def px(raw: bytes, x: float, y: float) -> tuple[int, ...]:
         i = (int(y) * 1280 + int(x)) * 3
         return tuple(raw[i : i + 3])
 
-    inside, corner = px(cx, cy), px(cx - dia / 2 + 3, cy - dia / 2 + 3)
+    raw = frame("3.0")
+    inside, corner = px(raw, cx, cy), px(raw, cx - dia / 2 + 3, cy - dia / 2 + 3)
     # a plain white camera: its square corner must be cut away (on every frame, not just the first)
     assert min(inside) > 200 and max(corner) < 60, (inside, corner)
+    rim_y = cy - dia / 2 - 1  # the light rim just outside the circle
+    assert min(px(raw, cx, rim_y)) > 80, px(raw, cx, rim_y)
+    # the camera goes black at 3.5 s (camera off during a screen demo): no circle, no rim, just the background
+    off = frame("4.5")
+    assert max(px(off, cx, rim_y)) < 60 and max(px(off, cx, cy)) < 60, (px(off, cx, rim_y), px(off, cx, cy))
 
     c.post(f"/api/projects/{pid}/generate", json={}, headers=h)
     build_preview(pid)

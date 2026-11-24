@@ -759,10 +759,14 @@ def render(short_id: str) -> None:
                 cam = latest_asset(db, p.id, AssetKind.facecam_final)
                 with_face = cam is not None and storage.exists(cam.storage_key)
                 if with_face:
+                    from app.services.assembly.preview import camera_off, visible_when
+
+                    # no face box while the camera is off (black): the panel shows through instead
+                    on = visible_when(camera_off(cam), clip.start_ms / 1000)
                     inputs += [*at, "-i", str(storage.path(cam.storage_key))]
                     graph += (f";[4:v]scale={FACE_W}:{FACE_H}:force_original_aspect_ratio=increase,"
                               f"crop={FACE_W}:{FACE_H},fps={p.fps},setpts=PTS-STARTPTS[face];"
-                              f"[base][face]overlay={FACE_X}:{FACE_Y}:eof_action=repeat[withface]")  # fmt: skip
+                              f"[base][face]overlay={FACE_X}:{FACE_Y}:eof_action=repeat{on}[withface]")  # fmt: skip
                 cur = "withface" if with_face else "base"
                 # the context line: the premise the narration assumes, on screen for the first seconds
                 ctx_line = (clip.meta or {}).get("context_line", "")

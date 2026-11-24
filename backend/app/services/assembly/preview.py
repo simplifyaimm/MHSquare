@@ -9,8 +9,11 @@ The full-quality single render + FCPXML/SRT exports are phase 7. Frame counts co
 timeline positions so shot boundaries never drift against the audio.
 """
 
+import json
 import logging
 import os
+import re
+import subprocess
 import tempfile
 import uuid
 import zlib
@@ -292,11 +295,12 @@ def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: i
             "-i",
             str(ring),
         ]
+        on = visible_when(camera_off(cam))  # no circle while the camera is off
         chains += [
             f"[1:v]crop='min(iw,ih)':'min(iw,ih)',scale={d}:{d},format=yuva420p[c0]",
             "[c0][2:v]alphamerge[cam]",
-            f"[{last}][3:v]overlay={int(cx - size / 2)}:{int(cy - size / 2)}:shortest=1[v1]",
-            f"[v1][cam]overlay={int(cx - d / 2)}:{int(cy - d / 2)}:eof_action=pass[v2]",
+            f"[{last}][3:v]overlay={int(cx - size / 2)}:{int(cy - size / 2)}:shortest=1{on}[v1]",
+            f"[v1][cam]overlay={int(cx - d / 2)}:{int(cy - d / 2)}:eof_action=pass{on}[v2]",
         ]
         last = "v2"
     if not chains:
@@ -305,6 +309,34 @@ def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: i
     _ffmpeg(*inputs, "-filter_complex", ";".join(chains), "-map", f"[{last}]", "-an", "-c:v", "libx264",
             "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p", str(out))  # fmt: skip
     return out
+
+
+BLACK_RE = re.compile(r"black_start:([\d.]+) black_end:([\d.]+)")
+
+
+def camera_off(cam) -> list[tuple[float, float]]:
+    """Stretches (s) where the face-cam picture is black (camera off, e.g. during a screen demo), detected once
+    per recording and cached. The face overlay is hidden there instead of showing an empty black disc."""
+    storage = get_storage()
+    cache = storage.root / "cache" / "camera_off" / f"{cam.id}.json"
+    if cache.exists():
+        return [tuple(r) for r in json.loads(cache.read_text())]
+    res = subprocess.run(["ffmpeg", "-nostdin", "-i", str(storage.path(cam.storage_key)), "-an", "-vf",
+                          "blackdetect=d=0.5:pix_th=0.08", "-f", "null", "-"],
+                         capture_output=True, text=True, check=False)  # fmt: skip
+    ranges = [(float(a), float(b)) for a, b in BLACK_RE.findall(res.stderr)]
+    if res.returncode == 0:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(ranges))
+    return ranges
+
+
+def visible_when(ranges: list[tuple[float, float]], shift: float = 0.0) -> str:
+    """An ffmpeg `enable` expression: on except in these camera-off ranges (shifted into the output's clock)."""
+    if not ranges:
+        return ""
+    off = "+".join(f"between(t,{a - shift:.3f},{b - shift:.3f})" for a, b in ranges)
+    return f":enable='not({off})'"
 
 
 def facecam_geometry(cv: style.Canvas, W: int, H: int) -> tuple[float, float, int]:  # noqa: N803
