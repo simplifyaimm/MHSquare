@@ -400,12 +400,35 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str, fra
         x0, y0, x1, y1 = SHORT_PHOTO_BOX
         person = Image.open(person_png).convert("RGBA")
         person = strip_frame_ring(_frame(person.crop(person.getbbox() or (0, 0, *person.size)), framing))
-        ph = round(H * (y1 - y0 + 0.03))
-        person = person.resize((round(person.width * ph / person.height), ph), Image.LANCZOS)
-        # the face (the cut-out's centre) at ~78% of the width, as in the reference; whatever of a wide cut-out
-        # (spread arms) would reach over the cards on the left is trimmed with a soft edge
-        centre = 0.72 if (framing or "").lower().startswith("close") else 0.78  # a close-up face is wider
-        x = round(W * centre - person.width / 2)
+        close = (framing or "").lower().startswith("close")
+        # size by the HEAD (the top of the cut-out — spread arms make the whole cut-out wide): the face is the same
+        # size for the same framing on every cover and always fits the photo column
+        head = person.getchannel("A").crop(
+            (0, 0, person.width, max(1, round(person.height * (0.35 if close else 0.22))))
+        )
+        hb = head.point(lambda v: 255 if v > 128 else 0).getbbox() or (0, 0, person.width, 1)
+        # fill the photo column from just under the label band down to the bottom strip, as in the reference, but
+        # never with a face wider than the framing allows (it would be cut by the column edges)
+        cap = 0.52 if close else 0.46 if (framing or "").lower().startswith("mid") else 0.40
+        y_top = round(H * (0.16 if close else 0.15))
+        bottom = round(H * y1)
+        head_w = max(1, hb[2] - hb[0])
+        scale = min((bottom - y_top) / person.height, W * cap / head_w)
+        scale = max(scale, W * 0.30 / head_w)  # …and never a tiny face
+        person = person.resize((round(person.width * scale), round(person.height * scale)), Image.LANCZOS)
+        ph = person.height
+        face_x = (hb[0] + hb[2]) / 2 * scale  # the face at ~76% of the width, as in the reference
+        if y_top + ph > bottom:
+            person = person.crop((0, 0, person.width, bottom - y_top))
+            ph = person.height
+            fade_h = round(ph * 0.14)
+            ramp = (
+                Image.linear_gradient("L").rotate(180).resize((person.width, fade_h))
+            )  # 255 → 0, top → bottom
+            mask = Image.new("L", person.size, 255)
+            mask.paste(ramp, (0, ph - fade_h))
+            person.putalpha(ImageChops.multiply(person.getchannel("A"), mask))
+        x = round(W * 0.76 - face_x)
         left = round(W * (x0 - 0.01))
         if x < left:
             person = person.crop((left - x, 0, person.width, person.height))
@@ -417,7 +440,7 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str, fra
             mask = Image.new("L", person.size, 255)
             mask.paste(edge, (0, 0))
             person.putalpha(ImageChops.multiply(person.getchannel("A"), mask))
-        y = round(H * y1) - ph
+        y = y_top  # head near the top; a shorter photo ends in its own soft fade above the strip
         person = person.crop((0, 0, min(person.width, W - x), person.height))
         rgb = tuple(int(accent.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4))
         glow = Image.new("RGBA", person.size, (*rgb, 0))
