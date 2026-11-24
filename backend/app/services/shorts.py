@@ -97,8 +97,21 @@ class Pick(BaseModel):
     cover: dict = Field(
         default_factory=dict
     )  # the cover concept (headline, highlight, subline, points, visual)
+    cover_plan: dict = Field(default_factory=dict)  # art direction: accent, framing, variation, expression
     score: float = 5.0
     why: str = ""
+
+    @field_validator("cover_plan", mode="before")
+    @classmethod
+    def _cover_plan(cls, v: object) -> dict:
+        if not isinstance(v, dict):
+            return {}
+        accent = str(v.get("accent") or "").strip().lower()
+        framing = str(v.get("framing") or "").strip().lower()
+        framing = next((f for f in FRAMINGS if framing.startswith(f[:4])), "")
+        return {"accent": accent if accent in ACCENTS else "", "framing": framing,
+                "layout_variation": _clip(v.get("layout_variation"), 200),
+                "expression": _clip(v.get("expression"), 120), "pose_gesture": _clip(v.get("pose_gesture"), 120)}  # fmt: skip
 
     @field_validator("hook", mode="before")
     @classmethod
@@ -191,6 +204,14 @@ For each clip write:
 - pinned_comment: one question that invites replies (experience, stack, which part to go deeper on)
 - cover: {{"headline": "2–6 words, the concrete thing", "highlight": "word(s) in the accent colour",
   "subline": "the developer payoff", "points": ["3–4 short points"], "visual": "one topic-specific diagram idea"}}
+- cover_plan (art direction; the covers sit side by side in a grid, so they must vary yet read as one channel):
+  accent: ONE colour per series (every part identical, so a series reads as a block); standalones take the colour
+  of their kind. Pick from {accents} — e.g. career/growth claims red, tools/frameworks purple, concepts blue.
+  framing: "close-up" (emotion, reassurance), "mid" (confident claim), "wide" (gestures, numbered content); never
+  the same framing on consecutive days. expression + pose_gesture: follow the hook (questioning for a problem,
+  calm half-smile for reassurance, counting fingers for numbered content; never shocked or a fake grin).
+  layout_variation: ONE small change (photo slightly larger, an accent glow shaped like the topic behind the photo,
+  3 cards instead of 4) — never move the text column or change the type.
 - day: posting order (1 = first); series parts on consecutive days; the strongest identity hook first
 - score: 1–10 standalone strength; why: one short reason
 Voice: no hype, no clickbait, no invented numbers, English only.
@@ -198,7 +219,36 @@ Voice: no hype, no clickbait, no invented numbers, English only.
 Reply with ONLY JSON: {{"shorts": [{{"from": 6, "to": 16, "series": null, "day": 1, "context_line": "...",
 "hook": "...", "title": "...", "description": "...", "hashtags": ["#..."], "pinned_comment": "...",
 "cover": {{"headline": "...", "highlight": "...", "subline": "...", "points": ["..."], "visual": "..."}},
-"score": 8, "why": "..."}}]}}"""
+"cover_plan": {{"accent": "#3a86ff", "framing": "wide", "expression": "...", "pose_gesture": "...",
+"layout_variation": "..."}}, "score": 8, "why": "..."}}]}}"""
+
+# Cover accents: readable on the dark cover, distinct from each other in a grid. One per series.
+ACCENTS = ("#3a86ff", "#48cae4", "#e63946", "#9d4edd", "#f4a261", "#2ec4b6")
+FRAMINGS = ("close-up", "mid", "wide")
+
+
+def art_direction(rows: list[dict]) -> None:
+    """The planner's cover art direction made consistent, in posting order (in place): one accent per series (the
+    first part's), a colour for every Short, and no two consecutive days with the same framing."""
+    series_accent: dict[str, str] = {}
+    prev_framing, prev_accent = "", ""
+    for r in rows:
+        cp = dict((r.get("meta") or {}).get("cover_plan") or {})
+        accent = cp.get("accent") or ""
+        if r.get("series"):
+            accent = series_accent.setdefault(r["series"].lower(), accent or _next(ACCENTS, prev_accent))
+        elif not accent:
+            accent = _next(ACCENTS, prev_accent)
+        framing = cp.get("framing") or ""
+        if not framing or framing == prev_framing:
+            framing = _next(FRAMINGS, prev_framing or framing)
+        cp.update(accent=accent, framing=framing)
+        r.setdefault("meta", {})["cover_plan"] = cp
+        prev_framing, prev_accent = framing, accent
+
+
+def _next(options: tuple[str, ...], current: str) -> str:
+    return options[(options.index(current) + 1) % len(options)] if current in options else options[0]
 
 
 def _ts(ms: int) -> str:
@@ -261,7 +311,8 @@ def normalise(picks: list[Pick], shots: list[Shot], taken: list[tuple[int, int]]
                         "hook": pk.hook, "title": title, "description": desc[:4900], "hashtags": tags,
                         "score": pk.score, "why": _clip(pk.why, 300),
                         "meta": {"context_line": pk.context_line, "pinned_comment": pk.pinned_comment,
-                                 "cover": pk.cover}})  # fmt: skip
+                                 "cover": pk.cover, "cover_plan": pk.cover_plan}})  # fmt: skip
+    art_direction(out)
     return out
 
 
@@ -283,7 +334,8 @@ def plan(project_id: str) -> None:
                     f"narration)\n{timeline(shots)}")  # fmt: skip
             cfg = routing.load()
             text, res = llm.chat(cfg.planner.model, [{"role": "user", "content": user}],
-                                 system=PLAN_SYSTEM.format(brand=b.get("name", ""), tagline=b.get("tagline", "")),
+                                 system=PLAN_SYSTEM.format(brand=b.get("name", ""), tagline=b.get("tagline", ""),
+                                                           accents=", ".join(ACCENTS)),
                                  fallbacks=cfg.planner.fallbacks, max_tokens=16000, temperature=0.4)  # fmt: skip
             picks = []
             for it in extract_json(text).get("shorts", []):

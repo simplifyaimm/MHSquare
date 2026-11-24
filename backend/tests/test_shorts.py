@@ -266,6 +266,33 @@ def test_pick_keeps_context_line_cover_and_pinned_comment():
     assert row["meta"]["context_line"].startswith("AI interview Q") and row["meta"]["cover"]["headline"]
 
 
+def test_cover_art_direction_is_planned_and_made_consistent():
+    """Every planned Short gets a cover plan: one accent per series, a palette colour each, varied framing."""
+
+    def plan_of(cp):
+        base = {"from": 0, "to": 2, "hook": "h", "title": "t"}
+        return SH.Pick.model_validate({**base, "cover_plan": cp}).cover_plan
+
+    def art(a, b, series, accent, framing, day):
+        cp = plan_of({"accent": accent, "framing": framing, "layout_variation": "glow"})
+        return pick(a, b, 6, series).model_copy(update={"day": day, "cover_plan": cp})
+
+    raw = plan_of({"accent": "#FF00FF", "framing": "Close-up shot", "junk": 1})
+    assert raw["accent"] == "" and raw["framing"] == "close-up" and "junk" not in raw  # off-palette: dropped
+    out = SH.normalise([art(0, 2, "Skills", "#48cae4", "wide", 1),
+                        art(4, 6, "Skills", "#e63946", "wide", 2),  # a series never changes colour
+                        art(8, 10, None, "#bogus", "mid", 3),  # no valid colour → one from the palette
+                        art(12, 14, None, "#9d4edd", "mid", 4)], SHOTS)  # fmt: skip
+    plans = [o["meta"]["cover_plan"] for o in out]
+    assert plans[0]["accent"] == plans[1]["accent"] == "#48cae4"
+    assert all(p_["accent"] in SH.ACCENTS for p_ in plans) and plans[3]["accent"] == "#9d4edd"
+    framings = [p_["framing"] for p_ in plans]
+    assert all(f in SH.FRAMINGS for f in framings)
+    assert all(x != y for x, y in zip(framings, framings[1:], strict=False))  # no framing twice in a row
+    assert plans[0]["layout_variation"] == "glow"
+    assert "#9d4edd" in SH.PLAN_SYSTEM.format(brand="b", tagline="t", accents=", ".join(SH.ACCENTS))
+
+
 def test_short_cover_prompt_and_photo_compositing(tmp_path):
     from PIL import Image
 
