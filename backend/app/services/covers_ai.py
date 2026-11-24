@@ -448,13 +448,24 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str, fra
         glow.putalpha(a.point(lambda v: int(v * 0.7)))
         canvas.alpha_composite(glow, (x, y))
         canvas.alpha_composite(person, (x, y))
+        # the design's bright text where the column meets the photo goes back ON TOP: a headline the model ran a
+        # little long ("Code Execute|s") stays readable instead of disappearing behind the shoulder
+        design_img = _fit(Image.open(io.BytesIO(design)).convert("RGB"), W, H)
+        box = (round(W * 0.40), round(H * 0.08), round(W * 0.68), round(H * y1))
+        text = (
+            design_img.crop(box)
+            .convert("L")
+            .point(lambda v: 255 if v > 165 else 0)
+            .filter(ImageFilter.MaxFilter(3))
+        )
+        canvas.paste(design_img.crop(box).convert("RGBA"), box[:2], text)
     buf = io.BytesIO()
     canvas.convert("RGB").save(buf, "JPEG", quality=90, optimize=True)
     return buf.getvalue()
 
 
 def draw_short_cover(cover: dict, eyebrow: str, part: str, project: Project, profile, person_png: Path | None,
-                     accent: str | None = None, framing: str = "mid", variation: str = "") -> tuple[bytes, float, str]:  # fmt: skip
+                     accent: str | None = None, framing: str = "mid", variation: str = "", design_out: Path | None = None) -> tuple[bytes, float, str]:  # fmt: skip
     """`accent`: the series colour (one per series, so a series reads as a block in the grid); `framing`:
     close-up / mid / wide crop of the photo; `variation`: one small layout touch for this cover."""
     accent = accent if accent and re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else style.accent(profile, project)
@@ -473,6 +484,11 @@ def draw_short_cover(cover: dict, eyebrow: str, part: str, project: Project, pro
             best = (img, busy)
         if busy <= ZONE_BUSY_MAX:
             break
+    if (
+        design_out is not None
+    ):  # kept so the cover can be recomposed (new photo, placement) without a new drawing
+        design_out.parent.mkdir(parents=True, exist_ok=True)
+        design_out.write_bytes(best[0])
     return compose_short_cover(best[0], person_png, accent, framing), cost, alias
 
 

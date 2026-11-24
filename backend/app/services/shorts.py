@@ -854,6 +854,7 @@ def make_cover(short_id: str) -> None:
             jpg, cost, alias = AI.draw_short_cover(
                 cover, _clip(eyebrow, 32).upper(), part, p, profile, person, accent=plan.get("accent"),
                 framing=plan.get("framing", "mid"), variation=plan.get("layout_variation", ""),
+                design_out=storage.root / "cache" / "short_covers" / f"{clip.id}.png",
             )  # fmt: skip
             cost += cost_pick
             old = db.get(Asset, meta["cover_asset_id"]) if meta.get("cover_asset_id") else None
