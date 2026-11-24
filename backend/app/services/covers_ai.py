@@ -13,6 +13,7 @@ Why this split:
 import io
 import json
 import logging
+import re
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -330,21 +331,21 @@ def short_cover_prompt(cover: dict, eyebrow: str, part: str, accent: str, handle
     x0, y0, x1, y1 = (round(v * 100) for v in SHORT_PHOTO_BOX)
     return (
         "Design a premium vertical 9:16 cover (YouTube Shorts / Instagram Reels) for a developer-education channel. "
-        "Dark near-black background with subtle red light and depth, crisp neon accents, premium and modern, very "
+        f"Dark near-black background with subtle {accent}-tinted light and depth, crisp neon accents, premium and modern, very "
         "high contrast, readable as a small thumbnail. Spell every text EXACTLY as given; no other words, no "
-        f'watermark.\n\nTOP: a red-outlined rounded pill at the top-left with a red dot: "{eyebrow}"'
+        f'watermark.\n\nTOP: a {accent}-outlined rounded pill at the top-left with a {accent} dot: "{eyebrow}"'
         + (f', and a bold solid {accent} label "{part}" next to it' if part else "")
         + f'; at the top-right in clean white text: "{handle}".\n\n'
         f"LEFT COLUMN (the left 46% of the width; no text may run past it — wrap or shorten lines instead): a huge heavy condensed headline, slightly italic, on 2–3 lines: "
-        f'"{headline}" — the words "{hl}" sit on a solid {accent} block (white text) with a short red underline '
+        f'"{headline}" — the words "{hl}" sit on a solid {accent} block (white text) with a short {accent} underline '
         f'swoosh below; then a subline with a thick {accent} bar on its left: "{cover.get("subline", "")}" (the last '
         f"words in {accent}); then {len(cards)} stacked rounded cards, each with a thin coloured outline and glow: "
         + "; ".join(cards)
-        + ".\n\nBOTTOM (full width, near the bottom): a rounded dark strip of 4–5 small icon tiles joined by red "
+        + f".\n\nBOTTOM (full width, near the bottom): a rounded dark strip of 4–5 small icon tiles joined by {accent} "
         f"arrows, illustrating this idea: {cover.get('visual', '')}. Each tile has a 1–2 word label (a concrete "
         "noun such as Data, Model, API, Java app — never a phrase from this description, never words like 'split "
         f"screen'); the last tile is highlighted in {accent}.\n"
-        f'FOOTER: a thin red line, then "{handle}" at the bottom-left and "{tagline}" at the bottom-right '
+        f'FOOTER: a thin {accent} line, then "{handle}" at the bottom-left and "{tagline}" at the bottom-right '
         f"(the second half of the tagline in {accent}).\n\n"
         f"RIGHT SIDE, from {x0}% to {x1}% of the width and {y0}% to {y1}% of the height: keep it EMPTY — only the dark "
         f"background with a soft {accent} glow. No person, no text, no cards there (the presenter's photo is placed "
@@ -389,7 +390,7 @@ def strip_frame_ring(person):
     return person
 
 
-def compose_short_cover(design: bytes, person_png: Path | None, accent: str) -> bytes:
+def compose_short_cover(design: bytes, person_png: Path | None, accent: str, framing: str = "mid") -> bytes:
     """The AI design at 1080×1920 + the creator's real photo, large on the right, standing behind the bottom strip."""
     from PIL import Image, ImageChops, ImageFilter
 
@@ -397,12 +398,14 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str) -> 
     canvas = _fit(Image.open(io.BytesIO(design)).convert("RGB"), W, H).convert("RGBA")
     if person_png is not None:
         x0, y0, x1, y1 = SHORT_PHOTO_BOX
-        person = strip_frame_ring(Image.open(person_png).convert("RGBA"))
+        person = Image.open(person_png).convert("RGBA")
+        person = strip_frame_ring(_frame(person.crop(person.getbbox() or (0, 0, *person.size)), framing))
         ph = round(H * (y1 - y0 + 0.03))
         person = person.resize((round(person.width * ph / person.height), ph), Image.LANCZOS)
         # the face (the cut-out's centre) at ~78% of the width, as in the reference; whatever of a wide cut-out
         # (spread arms) would reach over the cards on the left is trimmed with a soft edge
-        x = round(W * 0.78 - person.width / 2)
+        centre = 0.72 if (framing or "").lower().startswith("close") else 0.78  # a close-up face is wider
+        x = round(W * centre - person.width / 2)
         left = round(W * (x0 - 0.01))
         if x < left:
             person = person.crop((left - x, 0, person.width, person.height))
@@ -427,11 +430,15 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str) -> 
     return buf.getvalue()
 
 
-def draw_short_cover(cover: dict, eyebrow: str, part: str, project: Project, profile,
-                     person_png: Path | None) -> tuple[bytes, float, str]:  # fmt: skip
-    accent = style.accent(profile, project)
+def draw_short_cover(cover: dict, eyebrow: str, part: str, project: Project, profile, person_png: Path | None,
+                     accent: str | None = None, framing: str = "mid", variation: str = "") -> tuple[bytes, float, str]:  # fmt: skip
+    """`accent`: the series colour (one per series, so a series reads as a block in the grid); `framing`:
+    close-up / mid / wide crop of the photo; `variation`: one small layout touch for this cover."""
+    accent = accent if accent and re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else style.accent(profile, project)
     b = profile.brand or {}
     prompt = short_cover_prompt(cover, eyebrow, part, accent, b.get("handle", ""), b.get("tagline", ""))
+    if variation:
+        prompt += f"\n\nOne small variation for this cover (keep the layout system): {variation}"
     best, cost, alias = None, 0.0, IMAGE_ALIAS
     for attempt in range(2 if person_png is not None else 1):
         img, res = llm.generate_image(IMAGE_ALIAS, prompt + (RETRY_NOTE if attempt else ""), size=CANVAS["short"],
@@ -443,4 +450,13 @@ def draw_short_cover(cover: dict, eyebrow: str, part: str, project: Project, pro
             best = (img, busy)
         if busy <= ZONE_BUSY_MAX:
             break
-    return compose_short_cover(best[0], person_png, accent), cost, alias
+    return compose_short_cover(best[0], person_png, accent, framing), cost, alias
+
+
+def _frame(person, framing: str):
+    """Crop the cut-out (already trimmed to the person) to the planned framing: close-up = head and shoulders,
+    mid = to the chest, wide = waist-up with the hands (the whole cut-out)."""
+    keep = {"close-up": 0.55, "closeup": 0.55, "close": 0.55, "mid": 0.75}.get(
+        (framing or "").lower().strip(), 1.0
+    )
+    return person.crop((0, 0, person.width, max(1, round(person.height * keep))))

@@ -826,16 +826,36 @@ def make_cover(short_id: str) -> None:
             profile = style.active(db)
             cover = meta.get("cover") or {"headline": clip.hook, "highlight": "", "subline": clip.title,
                                           "points": [], "visual": ""}  # fmt: skip
-            head = db.scalar(select(BrandAsset).where(BrandAsset.status == "ready", BrandAsset.cutout_key.is_not(None))
-                             .order_by(BrandAsset.created_at.desc()))  # fmt: skip
             storage = get_storage()
-            person = storage.path(head.cutout_key) if head else None
+            plan = meta.get("cover_plan") or {}
+            cost_pick = 0.0
+            # the creator's real face: a frame of THIS Short's moment in the recording (picked for the planned
+            # expression/gesture), else the latest studio headshot
+            person, frame_note = None, ""
+            if (
+                plan.get("photo") == "video"
+            ):  # opt-in: a close 720p webcam frame enlarges poorly at cover size
+                try:
+                    person, cost_pick, frame_note = cover_photo(db, p, clip, plan)
+                except Exception as ex:  # noqa: BLE001 — a missing recording or a failed cut-out falls back
+                    log.warning("short %s: no video-frame photo (%s); using a headshot", clip.index, ex)
+            if person is None:
+                # the sharp studio headshots, rotated across the Shorts (more photos = more variety)
+                heads = list(db.scalars(select(BrandAsset).where(
+                    BrandAsset.kind == "headshot", BrandAsset.status == "ready", BrandAsset.cutout_key.is_not(None))
+                    .order_by(BrandAsset.created_at)))  # fmt: skip
+                sharp = [h for h in heads if ((h.meta or {}).get("cutout_size") or [0, 0])[1] >= 900] or heads
+                head = sharp[(clip.index - 1) % len(sharp)] if sharp else None
+                person = storage.path(head.cutout_key) if head else None
+                frame_note = f"studio headshot {head.original_name}" if head else ""
             # a series names itself; a standalone Short is labelled with its own subject (the title before ":")
             eyebrow = clip.series or re.split(r"[:|(]", clip.title)[0].strip() or (p.topic or p.name)
             part = f"PART {clip.part}/{clip.parts}" if clip.series else ""
             jpg, cost, alias = AI.draw_short_cover(
-                cover, _clip(eyebrow, 32).upper(), part, p, profile, person
-            )
+                cover, _clip(eyebrow, 32).upper(), part, p, profile, person, accent=plan.get("accent"),
+                framing=plan.get("framing", "mid"), variation=plan.get("layout_variation", ""),
+            )  # fmt: skip
+            cost += cost_pick
             old = db.get(Asset, meta["cover_asset_id"]) if meta.get("cover_asset_id") else None
             if old is not None:
                 storage.delete(old.storage_key)
@@ -851,7 +871,7 @@ def make_cover(short_id: str) -> None:
             db.add(a)
             db.flush()
             updates = {"cover_asset_id": str(a.id), "cover_status": "done", "cover_error": None,
-                       "cover_cost_usd": round(cost, 4)}  # fmt: skip
+                       "cover_cost_usd": round(cost, 4), "cover_photo": frame_note or "studio headshot"}  # fmt: skip
         except Exception as ex:  # noqa: BLE001
             log.exception("short cover failed")
             db.rollback()
@@ -868,3 +888,87 @@ def _merge_meta(db: Session, short_id: uuid.UUID, updates: dict, drop: tuple[str
         db.execute(select(ShortClip.meta).where(ShortClip.id == short_id).with_for_update()).scalar() or {}
     )
     return {**{k: v for k, v in current.items() if k not in drop}, **updates}
+
+
+FRAME_PICK_SYSTEM = """You pick the creator's photo for a YouTube Shorts / Reels cover from numbered video frames.
+The cover needs: {expression}; gesture/pose: {pose}. Choose the frame that best shows this. Hard requirements: eyes
+open, mouth closed or calm (not mid-word with an awkward shape), face and hands sharp (no motion blur), the person
+facing the camera or turned slightly to their right/our left. No shocked or goofy faces. If none fits the gesture,
+pick the most confident, natural, flattering one.
+Reply with ONLY JSON: {{"pick": 3, "why": "..."}}"""
+
+
+def _hint_window(hint: str, start_s: float, end_s: float) -> tuple[float, float]:
+    """The planner's time hint ("scan 01:05–02:30", "~01:40") as a window inside the Short's own range."""
+    ts = [int(m) * 60 + int(s) for m, s in re.findall(r"(\d{1,2}):(\d{2})", hint or "")]
+    lo, hi = (min(ts), max(ts)) if len(ts) >= 2 else ((ts[0] - 15, ts[0] + 15) if ts else (start_s, end_s))
+    lo, hi = max(lo, start_s + 0.5), min(hi, end_s - 3.5)  # never the end-card seconds
+    return (lo, hi) if hi - lo >= 4 else (start_s + 0.5, max(start_s + 4.5, end_s - 3.5))
+
+
+def cover_photo(db: Session, p: Project, clip: ShortClip, plan: dict) -> tuple[Path | None, float, str]:
+    """A real frame of this Short's moment, chosen by the planner model for the planned expression/gesture, cut out
+    like a studio headshot (on the ML worker). Returns (cut-out path, cost, note)."""
+    import base64
+    import io
+    import time
+
+    from PIL import Image, ImageDraw
+
+    from app.models.style import BrandAsset
+    from app.services.ingest.pipeline import latest_asset
+    from app.workers import tasks
+
+    storage = get_storage()
+    cam = latest_asset(db, p.id, AssetKind.facecam_final)
+    if cam is None or not storage.exists(cam.storage_key):
+        return None, 0.0, ""
+    lo, hi = _hint_window(plan.get("photo_from", ""), clip.start_ms / 1000, clip.end_ms / 1000)
+    n = 8
+    times = [lo + (hi - lo) * (k + 0.5) / n for k in range(n)]
+    with tempfile.TemporaryDirectory(dir=storage.root / "tmp") as wd:
+        frames = []
+        for k, t in enumerate(times):
+            f = Path(wd) / f"f{k}.png"
+            _ffmpeg("-ss", f"{t:.2f}", "-i", str(storage.path(cam.storage_key)), "-frames:v", "1", str(f))
+            frames.append(f)
+        thumbs = [Image.open(f).convert("RGB") for f in frames]
+        tw, th = 480, round(480 * thumbs[0].height / thumbs[0].width)
+        grid = Image.new("RGB", (tw * 4, th * 2), (0, 0, 0))
+        for k, im in enumerate(thumbs):
+            t = im.resize((tw, th))
+            d = ImageDraw.Draw(t)
+            d.rectangle((0, 0, 56, 44), fill=(0, 0, 0))
+            d.text((14, 8), str(k + 1), fill=(255, 255, 0), font_size=30)
+            grid.paste(t, ((k % 4) * tw, (k // 4) * th))
+        buf = io.BytesIO()
+        grid.save(buf, "JPEG", quality=85)
+        cfg = routing.load()
+        text, res = llm.chat(cfg.planner.model, [{"role": "user", "content": [
+            {"type": "text", "text": f"Frames 1–{n} of the cover candidate grid:"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}},
+        ]}], system=FRAME_PICK_SYSTEM.format(expression=plan.get("expression", "confident, natural"),
+                                              pose=plan.get("pose_gesture", "natural explaining")),
+                             fallbacks=cfg.planner.fallbacks, max_tokens=600, temperature=0.2)  # fmt: skip
+        try:
+            pick = max(1, min(n, int(extract_json(text).get("pick", 1)))) - 1
+        except (ValueError, KeyError, TypeError):
+            pick = n // 2
+        chosen, at = frames[pick], times[pick]
+        key = storage.new_key("brand", "png")
+        size, digest = storage.put_file(key, chosen)
+    a = BrandAsset(kind="cover_frame", storage_key=key, status="pending", sha256=digest, size=size, mime="image/png",
+                   original_name=f"short-{clip.index:02d}-frame.png",
+                   meta={"short_id": str(clip.id), "at_s": round(at, 2), "pick_why": text[:300]})  # fmt: skip
+    db.add(a)
+    db.commit()
+    tasks.media_cutout.delay(str(a.id))
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:  # the cut-out runs on the ML worker
+        time.sleep(3)
+        db.refresh(a)
+        if a.status != "pending":
+            break
+    if a.status != "ready" or not a.cutout_key:
+        raise RuntimeError(f"frame cut-out {a.status}: {(a.meta or {}).get('error', '')}")
+    return storage.path(a.cutout_key), res.cost_usd, f"video frame at {at:.1f}s"

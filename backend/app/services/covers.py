@@ -288,7 +288,7 @@ def generate(project_id: str, formats: list[str], headshot_id: str | None, n: in
             text = get_storage().path(script.storage_key).read_text("utf-8-sig")
             headshot = db.get(BrandAsset, uuid.UUID(headshot_id)) if headshot_id else None
             if headshot is None:
-                headshot = db.scalar(select(BrandAsset).where(BrandAsset.status == "ready")
+                headshot = db.scalar(select(BrandAsset).where(BrandAsset.kind == "headshot", BrandAsset.status == "ready")
                                      .order_by(BrandAsset.created_at.desc()))  # fmt: skip
             batch = uuid.uuid4().hex[:8]
             storage = get_storage()
