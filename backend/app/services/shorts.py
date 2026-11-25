@@ -895,13 +895,16 @@ def make_cover(short_id: str) -> None:
                     person, cost_pick, frame_note = cover_photo(db, p, clip, plan)
                 except Exception as ex:  # noqa: BLE001 — a missing recording or a failed cut-out falls back
                     log.warning("short %s: no video-frame photo (%s); using a headshot", clip.index, ex)
+            head = None
             if person is None:
-                # the sharp studio headshots, rotated across the Shorts (more photos = more variety)
+                # the sharp studio headshot whose expression/gesture fits this cover's plan
                 heads = list(db.scalars(select(BrandAsset).where(
                     BrandAsset.kind == "headshot", BrandAsset.status == "ready", BrandAsset.cutout_key.is_not(None))
                     .order_by(BrandAsset.created_at)))  # fmt: skip
                 sharp = [h for h in heads if ((h.meta or {}).get("cutout_size") or [0, 0])[1] >= 900] or heads
-                head = sharp[(clip.index - 1) % len(sharp)] if sharp else None
+                prev = db.scalar(select(ShortClip.meta).where(ShortClip.project_id == clip.project_id,
+                                                               ShortClip.index == clip.index - 1))  # fmt: skip
+                head = pick_headshot(sharp, plan, clip.index, (prev or {}).get("cover_headshot"))
                 person = storage.path(head.cutout_key) if head else None
                 frame_note = f"studio headshot {head.original_name}" if head else ""
             # a series names itself; a standalone Short is labelled with its own subject (the title before ":")
@@ -928,7 +931,8 @@ def make_cover(short_id: str) -> None:
             db.add(a)
             db.flush()
             updates = {"cover_asset_id": str(a.id), "cover_status": "done", "cover_error": None,
-                       "cover_cost_usd": round(cost, 4), "cover_photo": frame_note or "studio headshot"}  # fmt: skip
+                       "cover_cost_usd": round(cost, 4), "cover_photo": frame_note or "studio headshot",
+                       "cover_headshot": str(head.id) if head else None}  # fmt: skip
         except Exception as ex:  # noqa: BLE001
             log.exception("short cover failed")
             db.rollback()
@@ -936,6 +940,46 @@ def make_cover(short_id: str) -> None:
             updates = {"cover_status": "failed", "cover_error": f"{type(ex).__name__}: {ex}"[:500]}
         clip.meta = _merge_meta(db, sid, updates)  # a render may have saved its own fields meanwhile
         db.commit()
+
+
+# words in a cover plan's expression/gesture → words that describe a headshot (from its file name)
+POSE_WORDS = {
+    "finger": "aha finger raised", "count": "aha finger raised", "numbered": "aha finger raised",
+    "idea": "aha finger raised", "stop": "stop hand raising", "warn": "stop hand raising",
+    "myth": "stop hand raising", "mistake": "stop hand raising", "skeptic": "skeptical arms",
+    "crossed": "skeptical arms", "doubt": "skeptical", "confident": "skeptical arms portrait",
+    "determined": "skeptical arms", "question": "thoughtful chin", "think": "thoughtful chin",
+    "curious": "thoughtful", "chin": "thoughtful chin", "surpris": "surprised open hands",
+    "open": "surprised open hands", "reveal": "surprised open", "calm": "friendly explaining",
+    "reassur": "friendly explaining", "smile": "friendly", "explain": "explaining explainer engaging",
+    "hands": "explaining open hands", "gesture": "explaining engaging", "point": "explaining point",
+}  # fmt: skip
+AWAY = (
+    "pointing right",
+)  # on a Short cover the photo is on the right: pointing right points away from the text
+
+
+def _name_words(name: str) -> set[str]:
+    return set(re.findall(r"[a-z]+", (name or "").lower()))
+
+
+def pick_headshot(heads: list, plan: dict, index: int, previous_id: str | None = None):
+    """The headshot whose expression/gesture best matches the cover plan; never one pointing away from the text,
+    not the previous day's photo when another fits, and rotating among equally good ones (variety)."""
+    if not heads:
+        return None
+    usable = [h for h in heads if not any(a in (h.original_name or "").lower() for a in AWAY)] or heads
+    if previous_id and len(usable) > 1:
+        usable = [h for h in usable if str(h.id) != previous_id] or usable
+    want = f"{plan.get('expression', '')} {plan.get('pose_gesture', '')}".lower()
+    words = set()
+    for stem, adds in POSE_WORDS.items():
+        if stem in want:
+            words |= set(adds.split())
+    scored = [(len(words & _name_words(h.original_name)), h) for h in usable]
+    best = max(s for s, _ in scored)
+    top = [h for s, h in scored if s == best]
+    return top[(index - 1) % len(top)]
 
 
 def _merge_meta(db: Session, short_id: uuid.UUID, updates: dict, drop: tuple[str, ...] = ()) -> dict:

@@ -351,3 +351,22 @@ def test_render_and_cover_jobs_never_overwrite_each_others_fields(ready_project)
         "cover_status": "done",
         "rendered_at": "now",
     }
+
+
+def test_cover_headshot_matches_the_planned_expression():
+    heads = [SimpleNamespace(id=k, original_name=n) for k, n in enumerate([
+        "Friendly YouTuber Explaining in a Modern Studio-1.png", "Aha Moment with Raised Finger-3.png",
+        "Man Raising Hand in Stop Gesture-6.png", "Expressive Presenter Pointing Right-4.png",
+        "Thoughtful Studio Portrait with Silver Bracelet-1.png", "Skeptical Portrait in Soft Studio Light-6.png"])]  # fmt: skip
+    pick = SH.pick_headshot
+    assert pick(heads, {"pose_gesture": "counting on fingers for numbered content"}, 1).id == 1
+    assert (
+        pick(heads, {"expression": "firm, a warning about a common myth", "pose_gesture": "stop hand"}, 1).id
+        == 2
+    )
+    assert pick(heads, {"expression": "questioning, curious"}, 1).id == 4
+    assert pick(heads, {"expression": "confident", "pose_gesture": "arms loosely crossed"}, 1).id == 5
+    # never the photo pointing away from the headline; not yesterday's photo when another fits as well
+    assert all(pick(heads, {"pose_gesture": "pointing"}, i).id != 3 for i in range(1, 7))
+    assert pick(heads, {"pose_gesture": "raised finger"}, 1, previous_id="1").id != 1
+    assert pick([], {}, 1) is None
