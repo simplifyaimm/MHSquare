@@ -153,6 +153,21 @@ def templatize(project_id: uuid.UUID, redo: bool = False, db: Session = Depends(
     return {"queued": TZ.begin(db, p, redo)}
 
 
+@router.post("/projects/{project_id}/demo", status_code=status.HTTP_202_ACCEPTED)
+def live_demo(project_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Re-write the video's live demo as a screen recording (editor typing the code, terminal, the AI app using
+    the tool). Runs automatically after planning; approved and rendering shots are kept."""
+    from app.services.planner import demo
+
+    p = _project(db, project_id)
+    if p.status != ProjectStatus.planned:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Plan the shot list first")
+    if ((p.plan_meta or {}).get("demo") or {}).get("status") == "running":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Already directing the demo")
+    demo.begin(db, p)
+    return {"status": "running"}
+
+
 @router.get("/projects/{project_id}/shots")
 def list_shots(project_id: uuid.UUID, db: Session = Depends(get_db)):
     p = _project(db, project_id)

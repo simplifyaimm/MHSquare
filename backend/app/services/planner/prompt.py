@@ -56,6 +56,11 @@ SEGMENTS with exact timestamps, which visual types are available, and whether fa
     on-screen text (labels ≤ 4 words), icons only from the icon library, `entity` = a vocabulary id (draws it
     identically), `on` = a word or short phrase spoken in that shot (the element appears on it). Vary templates
     between neighbouring shots. Use the `scenario` template for the running real-world example.
+16. LIVE DEMOS LOOK LIKE A REAL SCREEN RECORDING. Where the narration builds, types, installs, configures or runs
+    something (a demo), every shot is the `ide` template (the editor with the code being typed and the terminal)
+    or, when the result is shown in an app, the `chat` template — never slides, diagrams or stat cards in between.
+    Consecutive demo shots are ONE session: same project and files, the file's `lines` grow with what is typed,
+    the code copied verbatim from the script. (A dedicated pass refines the demo after planning.)
     Templates:
 {templates}
 

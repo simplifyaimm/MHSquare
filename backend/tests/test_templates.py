@@ -31,7 +31,7 @@ def test_every_template_builds_a_safe_scene_from_its_example(name, canvas):
     check(sc)  # the same security gate LLM scenes pass
     assert not lint_icons(sc, set(icons()))  # only library icons
     assert "tl.set({}, {}, D)" in sc.js and "window.__scene = tl" in sc.js
-    assert 'id="ct"' in sc.html and "mh-bg" in sc.html
+    assert ('id="ct"' in sc.html or 'id="win"' in sc.html) and "mh-bg" in sc.html  # box, or an app window
 
 
 def test_content_box_avoids_footer_and_face_cam_zone():
@@ -177,3 +177,119 @@ def test_every_scene_scales_an_overflowing_block_back_into_its_box():
     for name, tpl in T.TEMPLATES.items():
         sc = T.build(name, tpl.example, ctx(**SHORT))
         assert sc.js.startswith(T.FIT_BOX_JS) and "ct.children.length === 1" in sc.js, name
+
+
+SERVER = ["from mcp.server import Server", "", 'app = Server("document-search")', "", "@app.list_tools()",
+          "async def list_tools():", "    return []"]  # fmt: skip
+
+
+def test_ide_types_only_the_new_lines_like_a_real_editor():
+    """A live demo shot: earlier lines are already in the file, this shot's lines are typed character by character
+    (indentation appears at once), with a caret, the unsaved dot, then the terminal command and its output."""
+    p = {"project": "mcp-demo", "files": ["server.py", "requirements.txt"], "file": "server.py", "lang": "python",
+         "lines": SERVER, "type_from": 5, "terminal": [{"text": "pip install mcp", "kind": "cmd"},
+         {"text": "Successfully installed mcp", "kind": "ok"}], "note": "Step 1 · declare tools"}  # fmt: skip
+    sc = T.build("ide", p, ctx())
+    check(sc)
+    typed = re.findall(r'class="ln tp-ln ty" id="cl(\d+)"', sc.html)
+    assert typed == ["4", "5", "6"]  # lines 5–7 (1-based) are typed in this shot
+    assert '<span class="ln tp-ln" id="cl0">' in sc.html and "Server</span>" in sc.html  # already written
+    line6 = re.search(r'id="cl5">(.*?)<span class="car"', sc.html).group(1)
+    assert "<b>a</b><b>s</b><b>y</b><b>n</b><b>c</b>" in line6  # typed per character, keyword-coloured
+    line7 = re.search(r'id="cl6">(.*?)<span class="car"', sc.html).group(1)
+    assert re.search(r"</span>    <span", line7)  # indentation is not typed
+    assert "tl.set('#cl4', {display:'block'}" in sc.js and "stagger:" in sc.js and "#dirty" in sc.js
+    assert "PS C:\dev\mcp-demo&gt; " in sc.html and "#t0 b" in sc.js  # the command is typed after the prompt
+    assert sc.html.index("requirements.txt") and "EXPLORER" in sc.html and "Step 1 · declare tools" in sc.html
+    assert "Visual Studio Code" in sc.html and "✕" in sc.html  # Windows title bar, controls on the right
+    # typing finishes inside the shot: last typed char + the terminal command before the end
+    starts = [float(x) for x in re.findall(r"\}, ([\d.]+)\);", sc.js)]
+    assert max(starts) < 6.0
+
+
+def test_ide_scrolls_to_what_is_typed_and_keeps_shorts_clear_of_the_face():
+    long_file = [f"line_{k} = {k}" for k in range(1, 41)]
+    sc = T.build("ide", {"file": "app.py", "lang": "python", "lines": long_file, "type_from": 38}, ctx())
+    assert 'id="cl39"' in sc.html and 'id="cl0"' not in sc.html  # the end of the file is on screen
+    short = T.build(
+        "ide",
+        {"file": "app.py", "lang": "python", "lines": SERVER},
+        ctx(w=972, h=1368, short=True, zones=[{"name": "face", "x": 0, "y": 880, "w": 972, "h": 488}]),
+    )
+    assert "EXPLORER" not in short.html  # no room for the sidebar on a phone
+    top, height = map(
+        int,
+        re.search(r'id="win" style="left:\d+px;top:(\d+)px;width:\d+px;height:(\d+)px', short.html).groups(),
+    )
+    assert top + height <= 880 - 24
+
+
+def test_chat_types_sends_calls_the_tool_and_streams_the_answer():
+    p = T.TEMPLATES["chat"].example
+    sc = T.build("chat", p, ctx(words=[{"w": "calls", "t": 2.0}, {"w": "answer", "t": 3.5}]))
+    check(sc)
+    assert "Search my documents" in sc.html and "search_documents" in sc.html and "running…" in sc.html
+    assert "#field b" in sc.js and "#um" in sc.js and "#call" in sc.js and "#ai .w" in sc.js
+    # the conversation stays left of the face-cam circle
+    pad = int(re.search(r'class="chat-main" style="padding-right:(\d+)px"', sc.html).group(1))
+    assert 1920 - 40 - pad <= 1498
+
+
+def test_demo_pass_rewrites_only_demo_shots_as_one_session():
+    from types import SimpleNamespace
+
+    from app.models import ShotState
+    from app.services.planner import demo, has_demo
+
+    class FakeDB:
+        def refresh(self, s):
+            pass
+
+        def commit(self):
+            pass
+
+    def shot(i, state=ShotState.planned, vt="code_animation", prompt="a brief"):
+        return SimpleNamespace(index=i, state=state, visual_type=vt, prompt=prompt, notes="", error=None)
+
+    shots = [shot(1), shot(2, vt="text_card", prompt="chapter card"), shot(3, ShotState.accepted), shot(4)]
+    ide = {"name": "ide", "params": {"file": "server.py", "lang": "python", "lines": SERVER, "type_from": 1}}
+    reply = {
+        "demo": [
+            {"index": 1, "template": ide},
+            {"index": 2, "template": ide},
+            {"index": 3, "template": ide},  # approved by the creator: kept
+            {"index": 4, "template": {"name": "ide", "params": {"lines": []}}},  # invalid: kept
+            {"index": 9, "template": ide},  # not a shot
+            {"index": 1, "template": {"name": "hub", "params": {}}},
+        ]
+    }  # only ide/chat here
+    assert demo.apply(FakeDB(), shots, reply) == 2
+    assert T.parse(shots[0].prompt)[0] == "ide" and "brief: a brief" in shots[0].notes
+    assert shots[1].visual_type == "code_animation" and T.parse(shots[1].prompt)[0] == "ide"
+    assert shots[2].prompt == "a brief" and shots[3].prompt == "a brief"
+    assert "VERBATIM" in demo.system_prompt() and "type_from" in demo.system_prompt()
+    assert has_demo("Okay let's build something real") and has_demo("```python\nx = 1\n```")
+    assert not has_demo("Why Java developers do not need to switch to another language.")
+
+
+def test_ide_accepts_a_single_highlight_line_and_long_files():
+    lines = [f"x{k} = {k}" for k in range(60)]
+    m = T.validate(
+        "ide", {"file": "a.py", "lines": lines, "type_from": 45, "highlights": [{"line": 50, "on": "x"}]}
+    )
+    assert m.highlights[0].lines == [50] and len(m.lines) == 60
+
+
+def test_ide_terminal_keeps_history_and_types_only_this_shots_commands():
+    term = [{"text": "pip install mcp", "kind": "cmd"}, {"text": "Successfully installed mcp", "kind": "ok"},
+            {"text": "python server.py", "kind": "cmd"}]  # fmt: skip
+    sc = T.build(
+        "ide",
+        {"file": "server.py", "lang": "python", "lines": SERVER, "terminal": term, "term_from": 3},
+        ctx(),
+    )
+    assert (
+        'class="tl cmd old" id="t0"' in sc.html and "pip install mcp<span" in sc.html
+    )  # history, not re-typed
+    assert 'class="tl ok old" id="t1"' in sc.html
+    assert "#t0 b" not in sc.js and "#t2 b" in sc.js and "<b>p</b><b>y</b>" in sc.html

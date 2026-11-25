@@ -62,7 +62,7 @@ PROBE_JS = r"""
   const texts = [], advice = [];
   let box = null;
   const ignore = '.mh-bg,.mh-footer,.mh-glow,.st-bg,.st-floor,.st-light,svg.mh-wires,.mh-sparkle,template';
-  const chrome = '.vsc-title,.vsc-tab,.vsc-status,.vsc-gutter,.ln-n';  // realistic UI chrome: small by design
+  const chrome = '.vsc-title,.vsc-tab,.vsc-status,.vsc-gutter,.ln-n,.ide-chrome';  // realistic UI chrome: small by design
   const visible = (el) => { for (let e = el; e && e !== stage; e = e.parentElement) {
       const cs = getComputedStyle(e);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.08) return false; }

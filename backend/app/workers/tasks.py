@@ -124,6 +124,22 @@ def _register_templatize() -> None:
 _register_templatize()
 
 
+@celery_app.task(name="plan.demo")
+def plan_demo(project_id: str) -> None:
+    from app.services.planner import demo
+
+    demo.run(project_id)
+
+
+def _register_demo() -> None:
+    from app.services.planner import demo
+
+    demo.register_dispatch(lambda pid: plan_demo.delay(pid))
+
+
+_register_demo()
+
+
 # ---------------------------------------------------------------- covers
 @celery_app.task(name="media.cutout", acks_late=False)  # ML worker; no redelivery loop if it OOMs
 def media_cutout(brand_asset_id: str) -> None:

@@ -256,6 +256,21 @@ def begin_planning(db: Session, p: Project) -> None:
     _dispatch["plan"](str(p.id))
 
 
+DEMO_HINT = re.compile(
+    r"```|\b(live demo|demo|pip install|npm install|terminal|vs ?code|let's build)\b", re.I
+)
+
+
+def has_demo(script: str) -> bool:
+    """Cheap gate for the demo pass: the script contains code or talks about a live build."""
+    return bool(DEMO_HINT.search(script or ""))
+
+
+def _script_text(db: Session, p: Project) -> str:
+    a = latest_asset(db, p.id, AssetKind.script)
+    return get_storage().path(a.storage_key).read_text("utf-8-sig") if a else ""
+
+
 def run_planning(project_id: str) -> None:
     pid = uuid.UUID(project_id)
     with get_sessionmaker()() as db:
@@ -264,6 +279,10 @@ def run_planning(project_id: str) -> None:
             return
         try:
             _plan(db, p)
+            if has_demo(_script_text(db, p)):  # a live demo becomes a believable screen recording
+                from app.services.planner import demo
+
+                demo.run(project_id)
         except Exception as e:  # noqa: BLE001
             log.exception("planning failed")
             db.rollback()

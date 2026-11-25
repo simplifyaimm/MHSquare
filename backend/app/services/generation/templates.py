@@ -184,6 +184,15 @@ class Highlight(_P):
     kind: Literal["hl", "good", "bad"] = "hl"
     on: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _one_line(cls, data: object) -> object:
+        """Models often write {"line": 18}: the same as {"lines": [18]}."""
+        if isinstance(data, dict) and "line" in data and "lines" not in data:
+            data = {**data, "lines": [data["line"]]}
+            data.pop("line")
+        return data
+
 
 class Code(Head):
     filename: str = Field(min_length=1, max_length=40)
@@ -195,6 +204,55 @@ class Code(Head):
     callout: str = Field("", max_length=40)
     callout_line: int = Field(0, ge=0, le=14)
     callout_on: str = ""
+
+
+Lang = Literal["java", "python", "javascript", "typescript", "yaml", "json", "bash", "sql", "text"]
+
+
+class TermLine(_P):
+    text: str = Field(min_length=1, max_length=96)
+    kind: Literal["cmd", "out", "ok", "err", "dim"] = "out"  # cmd = typed after the prompt; the rest = output
+    on: str = ""
+
+
+class Ide(_P):
+    """A live coding screen recording: the creator's editor with the file being typed, and its terminal.
+    Consecutive demo shots repeat the same project/files and grow `lines`, so the cuts read as one session."""
+
+    project: str = Field("demo", min_length=1, max_length=24)
+    files: list[str] = Field(default_factory=list, max_length=8)  # explorer; a name ending in "/" is a folder
+    file: str = Field(min_length=1, max_length=40)  # the open file
+    lang: Lang = "text"
+    lines: list[str] = Field(default_factory=list, max_length=80)  # the file as it is at the END of this shot
+    type_from: int = Field(0, ge=0, le=80)  # 1-based: lines from here are typed live in this shot (0 = none)
+    type_to: int = Field(0, ge=0, le=80)  # last typed line (0 = the end of the file)
+    first_line: int = Field(1, ge=1, le=999)  # the number of lines[0] (to show a later part of a long file)
+    highlights: list[Highlight] = Field(default_factory=list, max_length=3)
+    terminal: list[TermLine] = Field(default_factory=list, max_length=12)  # the session so far, oldest first
+    term_from: int = Field(
+        1, ge=1, le=13
+    )  # 1-based: terminal lines from here run in THIS shot; earlier = history
+    note: str = Field("", max_length=48)  # a small annotation on the recording ("Step 1 · declare the tool")
+    note_on: str = ""
+
+
+class ToolCall(_P):
+    name: str = Field(min_length=1, max_length=40)
+    input: str = Field("", max_length=140)  # the request, e.g. {"query": "cancellation policy"}
+    result: list[str] = Field(default_factory=list, max_length=6)  # what the tool returned (short lines)
+    on: str = ""
+
+
+class Chat(_P):
+    """The AI app using the tool live: the question is typed and sent, the tool call runs, the answer streams."""
+
+    app: str = Field("Claude", min_length=1, max_length=24)
+    tools: list[str] = Field(default_factory=list, max_length=4)  # connected tools/servers shown by the input
+    prompt: str = Field(min_length=1, max_length=160)
+    prompt_on: str = ""
+    call: ToolCall | None = None
+    answer: str = Field("", max_length=320)
+    answer_on: str = ""
 
 
 class Stat(Head):
@@ -740,13 +798,15 @@ _KW["typescript"] = _KW["javascript"] + " interface type implements"
 _TOKEN = re.compile(r'(//.*$|#.*$|"[^"]*"|\'[^\']*\'|\b\d[\d_.]*\b|@\w+|\b[A-Za-z_]\w*\b)')
 
 
-def _highlight_line(line: str, lang: str) -> str:
+def _tokens(line: str, lang: str) -> list[tuple[str, str]]:
+    """(css class, text) runs of one code line, Dark+ colours; '' = plain."""
     kws = set(_KW.get(lang, "").split())
     out, pos = [], 0
     for m in _TOKEN.finditer(line):
-        out.append(e(line[pos : m.start()]))
+        if m.start() > pos:
+            out.append(("", line[pos : m.start()]))
         tok = m.group(0)
-        if (tok.startswith("//") and lang in ("java", "javascript", "typescript")) or (
+        if (tok.startswith("//") and lang in ("java", "javascript", "typescript", "json")) or (
             tok.startswith("#") and lang in ("python", "bash", "yaml")
         ):
             cls = "cm"
@@ -758,14 +818,19 @@ def _highlight_line(line: str, lang: str) -> str:
             cls = "fn"
         elif tok in kws:
             cls = "kw"
-        elif tok[0].isupper() and lang in ("java", "typescript"):
+        elif tok[0].isupper() and lang in ("java", "typescript", "python"):
             cls = "ty"
         else:
             cls = ""
-        out.append(f'<span class="{cls}">{e(tok)}</span>' if cls else e(tok))
+        out.append((cls, tok))
         pos = m.end()
-    out.append(e(line[pos:]))
-    return "".join(out) or " "
+    if pos < len(line):
+        out.append(("", line[pos:]))
+    return out
+
+
+def _highlight_line(line: str, lang: str) -> str:
+    return "".join(f'<span class="{c}">{e(t)}</span>' if c else e(t) for c, t in _tokens(line, lang)) or " "
 
 
 def build_code(p: Code, ctx: Ctx) -> S.Scene:
@@ -824,6 +889,328 @@ def build_code(p: Code, ctx: Ctx) -> S.Scene:
             b.draw("#cw", t, 0.4)
         b.enter("#co", t + 0.2, "left")
     return S.Scene(html=_wrap(ctx, p, inner, center=False), css=CSS, js=b.js())
+
+
+# ---------------------------------------------------------------- live demo (screen recording) templates
+
+_EXT_ICON = {"py": ("file", "#4b8bbe"), "json": ("braces", "#e8c547"), "md": ("file", "#519aba"),
+             "txt": ("file", "#8a9ab3"), "toml": ("settings", "#9aa5b1"), "yaml": ("settings", "#cb4b16"),
+             "yml": ("settings", "#cb4b16"), "sh": ("terminal", "#89e051"), "java": ("file", "#e76f00"),
+             "ts": ("file", "#3178c6"), "js": ("file", "#e8c547"), "env": ("settings", "#9aa5b1")}  # fmt: skip
+_LANG_NAME = {"python": "Python", "java": "Java", "javascript": "JavaScript", "typescript": "TypeScript",
+              "json": "JSON", "yaml": "YAML", "bash": "Shell Script", "sql": "SQL", "text": "Plain Text"}  # fmt: skip
+TYPE_CPS = 30.0  # typing speed (characters per second) — a brisk, believable screen-recording pace
+
+
+def _typed_html(line: str, lang: str) -> tuple[str, int]:
+    """A code line whose characters appear one by one (leading indentation is there at once, like auto-indent).
+    Returns (html, number of typed characters)."""
+    indent = len(line) - len(line.lstrip(" "))
+    out, n = [e(line[:indent])], 0
+    for cls, text in _tokens(line[indent:], lang):
+        chars = "".join(f"<b>{e(c)}</b>" for c in text)
+        n += len(text)
+        out.append(f'<span class="{cls}">{chars}</span>' if cls else chars)
+    return "".join(out), n
+
+
+def _window(ctx: Ctx, title: str) -> tuple[int, int, int, int, str]:
+    """The app window of a screen recording: (x, y, w, h, title-bar html). Long-form: nearly the whole frame, the
+    face-cam circle sits over its bottom-right corner like a real recording; Shorts: above the face zone."""
+    x, y = (24, 32) if ctx.short else (40, 36)
+    bottom = ctx.h - (110 if ctx.short else 96)
+    if ctx.short:
+        for z in ctx.zones:
+            if z["y"] > ctx.h * 0.5:
+                bottom = min(bottom, z["y"] - 24)
+    bar = (f'<div class="vsc-title ide-chrome"><span class="name">{e(title)}</span><span class="ctl">—</span>'
+           f'<span class="ctl">☐</span><span class="ctl">✕</span></div>')  # fmt: skip
+    return x, y, ctx.w - 2 * x, bottom - y, bar
+
+
+def _right_pad(ctx: Ctx, win_x: int, win_w: int) -> int:
+    """Long-form: room kept free on the right of the bottom panels for the face-cam circle."""
+    if ctx.short:
+        return 24
+    low = [z for z in ctx.zones if z["y"] > ctx.h * 0.5]
+    return max(24, (win_x + win_w) - min(z["x"] for z in low) + 24) if low else 24
+
+
+def build_ide(p: Ide, ctx: Ctx) -> S.Scene:
+    b = Beats(ctx)
+    d = ctx.duration
+    wx, wy, ww, wh, bar = _window(ctx, f"{p.file} — {p.project} — Visual Studio Code")
+    n = len(p.lines)
+    t_from = p.type_from if 1 <= p.type_from <= n else 0
+    t_to = min(p.type_to or n, n) if t_from else 0
+    side = 0 if ctx.short else 360  # activity bar (64) + explorer
+    term_rows = len(p.terminal)
+    # vertical budget: title 40, tabs 46, breadcrumb 34, status 34; terminal header 44 + its rows
+    fixed = 40 + 46 + 34 + 34
+    term_fs = 22 if ctx.short else 24
+    term_h = (44 + 16 + term_rows * term_fs * 1.55) if term_rows else 0
+    term_h = min(term_h, (wh - fixed) * 0.45)
+    code_h = wh - fixed - term_h - 24
+    # code size: as large as fits (a zoomed-in recording reads on a phone), never under MIN_PX + 2
+    want = max(1, n)
+    fs = int(max(MIN_PX + 2, min(30 if ctx.short else 32, code_h / (1.55 * min(want, 14)))))
+    rows = max(4, int(code_h // (fs * 1.55)))
+    # scroll so the lines typed (or highlighted) in this shot are on screen, like a real editor
+    focus_end = t_to or max([ln for hl in p.highlights for ln in hl.lines] or [n])
+    first = max(0, min(n - rows, focus_end - rows + 2)) if n > rows else 0
+    shown = list(range(first, min(n, first + rows)))
+    typed: dict[int, int] = {}
+    body = []
+    for k in shown:
+        ln = p.lines[k].rstrip()
+        num = p.first_line + k
+        hl_cls = next((hl.kind for hl in p.highlights if k + 1 in hl.lines), "")
+        bg = f'<span class="lnb {hl_cls}" id="lb{k}"></span>' if hl_cls else ""
+        if t_from and t_from - 1 <= k <= t_to - 1:
+            html_, c = _typed_html(ln, p.lang)
+            typed[k] = c
+            body.append(f'<span class="ln tp-ln ty" id="cl{k}"><span class="ln-n">{num}</span>{bg}{html_ or " "}'
+                        f'<span class="car" id="car{k}"></span></span>')  # fmt: skip
+        else:
+            body.append(f'<span class="ln tp-ln" id="cl{k}"><span class="ln-n">{num}</span>{bg}'
+                        f"{_highlight_line(ln, p.lang)}</span>")  # fmt: skip
+    if not body:
+        body.append('<span class="ln tp-ln"><span class="ln-n">1</span> </span>')
+    # explorer
+    files = p.files or [p.file]
+    if p.file not in files:
+        files = [*files, p.file]
+    rows_html = []
+    for f in files:
+        folder = f.endswith("/")
+        ic, col = (
+            ("folder", "#c09553")
+            if folder
+            else _EXT_ICON.get(f.rsplit(".", 1)[-1].lower(), ("file", "#8a9ab3"))
+        )
+        cls = "ide-file on" if f == p.file else "ide-file"
+        chev = "›" if folder else ""
+        rows_html.append(f'<div class="{cls}"><span class="chev">{chev}</span><span style="color:{col}">'
+                         f'{_icon(ctx, ic, "file")}</span>{e(f.rstrip("/"))}</div>')  # fmt: skip
+    acts = "".join(f'<span class="{"on" if k == 0 else ""}">{_icon(ctx, ic, "file")}</span>'
+                   for k, ic in enumerate(("files", "search", "git-branch", "package", "settings")))  # fmt: skip
+    sidebar = "" if ctx.short else (
+        f'<div class="ide-act ide-chrome">{acts}</div><div class="ide-exp ide-chrome"><div class="ide-h">EXPLORER</div>'
+        f'<div class="ide-proj">⌄ {e(p.project.upper())}</div>{"".join(rows_html)}</div>')  # fmt: skip
+    rp = _right_pad(ctx, wx, ww)
+    term = ""
+    if term_rows:
+        tl_html = []
+        for k, t in enumerate(p.terminal):
+            old = " old" if k < p.term_from - 1 else ""  # history from earlier shots: on screen already
+            if t.kind == "cmd":
+                prompt = f"PS C:\\dev\\{p.project}&gt; "
+                chars = e(t.text) if old else "".join(f"<b>{e(c)}</b>" for c in t.text)
+                tl_html.append(f'<div class="tl cmd{old}" id="t{k}"><span class="ps">{prompt}</span>{chars}'
+                               f'<span class="car" id="tc{k}"></span></div>')  # fmt: skip
+            else:
+                tl_html.append(f'<div class="tl {t.kind}{old}" id="t{k}">{e(t.text)}</div>')
+        term = (f'<div class="ide-term" style="height:{term_h:.0f}px;padding-right:{rp}px">'
+                f'<div class="ide-th ide-chrome"><span>PROBLEMS</span><span>OUTPUT</span><span class="on">TERMINAL'
+                f'</span><span class="sh">powershell</span></div><div class="ide-tb" style="font-size:{term_fs}px">'
+                f'{"".join(tl_html)}</div></div>')  # fmt: skip
+    last_line = (t_to or n) if n else 1
+    col = len(p.lines[last_line - 1]) + 1 if n else 1
+    status = (f'<div class="vsc-status ide-chrome ide-status" style="padding-right:{rp}px"><span>⎇ main</span>'
+              f'<span>⊗ 0  ⚠ 0</span><span class="r">Ln {p.first_line + last_line - 1}, Col {col}</span>'
+              f'<span>Spaces: 4</span><span>UTF-8</span><span>{_LANG_NAME[p.lang]}</span></div>')  # fmt: skip
+    dirty = '<span class="dot" id="dirty">●</span><span class="x" id="saved">✕</span>'
+    tabs = (f'<div class="vsc-tabs ide-tabs ide-chrome"><span class="vsc-tab ide-tab">{_icon(ctx, _EXT_ICON.get(p.file.rsplit(".", 1)[-1].lower(), ("file", ""))[0], "file")}'
+            f'{e(p.file)}{dirty}</span></div><div class="ide-crumb ide-chrome">{e(p.project)} › {e(p.file)}</div>')  # fmt: skip
+    note = (
+        f'<div class="tp-card ide-note" id="note" style="right:{ctx.w - wx - ww + 24}px;top:{wy + 40 + 4}px">'
+        f'<span class="hlr"></span>{e(p.note)}</div>'
+        if p.note
+        else ""
+    )  # in the tab bar's empty right end
+    editor = (f'<div class="ide-main">{tabs}<div class="vsc-body ide-code" style="font-size:{fs}px;height:{code_h:.0f}px">'
+              f'{"".join(body)}</div>{term}</div>')  # fmt: skip
+    html = (f'<div class="mh-bg"></div><div id="cam" style="position:absolute;inset:0">'
+            f'<div class="vsc ide" id="win" style="left:{wx}px;top:{wy}px;width:{ww}px;height:{wh}px">{bar}'
+            f'<div class="ide-body" style="--side:{side}px">{sidebar}{editor}</div>{status}</div>{note}</div>')  # fmt: skip
+
+    # ---- timeline: type the new lines, then run the terminal commands; highlights/notes on their words
+    total = sum(typed.values())
+    t0 = 0.3
+    span_end = d * (0.55 if term_rows else 0.8)
+    cps = max(TYPE_CPS, total / max(0.6, span_end - t0)) if total else TYPE_CPS
+    t = t0
+    keys = sorted(typed)
+    if keys:
+        b.add("tl.set('#dirty', {display:'inline'}, 0); tl.set('#saved', {display:'none'}, 0);")
+    for i, k in enumerate(keys):
+        c = typed[k]
+        b.add(
+            f"tl.set('#cl{k}', {{display:'block'}}, {t:.2f}); tl.set('#car{k}', {{display:'inline-block'}}, {t:.2f});"
+        )
+        if c:
+            b.add(f"tl.to('#cl{k} b', {{display:'inline', duration:0, stagger:{1 / cps:.4f}}}, {t:.2f});")
+        t += c / cps + 0.12  # a short pause at each line end (Enter)
+        if i < len(keys) - 1:
+            b.add(f"tl.set('#car{k}', {{display:'none'}}, {t:.2f});")
+    if keys:  # Ctrl+S: the unsaved dot turns back into the close icon; the caret keeps blinking
+        b.add(
+            f"tl.set('#dirty', {{display:'none'}}, {t + 0.25:.2f}); tl.set('#saved', {{display:'inline'}}, {t + 0.25:.2f});"
+        )
+        b.add(f"tl.to('#car{keys[-1]}', {{opacity:0, duration:.01, repeat:{max(1, int((d - t) / 0.53))}, yoyo:true, "
+              f"repeatDelay:.52}}, {t + 0.3:.2f});")  # fmt: skip
+    tt = t + 0.4 if keys else 0.4
+    for k, tl_ in enumerate(p.terminal):
+        if k < p.term_from - 1:
+            continue
+        start = max(tt, b.at(tl_.on, 0, 1)) if tl_.on else tt
+        if tl_.kind == "cmd":
+            b.add(
+                f"tl.set('#t{k}', {{display:'block'}}, {start:.2f}); tl.set('#tc{k}', {{display:'inline-block'}}, {start:.2f});"
+            )
+            b.add(
+                f"tl.to('#t{k} b', {{display:'inline', duration:0, stagger:{1 / (TYPE_CPS * 0.8):.4f}}}, {start + 0.15:.2f});"
+            )
+            end = start + 0.15 + len(tl_.text) / (TYPE_CPS * 0.8)
+            b.add(f"tl.set('#tc{k}', {{display:'none'}}, {end + 0.25:.2f});")
+            tt = end + 0.6  # Enter, then the command takes a moment
+        else:
+            b.add(f"tl.set('#t{k}', {{display:'block'}}, {start:.2f});")
+            tt = start + 0.14
+    hn = len(p.highlights) + bool(p.note)
+    for j, hl in enumerate(p.highlights):
+        at = max(b.at(hl.on, j + 1, hn + 1), t if keys else 0.5)
+        for ln in hl.lines:
+            if ln - 1 in shown:
+                b.add(f"tl.to('#lb{ln - 1}', {{opacity:1, duration:.3}}, {at:.2f});")
+    if p.note:
+        b.enter("#note", max(0.4, b.at(p.note_on, hn, hn + 1)), "left")
+    return S.Scene(html=html, css=CSS + IDE_CSS, js=b.js(drift=False))
+
+
+def build_chat(p: Chat, ctx: Ctx) -> S.Scene:
+    b = Beats(ctx)
+    d = ctx.duration
+    wx, wy, ww, wh, bar = _window(ctx, p.app)
+    rp = _right_pad(ctx, wx, ww)  # the conversation stays left of the face-cam circle
+    col_w = ww - 80 if ctx.short else min(1180, ww - 330 - rp - 60)
+    tools = " · ".join(p.tools) if p.tools else (p.call.name if p.call else "")
+    tool_chip = (
+        f'<span class="chat-tools ide-chrome">{_icon(ctx, "package")}{e(tools)}</span>' if tools else ""
+    )
+    prompt_chars = "".join(f"<b>{e(c)}</b>" for c in p.prompt)
+    call = ""
+    if p.call:
+        res = "".join(f'<div class="rl" id="r{k}">{e(x)}</div>' for k, x in enumerate(p.call.result))
+        call = (f'<div class="chat-call" id="call"><div class="hd">{_icon(ctx, "settings")}<span>Using <span class="tn">{e(p.call.name)}'
+                f'</span></span><span class="st run" id="run">running…</span><span class="st ok" id="ok">{_icon(ctx, "circle-check")} done'
+                f'</span></div><div class="io"><div class="k">Request</div><div class="v">{e(p.call.input or "{}")}</div>'
+                f'<div class="k" id="rk">Response</div><div class="v" id="rv">{res}</div></div></div>')  # fmt: skip
+    words = p.answer.split()
+    answer = "".join(f'<span class="w">{e(x)} </span>' for x in words)
+    side = "" if ctx.short else (
+        f'<div class="chat-side ide-chrome"><div class="new">＋ New chat</div><div class="rec">Recents</div>'
+        f'<div class="it on">{e(p.prompt[:28])}…</div><div class="it">Draft the release notes</div>'
+        f'<div class="it">Explain this stack trace</div></div>')  # fmt: skip
+    html = (f'<div class="mh-bg"></div><div id="cam" style="position:absolute;inset:0">'
+            f'<div class="vsc chat" id="win" style="left:{wx}px;top:{wy}px;width:{ww}px;height:{wh}px">{bar}'
+            f'<div class="chat-body">{side}<div class="chat-main" style="padding-right:{rp if not ctx.short else 0}px"><div class="chat-col" style="width:{col_w}px">'
+            f'<div class="msg user" id="um">{e(p.prompt)}</div>{call}<div class="msg ai" id="ai">'
+            f'<span class="av">{_icon(ctx, "sparkles")}</span><div class="tx">{answer}</div></div></div>'
+            f'<div class="chat-input" style="width:{col_w}px"><div class="field" id="field"><span class="ph" id="ph">'
+            f'Reply to {e(p.app)}…</span>{prompt_chars}<span class="car" id="pc"></span></div>'
+            f'<div class="row">{tool_chip}<span class="send" id="send">{_icon(ctx, "send")}</span></div></div>'
+            f"</div></div></div></div>")  # fmt: skip
+    # timeline: type → send → tool runs → result → the answer streams in
+    t = max(0.3, b.at(p.prompt_on, 0, 4)) if p.prompt_on else 0.3
+    cps = max(TYPE_CPS, len(p.prompt) / max(0.8, d * 0.3))
+    b.add(f"tl.set('#ph', {{display:'none'}}, {t:.2f}); tl.set('#pc', {{display:'inline-block'}}, {t:.2f});")
+    b.add(f"tl.to('#field b', {{display:'inline', duration:0, stagger:{1 / cps:.4f}}}, {t:.2f});")
+    t += len(p.prompt) / cps + 0.35
+    b.add(f"tl.to('#send', {{scale:.86, duration:.08, yoyo:true, repeat:1}}, {t:.2f});")
+    b.add(
+        f"tl.set('#field b, #pc', {{display:'none'}}, {t + 0.12:.2f}); tl.set('#ph', {{display:'inline'}}, {t + 0.12:.2f});"
+    )
+    b.enter("#um", t + 0.12, "up")
+    t += 0.7
+    if p.call:
+        tc = max(t, b.at(p.call.on, 1, 4)) if p.call.on else t
+        b.enter("#call", tc, "up")
+        tr = tc + 1.1
+        b.add(
+            f"tl.set('#run', {{display:'none'}}, {tr:.2f}); tl.set('#ok', {{display:'inline-flex'}}, {tr:.2f});"
+        )
+        b.enter("#rk", tr, "fade")
+        for k in range(len(p.call.result)):
+            b.enter(f"#r{k}", tr + 0.1 + 0.12 * k, "fade")
+        t = tr + 0.3 + 0.12 * len(p.call.result)
+    if words:
+        ta = max(t, b.at(p.answer_on, 3, 4)) if p.answer_on else t
+        b.enter("#ai .av", ta, "fade")
+        per = max(0.05, min(0.16, (d - ta - 0.5) / max(1, len(words))))
+        b.add(f"tl.to('#ai .w', {{display:'inline', duration:0, stagger:{per:.3f}}}, {ta + 0.15:.2f});")
+    return S.Scene(html=html, css=CSS + IDE_CSS, js=b.js(drift=False))
+
+
+IDE_CSS = """
+.ide{position:absolute;display:flex;flex-direction:column}
+.ide .vsc-title,.chat .vsc-title{flex:none}
+.ide-body{flex:1;display:flex;min-height:0}
+.ide-act{width:64px;flex:none;background:#333333;display:flex;flex-direction:column;align-items:center;gap:26px;padding-top:18px}
+.ide-act span{color:#858585;font-size:30px;display:flex}.ide-act span.on{color:#ffffff;box-shadow:inset 3px 0 0 #ffffff;padding-left:3px}
+.ide-exp{width:calc(var(--side) - 64px);flex:none;background:#252526;padding:14px 0;font:400 22px/1 var(--f-body);color:#cccccc}
+.ide-h{font:400 17px/1 var(--f-body);letter-spacing:.06em;color:#bbbbbb;padding:4px 22px 18px}
+.ide-proj{font:700 18px/1 var(--f-body);color:#cccccc;padding:6px 18px 12px}
+.ide-file{display:flex;align-items:center;gap:10px;padding:8px 18px 8px 26px;white-space:nowrap}
+.ide-file .chev{width:12px;color:#c5c5c5}.ide-file [data-icon]{font-size:22px}
+.ide-file.on{background:#37373d;color:#ffffff;box-shadow:inset 0 0 0 1px #007fd4}
+.ide-main{flex:1;min-width:0;display:flex;flex-direction:column;background:#1e1e1e}
+.ide-tabs{height:46px;flex:none}
+.ide-tab{display:inline-flex !important;align-items:center;gap:10px;height:46px;box-sizing:border-box;padding:0 18px !important;font-size:20px !important}
+.ide-tab [data-icon]{font-size:20px;color:#4b8bbe}
+.ide-tab .dot{display:none;color:#ffffff;margin-left:8px;font-size:18px}.ide-tab .x{color:#cccccc;margin-left:8px;font-size:16px}
+.ide-crumb{height:34px;flex:none;font:400 18px/34px var(--f-body);color:#a9a9a9;padding-left:24px}
+.ide-code{flex:none;overflow:hidden;padding:12px 0 !important;line-height:1.55 !important}
+.ide-code .ln{padding-left:96px !important;white-space:pre}
+.ide-code .ln::before{content:none !important}
+.ide-code .ln-n{position:absolute;left:0;width:66px;text-align:right;color:#6e7681}
+.ide-code .ln.ty{display:none}.ide-code .ty b{display:none;font-weight:inherit}
+.car{display:none;width:3px;height:1.15em;margin-left:1px;vertical-align:-0.2em;background:#aeafad}
+.ide-term{flex:none;display:flex;flex-direction:column;border-top:1px solid #3c3c3c;background:#1e1e1e;box-sizing:border-box;overflow:hidden}
+.ide-th{display:flex;gap:30px;padding:12px 24px;font:400 17px/1 var(--f-body);color:#8f8f8f;letter-spacing:.04em}
+.ide-th .on{color:#e7e7e7;box-shadow:0 2px 0 #e7e7e7}.ide-th .sh{margin-left:auto;text-transform:none;letter-spacing:0}
+.ide-tb{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;padding:6px 24px;font-family:var(--f-code);line-height:1.55;color:#cccccc;white-space:pre}
+.ide-tb .tl{display:none}.ide-tb .tl.old{display:block}.ide-tb .tl b{display:none;font-weight:inherit}
+.ide-tb .ps{color:#cccccc}.ide-tb .cmd{color:#ffffff}.ide-tb .ok{color:#23d18b}.ide-tb .err{color:#f14c4c}.ide-tb .dim{color:#7f7f7f}
+.ide-status{display:flex;gap:26px;flex:none;height:34px !important;line-height:34px !important;font-size:17px !important}
+.ide-status .r{margin-left:auto}
+.ide-note{position:absolute;padding:8px 20px;font:600 24px/1.2 var(--f-body);color:#ffffff;white-space:nowrap;border-radius:12px}
+.chat{position:absolute;display:flex;flex-direction:column;background:#262624}
+.chat-body{flex:1;display:flex;min-height:0}
+.chat-side{width:330px;flex:none;background:#1f1e1d;border-right:1px solid #33322f;padding:22px 18px;font:400 20px/1.3 var(--f-body);color:#c2c0b6}
+.chat-side .new{font-weight:600;color:#ffffff;padding:10px 12px 22px}
+.chat-side .rec{font-size:16px;color:#8a8880;padding:10px 12px}
+.chat-side .it{padding:10px 12px;border-radius:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-side .it.on{background:#33322f;color:#ffffff}
+.chat-main{flex:1;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;padding:34px 0 26px}
+.chat-col{flex:1;display:flex;flex-direction:column;gap:24px;overflow:hidden}
+.msg.user{align-self:flex-end;max-width:76%;background:#141413;color:#f5f4ee;border-radius:18px;padding:18px 24px;font:400 28px/1.4 var(--f-body)}
+.chat-call{border:1px solid #3d3c38;border-radius:14px;background:#1f1e1d;font:400 22px/1.4 var(--f-body);color:#c2c0b6;overflow:hidden}
+.chat-call .hd{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid #33322f}
+.chat-call .hd [data-icon]{font-size:24px;color:#d97757}.chat-call .tn{font-family:var(--f-code);color:#f5f4ee}
+.chat-call .st{margin-left:auto;font-size:20px;color:#8a8880}.chat-call .st.ok{display:none;align-items:center;gap:6px;color:#23d18b}
+.chat-call .io{display:grid;grid-template-columns:150px 1fr;gap:10px 18px;padding:16px 20px}
+.chat-call .k{font-size:20px;letter-spacing:.04em;color:#8a8880}.chat-call .v{font:400 21px/1.45 var(--f-code);color:#e8e6dc;white-space:pre-wrap}
+.msg.ai{display:flex;gap:18px;font:400 28px/1.5 var(--f-body);color:#f5f4ee}
+.msg.ai .av{flex:none;color:#d97757;font-size:32px;padding-top:4px}.msg.ai .w{display:none}
+.chat-input{flex:none;border:1px solid #3d3c38;border-radius:20px;background:#30302e;padding:18px 22px 14px;box-sizing:border-box}
+.chat-input .field{font:400 27px/1.4 var(--f-body);color:#f5f4ee;min-height:40px}
+.chat-input .field b{display:none;font-weight:inherit}.chat-input .ph{color:#8a8880}
+.chat-input .row{display:flex;align-items:center;margin-top:12px}
+.chat-tools{display:inline-flex;align-items:center;gap:8px;font:400 18px/1 var(--f-body);color:#c2c0b6;border:1px solid #3d3c38;border-radius:999px;padding:8px 14px}
+.chat-tools [data-icon]{font-size:20px}
+.chat-input .send{margin-left:auto;width:48px;height:48px;border-radius:12px;background:#d97757;color:#ffffff;display:flex;align-items:center;justify-content:center;font-size:24px}
+"""
 
 
 _NUM = re.compile(r"^([^\d]*)([\d][\d,]*\.?\d*)(.*)$")
@@ -972,6 +1359,22 @@ TEMPLATES: dict[str, Template] = {
                  {"filename": "RefundTest.java", "lang": "java", "lines": ["@Test", "void refundIs14Days() {",
                   "  assertEquals(14, policy.refundDays());", "}"], "highlights": [{"lines": [3], "kind": "good",
                   "on": "checks"}], "callout": "Checks the fact, not the wording", "callout_line": 3}),
+        Template("ide", Ide, build_ide,
+                 "LIVE CODING DEMO: the creator's editor (VS Code) with the file being typed and its terminal running "
+                 "commands — for every shot where the narration builds, edits, runs or configures something. "
+                 "Consecutive demo shots keep the SAME project/files and grow `lines` (type_from = the first new line), "
+                 "so the cuts read as one continuous screen recording; real code from the script, never placeholders",
+                 {"project": "mcp-demo", "files": ["server.py", "requirements.txt"], "file": "server.py",
+                  "lang": "python", "lines": ["from mcp.server import Server", "", "app = Server(\"document-search\")"],
+                  "type_from": 3, "terminal": [{"text": "pip install mcp", "kind": "cmd"},
+                  {"text": "Successfully installed mcp-1.2.0", "kind": "ok"}], "note": "Step 1 · name the server"}),
+        Template("chat", Chat, build_chat,
+                 "LIVE DEMO RESULT: the AI app (e.g. Claude Desktop) answering a typed question by calling the tool "
+                 "the demo built — request, tool result, streamed answer",
+                 {"app": "Claude", "tools": ["document-search"], "prompt": "Search my documents for our cancellation "
+                  "policy", "call": {"name": "search_documents", "input": "{\"query\": \"cancellation\"}",
+                  "result": ["Cancellation Policy: annual plans…"], "on": "calls"},
+                  "answer": "Annual plans can be cancelled within 30 days for a full refund.", "answer_on": "answer"}),
         Template("stat", Stat, build_stat, "one big number / metric, optional before → after",
                  {"value": "50,000", "label": "policy documents", "sub": "and the chatbot must find the right one",
                   "icon": "files", "on": "fifty"}),
