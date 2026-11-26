@@ -18,7 +18,7 @@ class RenderError(RuntimeError):
         self.logs = logs or []
 
 
-BUSY_WAIT_S = 1800  # how long a take may wait for a free renderer slot (whole-video batches queue up)
+BUSY_WAIT_S = 14400  # how long a take may wait for a free slot (a 4K whole-video batch renders one at a time)
 CONNECT_RETRIES = 3  # a dropped connection is retried this many times before the render fails
 RENDER_TIMEOUT_S = 1800  # one render once it has a slot (renderer caps itself at max(180 s, 2 s/frame))
 
