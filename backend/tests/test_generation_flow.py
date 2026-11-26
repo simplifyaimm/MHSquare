@@ -523,6 +523,58 @@ def test_preview_composites_facecam_circle_and_shorts_canvas(fakes, ready_projec
     assert (meta["width"], meta["height"], meta["layout"]) == (540, 960, "shorts")
 
 
+def test_background_removed_facecam_sits_on_a_themed_backdrop(fakes, ready_project):
+    """A face-cam exported with its background removed (exact black) is detected and composited on a backdrop in
+    the video's colours; near-black hair (value 8) and small pure-black specks inside the person stay the person."""
+    import uuid as _uuid
+
+    from app.services import style
+    from app.services.assembly.preview import background_removed, build_preview, facecam_geometry
+    from app.services.ingest.pipeline import latest_asset
+
+    c, csrf, pid = ready_project
+    storage = get_storage()
+    with get_sessionmaker()() as db:
+        p = db.get(Project, _uuid.UUID(pid))
+        key = storage.new_key(p.id, "mp4")
+        # the "person": a white body, a near-black (8) head of hair on top, a 6 px pure-black speck in the hair
+        person = ("drawbox=x=270:y=150:w=100:h=210:c=white:t=fill,drawbox=x=280:y=90:w=80:h=70:c=0x080808:t=fill,"
+                  "drawbox=x=315:y=115:w=6:h=6:c=black:t=fill")  # fmt: skip
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
+                        f"color=c=black:size=640x360:rate=30:duration={DURATION / 1000}", "-vf", person,
+                        "-pix_fmt", "yuvj420p", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
+                        str(storage.path(key))], check=True)  # fmt: skip
+        cam = Asset(project_id=p.id, kind=AssetKind.facecam_final, storage_key=key, sha256="x", size=1,
+                    mime="video/mp4", meta={"duration_ms": DURATION})  # fmt: skip
+        db.add(cam)
+        db.commit()
+        assert background_removed(cam) == {"kind": "black", "rgb": [0, 0, 0]}
+    c.post(f"/api/projects/{pid}/plan", headers={"X-CSRF-Token": csrf})
+    build_preview(pid)
+    with get_sessionmaker()() as db:
+        p = db.get(Project, _uuid.UUID(pid))
+        cx, cy, dia = facecam_geometry(style.canvas(style.active(db), p), 1280, 720)
+        prev = storage.path(latest_asset(db, p.id, "preview").storage_key)
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", "2", "-i", str(prev), "-frames:v", "1",  # noqa: S603, S607
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout  # fmt: skip
+
+    def px(x: float, y: float) -> tuple[int, ...]:
+        i = (int(y) * 1280 + int(x)) * 3
+        return tuple(raw[i : i + 3])
+
+    # the circle shows a 0.78-height square of the 640×360 frame (x 179–460, y 14–295), scaled to dia
+    def at(sx: float, sy: float) -> tuple[int, ...]:
+        s = dia / (360 * 0.78)
+        return px(cx - dia / 2 + (sx - 179.6) * s, cy - dia / 2 + (sy - 14.4) * s)
+
+    backdrop = at(225, 120)  # beside the head, inside the circle: the themed backdrop, a dark blue, not black
+    assert backdrop[2] >= backdrop[0] + 10 and backdrop[2] > 25, backdrop
+    assert min(at(320, 250)) > 170, at(320, 250)  # the body
+    for spot in ((290, 130), (318, 118)):  # the near-black hair and the pure-black speck inside it stay hair
+        v = at(*spot)
+        assert max(v) < 30 and v[2] - v[0] < 8, (spot, v, backdrop)  # dark grey, not the blue backdrop
+
+
 def test_preview_reuses_cached_shot_clips(fakes, ready_project, monkeypatch):
     """Each take's preview clip is made once (right after it renders); rebuilding the preview only joins clips."""
     import uuid as _uuid

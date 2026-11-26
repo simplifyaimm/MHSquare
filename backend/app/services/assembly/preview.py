@@ -256,6 +256,8 @@ def recover_interrupted() -> int:
 # soft vignette that lets the edge fall off into the background.
 FACE_CROP = "crop='ih*0.78':'ih*0.78':'(iw-ih*0.78)/2':'ih*0.04'"
 FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vignette=angle=PI/4.5"
+# a background-removed face-cam already sits on a dark backdrop: only a touch of contrast and a gentle vignette
+KEYED_GRADE = "eq=contrast=1.05:saturation=1.06,vignette=angle=PI/5"
 
 
 def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: int,  # noqa: N803
@@ -303,8 +305,18 @@ def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: i
             str(ring),
         ]
         on = visible_when(camera_off(cam))  # no circle while the camera is off
+        keyed = background_removed(cam)
+        if keyed:  # background removed: the creator on a backdrop in the video's own colours, not a room
+            inputs += ["-loop", "1", "-i", str(_backdrop(profile, p, d, work / "backdrop.png"))]
+            chains += [
+                f"[1:v]{FACE_CROP}[raw]",
+                key_chain(keyed, "raw", "cut"),
+                f"[cut]scale={d}:{d}:flags=lanczos[k]",
+                f"[4:v][k]overlay=0:0:shortest=1,{KEYED_GRADE},format=yuva420p[c0]",
+            ]
+        else:
+            chains.append(f"[1:v]{FACE_CROP},scale={d}:{d}:flags=lanczos,{FACE_GRADE},format=yuva420p[c0]")
         chains += [
-            f"[1:v]{FACE_CROP},scale={d}:{d}:flags=lanczos,{FACE_GRADE},format=yuva420p[c0]",
             "[c0][2:v]alphamerge[cam]",
             f"[{last}][3:v]overlay={int(cx - size / 2)}:{int(cy - size / 2)}:shortest=1{on}[v1]",
             f"[v1][cam]overlay={int(cx - d / 2)}:{int(cy - d / 2)}:eof_action=pass{on}[v2]",
@@ -336,6 +348,96 @@ def camera_off(cam) -> list[tuple[float, float]]:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(ranges))
     return ranges
+
+
+def _edge_colours(path: Path, t: float) -> list[tuple[int, int, int]] | None:
+    """Average colour of small patches at the frame's top corners and side middles, plus the centre (last)."""
+    spots = ["16:16:8:8", "16:16:iw-24:8", "16:16:8:ih/2", "16:16:iw-24:ih/2", "iw/4:ih/4:iw*3/8:ih*3/8"]
+    out = []
+    for spot in spots:
+        res = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v",
+                              "1", "-vf", f"crop={spot},scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                              "-"], capture_output=True, check=False)  # fmt: skip
+        if res.returncode or len(res.stdout) < 3:
+            return None
+        out.append(tuple(res.stdout[:3]))
+    return out
+
+
+def _keyed_colour(rgb: tuple[int, int, int]) -> str:
+    r, g, b = rgb
+    if max(r, g, b) <= 10:
+        return "black"
+    if g >= 100 and g > 1.4 * max(r, b):
+        return "green"
+    return ""
+
+
+def background_removed(cam) -> dict:
+    """{"kind": "black"|"green", "rgb": [...]} when the face-cam was exported with its background removed (the
+    frame's edges are one flat key colour in most sampled frames while the centre is not), else {}. Detected once
+    per recording and cached."""
+    storage = get_storage()
+    cache = storage.root / "cache" / "keyed" / f"{cam.id}.json"
+    if cache.exists():
+        return json.loads(cache.read_text())
+    path = storage.path(cam.storage_key)
+    dur = float(media.media_meta(path).get("duration_ms", 0)) / 1000
+    votes: list[tuple[str, tuple[int, int, int]]] = []
+    for k in range(6):
+        cols = _edge_colours(path, dur * (k + 0.5) / 6) if dur else None
+        if not cols:
+            continue
+        kinds = {_keyed_colour(c) for c in cols[:4]}
+        centre_flat = _keyed_colour(cols[4]) != ""
+        votes.append((kinds.pop() if len(kinds) == 1 and not centre_flat else "", cols[0]))
+    hits = [v for v in votes if v[0]]
+    found: dict = {}
+    if votes and len(hits) >= max(2, round(len(votes) * 0.6)) and len({k for k, _ in hits}) == 1:
+        found = {"kind": hits[0][0], "rgb": [round(sum(c[i] for _, c in hits) / len(hits)) for i in range(3)]}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(found))
+    return found
+
+
+def _hex(c: str) -> tuple[int, int, int]:
+    c = c.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def _backdrop(profile, project, d: int, out: Path) -> Path:
+    """The circle's studio backdrop for a background-removed face-cam: the video's own dark background, a little
+    lighter and tinted with the accent behind the head, falling off to the theme's darkest colour at the edge."""
+    bg = (profile.animation_style or {}).get("background") or {}
+    lo, hi, acc = (
+        _hex(bg.get("to", "#060b14")),
+        _hex(bg.get("from", "#0a1626")),
+        _hex(style.accent(profile, project)),
+    )
+    mid = [min(255, round(hi[i] * 1.5 + acc[i] * 0.16)) for i in range(3)]
+    t = f"min(1,hypot(X-{d / 2},Y-{d * 0.4})/{d * 0.62})"
+    ch = [f"{mid[i]}+({lo[i]}-{mid[i]})*{t}" for i in range(3)]
+    _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={d}x{d}", "-vf",
+            f"format=rgb24,geq=r='{ch[0]}':g='{ch[1]}':b='{ch[2]}'", "-frames:v", "1", str(out))  # fmt: skip
+    return out
+
+
+def key_chain(keyed: dict, src: str, out: str) -> str:
+    """ffmpeg filters from [src] to [out] (rgba) with the removed background transparent.
+
+    Green: a chroma key with despill. Black: dark hair and a black headset are nearly black too (a colour key ate
+    them), but the removal tool writes the background as exact 0 while hair is mostly 1–35. So the matte is
+    "brighter than 1", opened (drops compression specks beside the hair), closed (fills the speckle holes inside
+    it) and softened.
+    """
+    r, g, b = keyed["rgb"]
+    if keyed["kind"] == "green":
+        return f"[{src}]format=rgba,chromakey=0x{r:02x}{g:02x}{b:02x}:0.13:0.06,despill=type=green[{out}]"
+    clean = ",".join(["erosion"] * 2 + ["dilation"] * 14 + ["erosion"] * 12)
+    # split's outputs share one pixel format: fix it to colour first, or the gray matte turns the picture gray
+    return (f"[{src}]format=rgb24,split[{out}c][{out}m];"
+            f"[{out}m]format=gray,lut=c0='if(gt(val,1),255,0)',{clean},gblur=sigma=1.2[{out}a];"
+            f"[{out}c][{out}a]alphamerge,format=rgba[{out}]")  # fmt: skip
 
 
 def visible_when(ranges: list[tuple[float, float]], shift: float = 0.0) -> str:
