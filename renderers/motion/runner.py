@@ -25,6 +25,7 @@ MAX_CONCURRENT = 2
 RENDER_TIMEOUT_S = 180
 SECONDS_PER_FRAME = 2.0  # ceiling for runaway scenes; a healthy render is ~0.3 s/frame, ~1 s/frame with both slots busy
 _slots = threading.Semaphore(MAX_CONCURRENT)
+_gather = threading.Lock()  # one multi-slot (4K) request collects slots at a time: no two half-filled waiters
 _JOB = re.compile(r"^[a-zA-Z0-9_-]{6,64}$")
 
 LIBS = "\n".join(
@@ -239,7 +240,8 @@ def render(req: dict) -> dict:
             mid = frames // 2
             qa_at = {min(frames - 1, max(0, round(float(t) * fps))): k for k, t in enumerate(req.get("qa_frames") or [])}
             qa_clip = {"x": 0, "y": 0, "width": w, "height": h, "scale": min(1.0, 960 / w)}
-            limit_s = max(RENDER_TIMEOUT_S, frames * SECONDS_PER_FRAME)  # long shots get proportionally longer
+            # long shots get proportionally longer; a 4K render (scale 2) paints 4x the pixels per frame
+            limit_s = max(RENDER_TIMEOUT_S, frames * SECONDS_PER_FRAME * max(1.0, float(req.get("scale") or 1)))
             for i in range(frames):
                 if time.monotonic() - started > limit_s:
                     raise TimeoutError(f"render exceeded {limit_s:.0f}s at frame {i}/{frames}")
@@ -349,12 +351,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"html": build_standalone(req)})
         # Never queue inside the HTTP call: waiting here would eat the client's render timeout. Say "busy" and
         # let the client retry; the render timeout then only measures actual rendering.
-        if not _slots.acquire(timeout=2):
+        # a 4K render (scale ≥ 1.5) takes every slot: two 4K Chromium pages exceed the container's memory and both
+        # crawl until they time out; one at a time finishes the batch as fast without thrashing
+        need = MAX_CONCURRENT if float(req.get("scale") or 1) >= 1.5 else 1
+        got = 0
+        if need > 1 and not _gather.acquire(timeout=2):
+            return self._json(503, {"error": "busy", "busy": True})
+        try:
+            while got < need and _slots.acquire(timeout=2 if need == 1 else 20):
+                got += 1
+        finally:
+            if need > 1:
+                _gather.release()
+        if got < need:
+            for _ in range(got):
+                _slots.release()
             return self._json(503, {"error": "busy", "busy": True})
         try:
             self._json(200, render(req))
         finally:
-            _slots.release()
+            for _ in range(got):
+                _slots.release()
 
     def log_message(self, fmt: str, *args) -> None:
         pass
