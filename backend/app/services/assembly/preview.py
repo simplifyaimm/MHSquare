@@ -251,6 +251,13 @@ def recover_interrupted() -> int:
     return n
 
 
+# The circle shows head and shoulders, not the whole webcam frame (the full height was half shirt and wall), and a
+# light grade so a bright room doesn't glow on a dark video: a little less exposure, a little more contrast, and a
+# soft vignette that lets the edge fall off into the background.
+FACE_CROP = "crop='ih*0.78':'ih*0.78':'(iw-ih*0.78)/2':'ih*0.04'"
+FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vignette=angle=PI/4.5"
+
+
 def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: int,  # noqa: N803
              crf: str = "24", preset: str = "veryfast") -> Path:  # fmt: skip
     """Face-cam circle (long-form): the only overlay that needs a pass over the whole video (the watermark is
@@ -297,7 +304,7 @@ def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: i
         ]
         on = visible_when(camera_off(cam))  # no circle while the camera is off
         chains += [
-            f"[1:v]crop='min(iw,ih)':'min(iw,ih)',scale={d}:{d},format=yuva420p[c0]",
+            f"[1:v]{FACE_CROP},scale={d}:{d}:flags=lanczos,{FACE_GRADE},format=yuva420p[c0]",
             "[c0][2:v]alphamerge[cam]",
             f"[{last}][3:v]overlay={int(cx - size / 2)}:{int(cy - size / 2)}:shortest=1{on}[v1]",
             f"[v1][cam]overlay={int(cx - d / 2)}:{int(cy - d / 2)}:eof_action=pass{on}[v2]",
