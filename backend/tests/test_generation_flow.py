@@ -470,7 +470,8 @@ def test_preview_composites_facecam_circle_and_shorts_canvas(fakes, ready_projec
         path = storage.path(key)
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
                         f"color=c=white:size=640x360:rate=30:duration={DURATION / 1000}",
-                        "-vf", "drawbox=c=black:t=fill:enable='gte(t,3.5)'", "-pix_fmt", "yuv420p",
+                        "-vf", "drawbox=c=red:t=fill:enable='lt(t,1.5)',drawbox=c=black:t=fill:enable='gte(t,3.5)'",
+                        "-pix_fmt", "yuv420p",
                         "-c:v", "libx264", "-preset", "ultrafast", str(path)], check=True)  # fmt: skip
         db.add(Asset(project_id=p.id, kind=AssetKind.facecam_final, storage_key=key, sha256="x", size=1,
                      mime="video/mp4", meta={"duration_ms": DURATION}))  # fmt: skip
@@ -505,6 +506,27 @@ def test_preview_composites_facecam_circle_and_shorts_canvas(fakes, ready_projec
     # the camera goes black at 3.5 s (camera off during a screen demo): no circle, no rim, just the background
     off = frame("4.5")
     assert max(px(off, cx, rim_y)) < 60 and max(px(off, cx, cy)) < 60, (px(off, cx, rim_y), px(off, cx, cy))
+
+    # the final render lays the circle into each shot clip: same circle, same moment of the recording in every
+    # clip (red until 1.5 s, white until 3.5 s, then camera off), no full-length second pass
+    build_preview(pid, "final")
+    with get_sessionmaker()() as db:
+        p = db.get(Project, _uuid.UUID(pid))
+        fin = storage.path(latest_asset(db, p.id, "final_render").storage_key)
+        fw = 3840 if p.resolution == "3840x2160" else 1920
+        fx, fy, fd = facecam_geometry(style.canvas(style.active(db), p), fw, fw * 9 // 16)
+
+    def fpx(t: str, x: float, y: float) -> tuple[int, ...]:
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", t, "-i", str(fin), "-frames:v", "1",  # noqa: S603, S607
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout  # fmt: skip
+        i = (int(y) * fw + int(x)) * 3
+        return tuple(raw[i : i + 3])
+
+    red, white, gone = fpx("1.0", fx, fy), fpx("3.0", fx, fy), fpx("4.5", fx, fy)
+    assert red[0] > 150 and red[1] < 90, red
+    assert min(white) > 200, white
+    assert max(gone) < 60 and max(fpx("4.5", fx, fy - fd / 2 - 1)) < 60, gone
+    assert max(fpx("3.0", fx - fd / 2 + 3, fy - fd / 2 + 3)) < 60  # the square's corner is cut away
 
     c.post(f"/api/projects/{pid}/generate", json={}, headers=h)
     build_preview(pid)

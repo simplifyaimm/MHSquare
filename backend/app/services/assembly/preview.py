@@ -18,6 +18,7 @@ import tempfile
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -84,10 +85,11 @@ def _proxy_cache(project_id: uuid.UUID) -> Path:
 
 
 def _take_segment(src: Path | None, out: Path, W: int, H: int, bg: str, fps: int, n: int, quality: str,  # noqa: N803
-                  wm: str = "") -> None:  # fmt: skip
+                  wm: str = "", face: "FaceLayer | None" = None, start: float = 0.0) -> None:  # fmt: skip
     """One shot, fitted to the frame and held to exactly n frames (no take → brand background), with the
-    watermark burned in here so the whole video never needs a second full encode for it. The proxy downscales
-    with the fast bilinear filter: shot renders are 4K, and the default scaler was most of the preview time."""
+    watermark (and, in the final render, the face-cam circle from `start` s) burned in here so the whole video
+    never needs a second full encode. The proxy downscales with the fast bilinear filter: shot renders are 4K,
+    and the default scaler was most of the preview time."""
     _, _, crf, preset, _ = QUALITY[quality]
     threads = JOBS[quality][1]
     flags = ":flags=fast_bilinear" if quality == "proxy" else ""
@@ -100,7 +102,12 @@ def _take_segment(src: Path | None, out: Path, W: int, H: int, bg: str, fps: int
               f"color=0x{bg},fps={fps},tpad=stop_mode=clone:stop_duration={n / fps:.3f}")  # fmt: skip
     if wm:
         vf += "," + wm
-    _ffmpeg(*inp, "-vf", vf, "-frames:v", str(n), "-an", "-c:v", "libx264", "-preset", preset, "-crf", crf,
+    if face is not None:
+        video = [*inp, *face.inputs(start), "-filter_complex", f"[0:v]{vf}[base];{face.graph('base', 1, start)}",
+                 "-map", "[vout]"]  # fmt: skip
+    else:
+        video = [*inp, "-vf", vf]
+    _ffmpeg(*video, "-frames:v", str(n), "-an", "-c:v", "libx264", "-preset", preset, "-crf", crf,
             "-pix_fmt", "yuv420p", "-r", str(fps), "-threads", str(threads), "-f", "mp4", str(part))  # fmt: skip
     part.replace(out)  # atomic: a half-written clip is never picked up from the cache
 
@@ -183,6 +190,8 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
                 work = Path(wd)
                 listing, missing, jobs, used = [], 0, [], set()
                 watermark = _watermark(profile, cv, W)
+                # final: the circle goes into each shot clip (no second full-length 4K encode)
+                face = face_layer(p, profile, cv, work, W, H) if quality == "final" else None
                 for s in shots:
                     a, b = round(s.start_ms * fps / 1000), round(s.end_ms * fps / 1000)
                     n = b - a
@@ -201,7 +210,9 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
                         missing += 1
                         src, wm, seg = None, watermark, work / f"s{s.index:04d}.mp4"
                     if not seg.exists():
-                        jobs.append(partial(_take_segment, src, seg, W, H, bg, fps, n, quality, wm))
+                        jobs.append(
+                            partial(_take_segment, src, seg, W, H, bg, fps, n, quality, wm, face, a / fps)
+                        )
                     listing.append(f"file '{seg}'")
                 # shots are independent: encode them in parallel (bounded by memory for the final render)
                 with ThreadPoolExecutor(max_workers=JOBS[quality][0]) as pool:
@@ -209,7 +220,8 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
                 (work / "list.txt").write_text("\n".join(listing))
                 video = work / "video.mp4"
                 _ffmpeg("-f", "concat", "-safe", "0", "-i", str(work / "list.txt"), "-c", "copy", str(video))
-                video = _facecam(p, profile, cv, video, work, W, H, crf, preset)
+                if quality != "final":
+                    video = _facecam(p, profile, cv, video, work, W, H, crf, preset)
                 out = work / f"{kind}.mp4"
                 aac = _encoded_audio(p.id, audio, abr)  # the narration rarely changes: encode it once
                 _ffmpeg("-i", str(video), "-i", str(aac), "-map", "0:v", "-map", "1:a", "-c", "copy",
@@ -260,73 +272,116 @@ FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vigne
 KEYED_GRADE = "eq=contrast=1.05:saturation=1.06,vignette=angle=PI/5"
 
 
+@dataclass
+class FaceLayer:
+    """The long-form face-cam circle, ready to lay over any stretch of the video: the circle's picture (d × d,
+    keyed / graded once and cached), the round mask, the rim and shadow, where they go, and when the camera is off."""
+
+    clip: Path
+    mask: Path
+    ring: Path
+    ring_xy: tuple[int, int]
+    cam_xy: tuple[int, int]
+    off: list[tuple[float, float]]
+
+    def inputs(self, start: float = 0.0) -> list[str]:
+        """ffmpeg inputs: the circle clip from `start` s (the stretch's place in the video), then mask and ring
+        (stills, looped: a single frame would only be applied to frame 1)."""
+        ss = ["-ss", f"{start:.3f}"] if start > 0 else []
+        return [
+            *ss,
+            "-i",
+            str(self.clip),
+            "-loop",
+            "1",
+            "-i",
+            str(self.mask),
+            "-loop",
+            "1",
+            "-i",
+            str(self.ring),
+        ]
+
+    def graph(self, base: str, first: int, start: float = 0.0, out: str = "vout") -> str:
+        """Filters laying the circle over [base]; `first` is the index of the clip among the inputs."""
+        on = visible_when(self.off, start)  # no circle while the camera is off
+        (rx, ry), (x, y) = self.ring_xy, self.cam_xy
+        return (f"[{first}:v][{first + 1}:v]alphamerge[cam];[{base}][{first + 2}:v]overlay={rx}:{ry}:shortest=1{on}"
+                f"[vring];[vring][cam]overlay={x}:{y}:eof_action=pass{on}[{out}]")  # fmt: skip
+
+
+FACE_CLIP_VERSION = "c1"  # bump when the circle's picture changes in a way the chain text doesn't show
+
+
+def face_layer(p, profile, cv: style.Canvas, work: Path, W: int, H: int) -> FaceLayer | None:  # noqa: N803
+    """Prepare the face-cam circle for this output size, or None (no face-cam, or the layout leaves space only).
+
+    The circle's picture is made once per recording, size and look, and cached: keying a background-removed
+    recording runs per frame, and doing it inside the full-resolution pass made a 4K final render crawl."""
+    storage = get_storage()
+    if cv.facecam_circle != "composite":
+        return None
+    with get_sessionmaker()() as db:
+        cam = latest_asset(db, p.id, AssetKind.facecam_final)
+    if cam is None or not storage.exists(cam.storage_key):
+        return None
+    cx, cy, d = facecam_geometry(cv, W, H)
+    # a quiet frame: a thin light rim and a soft dark shadow (an accent-coloured glow pulled the eye away from
+    # the content)
+    ring_w = max(2, round(d * 0.012))
+    glow = max(4, round(d * 0.06))
+    size = d + 2 * (ring_w + 3 * glow)
+    c, r_in, r_out = size / 2, d / 2 - 1, d / 2 + ring_w
+    # the circle mask and the ring never change: draw each ONCE as an image (a per-pixel geq on every frame of a
+    # 15-minute video was most of the preview time)
+    mask, ring = work / "mask.png", work / "ring.png"
+    _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={d}x{d}", "-vf",
+            f"format=gray,geq=lum='if(lte(hypot(X-{d / 2},Y-{d / 2}),{d / 2 - 1}),255,0)'",
+            "-frames:v", "1", str(mask))  # fmt: skip
+    # rim (white, 40 %) + gaussian-ish dark shadow outside it, transparent inside
+    rr = f"hypot(X-{c},Y-{c})"
+    rim = f"lte({rr},{r_out})"
+    _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={size}x{size}", "-vf",
+            f"format=rgba,geq=r='if({rim},255,0)':g='if({rim},255,0)':b='if({rim},255,0)':"
+            f"a='if(lt({rr},{r_in}),0,if({rim},100,150*exp(-pow({rr}-{r_out},2)/{2 * glow * glow})))'",
+            "-frames:v", "1", str(ring))  # fmt: skip
+
+    keyed = background_removed(cam)
+    inputs = ["-i", str(storage.path(cam.storage_key))]
+    if keyed:  # background removed: the creator on a backdrop in the video's own colours, not a room
+        backdrop = _backdrop(profile, p, d, work / "backdrop.png")
+        inputs += ["-loop", "1", "-i", str(backdrop)]
+        chain = (f"[0:v]{FACE_CROP}[raw];{key_chain(keyed, 'raw', 'cut')};[cut]scale={d}:{d}:flags=lanczos[k];"
+                 f"[1:v][k]overlay=0:0:shortest=1,{KEYED_GRADE},fps={p.fps},format=yuv420p[c]")  # fmt: skip
+        look = chain + backdrop.read_bytes().hex()
+    else:
+        chain = f"[0:v]{FACE_CROP},scale={d}:{d}:flags=lanczos,{FACE_GRADE},fps={p.fps},format=yuv420p[c]"
+        look = chain
+    cache = storage.root / "cache" / "facecam" / str(p.id)
+    cache.mkdir(parents=True, exist_ok=True)
+    clip = cache / f"{FACE_CLIP_VERSION}_{cam.id}_{d}_{zlib.crc32(look.encode()):08x}.mp4"
+    if not clip.exists():
+        for old in cache.glob(f"*_{d}_*.mp4"):  # an older look or recording at this size is no longer used
+            old.unlink(missing_ok=True)
+        part = clip.with_suffix(f".{uuid.uuid4().hex[:8]}.part")
+        # near-lossless: it is encoded once more into the video
+        _ffmpeg(*inputs, "-filter_complex", chain, "-map", "[c]", "-an", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "12", "-pix_fmt", "yuv420p", "-f", "mp4", str(part))  # fmt: skip
+        part.replace(clip)
+    return FaceLayer(clip, mask, ring, (int(cx - size / 2), int(cy - size / 2)), (int(cx - d / 2), int(cy - d / 2)),
+                     camera_off(cam))  # fmt: skip
+
+
 def _facecam(p, profile, cv: style.Canvas, video: Path, work: Path, W: int, H: int,  # noqa: N803
              crf: str = "24", preset: str = "veryfast") -> Path:  # fmt: skip
-    """Face-cam circle (long-form): the only overlay that needs a pass over the whole video (the watermark is
-    burned into each shot clip)."""
-    storage = get_storage()
-    inputs, chains, last = ["-i", str(video)], [], "0:v"
-    cam = None
-    if cv.facecam_circle == "composite":
-        with get_sessionmaker()() as db:
-            cam = latest_asset(db, p.id, AssetKind.facecam_final)
-    if cam is not None and storage.exists(cam.storage_key):
-        cx, cy, d = facecam_geometry(cv, W, H)
-        # a quiet frame: a thin light rim and a soft dark shadow (an accent-coloured glow pulled the eye away
-        # from the content)
-        ring_w = max(2, round(d * 0.012))
-        glow = max(4, round(d * 0.06))
-        size = d + 2 * (ring_w + 3 * glow)
-        c, r_in, r_out = size / 2, d / 2 - 1, d / 2 + ring_w
-        # the circle mask and the ring never change: draw each ONCE as an image (a per-pixel geq on every frame
-        # of a 15-minute video was most of the preview time); the overlays repeat the single frame
-        mask, ring = work / "mask.png", work / "ring.png"
-        _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={d}x{d}", "-vf",
-                f"format=gray,geq=lum='if(lte(hypot(X-{d / 2},Y-{d / 2}),{d / 2 - 1}),255,0)'",
-                "-frames:v", "1", str(mask))  # fmt: skip
-        # rim (white, 40 %) + gaussian-ish dark shadow outside it, transparent inside
-        rr = f"hypot(X-{c},Y-{c})"
-        rim = f"lte({rr},{r_out})"
-        _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={size}x{size}", "-vf",
-                f"format=rgba,geq=r='if({rim},255,0)':g='if({rim},255,0)':b='if({rim},255,0)':"
-                f"a='if(lt({rr},{r_in}),0,if({rim},100,150*exp(-pow({rr}-{r_out},2)/{2 * glow * glow})))'",
-                "-frames:v", "1", str(ring))  # fmt: skip
-        # the still mask and ring are looped for the whole video (a single frame is only applied to frame 1)
-        inputs += [
-            "-i",
-            str(storage.path(cam.storage_key)),
-            "-loop",
-            "1",
-            "-i",
-            str(mask),
-            "-loop",
-            "1",
-            "-i",
-            str(ring),
-        ]
-        on = visible_when(camera_off(cam))  # no circle while the camera is off
-        keyed = background_removed(cam)
-        if keyed:  # background removed: the creator on a backdrop in the video's own colours, not a room
-            inputs += ["-loop", "1", "-i", str(_backdrop(profile, p, d, work / "backdrop.png"))]
-            chains += [
-                f"[1:v]{FACE_CROP}[raw]",
-                key_chain(keyed, "raw", "cut"),
-                f"[cut]scale={d}:{d}:flags=lanczos[k]",
-                f"[4:v][k]overlay=0:0:shortest=1,{KEYED_GRADE},format=yuva420p[c0]",
-            ]
-        else:
-            chains.append(f"[1:v]{FACE_CROP},scale={d}:{d}:flags=lanczos,{FACE_GRADE},format=yuva420p[c0]")
-        chains += [
-            "[c0][2:v]alphamerge[cam]",
-            f"[{last}][3:v]overlay={int(cx - size / 2)}:{int(cy - size / 2)}:shortest=1{on}[v1]",
-            f"[v1][cam]overlay={int(cx - d / 2)}:{int(cy - d / 2)}:eof_action=pass{on}[v2]",
-        ]
-        last = "v2"
-    if not chains:
+    """Preview: the face-cam circle in one pass over the joined proxy video (its shot clips are cached without
+    it). The final render lays the circle into each shot clip instead, so it never re-encodes the whole video."""
+    layer = face_layer(p, profile, cv, work, W, H)
+    if layer is None:
         return video
     out = work / "video_overlay.mp4"
-    _ffmpeg(*inputs, "-filter_complex", ";".join(chains), "-map", f"[{last}]", "-an", "-c:v", "libx264",
-            "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p", str(out))  # fmt: skip
+    _ffmpeg("-i", str(video), *layer.inputs(), "-filter_complex", layer.graph("0:v", 1), "-map", "[vout]", "-an",
+            "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p", str(out))  # fmt: skip
     return out
 
 
