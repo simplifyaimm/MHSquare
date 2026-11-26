@@ -562,10 +562,10 @@ def test_background_removed_facecam_sits_on_a_themed_backdrop(fakes, ready_proje
         i = (int(y) * 1280 + int(x)) * 3
         return tuple(raw[i : i + 3])
 
-    # the circle shows a 0.78-height square of the 640×360 frame (x 179–460, y 14–295), scaled to dia
+    # the circle shows the full-height square of the 640×360 frame (x 140–500), scaled to dia
     def at(sx: float, sy: float) -> tuple[int, ...]:
-        s = dia / (360 * 0.78)
-        return px(cx - dia / 2 + (sx - 179.6) * s, cy - dia / 2 + (sy - 14.4) * s)
+        s = dia / 360
+        return px(cx - dia / 2 + (sx - 140) * s, cy - dia / 2 + sy * s)
 
     backdrop = at(225, 120)  # beside the head, inside the circle: the themed backdrop, a dark blue, not black
     assert backdrop[2] >= backdrop[0] + 10 and backdrop[2] > 25, backdrop

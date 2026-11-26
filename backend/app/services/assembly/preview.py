@@ -251,10 +251,10 @@ def recover_interrupted() -> int:
     return n
 
 
-# The circle shows head and shoulders, not the whole webcam frame (the full height was half shirt and wall), and a
-# light grade so a bright room doesn't glow on a dark video: a little less exposure, a little more contrast, and a
-# soft vignette that lets the edge fall off into the background.
-FACE_CROP = "crop='ih*0.78':'ih*0.78':'(iw-ih*0.78)/2':'ih*0.04'"
+# The circle shows the webcam frame's full height (the creator's normal framing; a tighter head-and-shoulders crop
+# looked too zoomed in), with a light grade so a bright room doesn't glow on a dark video: a little less exposure,
+# a little more contrast, and a soft vignette that lets the edge fall off into the background.
+FACE_CROP = "crop='min(iw,ih)':'min(iw,ih)'"
 FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vignette=angle=PI/4.5"
 # a background-removed face-cam already sits on a dark backdrop: only a touch of contrast and a gentle vignette
 KEYED_GRADE = "eq=contrast=1.05:saturation=1.06,vignette=angle=PI/5"
