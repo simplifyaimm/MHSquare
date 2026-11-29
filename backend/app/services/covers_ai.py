@@ -42,6 +42,9 @@ def _clip(v: object, n: int) -> str:
     return (cut if len(cut) >= n // 2 else s[:n]).rstrip(" ,;:-+&")
 
 
+HEADLINE_CHARS = 24  # the one line of text on a cover
+
+
 class Visual(BaseModel):
     kind: str = "hub"  # hub | versus | steps | stack
     center: str = ""
@@ -80,11 +83,14 @@ class Concept(BaseModel):
     @field_validator("headline", mode="before")
     @classmethod
     def _h(cls, v: object) -> list[str]:
+        # ONE line: the cover carries a single line of text, the diagram and the photo (more text read as clutter)
         lines = [v] if isinstance(v, str) else list(v or [])
-        out = [_clip(x, 18).upper() for x in lines if str(x or "").strip()][:2]
-        if not out:
+        line = _clip(
+            " ".join(str(x or "").strip() for x in lines if str(x or "").strip()), HEADLINE_CHARS
+        ).upper()
+        if not line:
             raise ValueError("empty headline")
-        return out
+        return [line]
 
     @field_validator("highlight", mode="before")
     @classmethod
@@ -114,25 +120,21 @@ class Concept(BaseModel):
 PLAN_SYSTEM = """You plan YouTube cover content for the channel "{brand}" — “{tagline}”. The cover must make the
 video's value obvious in one second at small size, and be accurate: no hype, no clickbait, no invented numbers.
 
-Return {n} genuinely different concepts (different angle and wording). Each concept:
-- eyebrow: the audience or topic, ≤ 3 words (e.g. "JAVA DEVELOPERS", "MODEL CONTEXT PROTOCOL")
-- headline: 1–2 short lines, ≤ 3 words per line, ≤ 14 characters per line — the answer or the promise
-  (e.g. ["MCP", "EXPLAINED"], ["JAVA IS", "ENOUGH"]). It must complement the video title, not repeat it.
-- highlight: the one line or word drawn in the accent colour (usually the key term)
-- subline: one plain sentence ≤ 45 characters that adds context (e.g. "Not just another API wrapper.")
-- pills: 0–2 short badges ≤ 28 characters (e.g. "THE STANDARD FOR AI TOOLS")
+The cover has ONE line of text, a diagram and the presenter's photo — nothing else (more text is clutter at
+thumbnail size). Return {n} genuinely different concepts (different diagram and wording). Each concept:
+- headline: ONE line, ≤ 4 words, ≤ 22 characters — the video's subject in the words of its title or the core
+  context (e.g. "MCP EXPLAINED", "DECISION MODELS", "JAVA IS ENOUGH")
+- highlight: the one word of the headline drawn in the accent colour (usually the key term)
 - visual: the diagram that shows the idea:
     {{"kind": "hub", "center": "MCP", "items": ["Slack", "GitHub", "Postgres", "Notion"]}}  (3–6 items) or
     {{"kind": "versus", "items": ["Python first", "Spring AI"]}}  (2 items: the wrong path, the right path) or
     {{"kind": "steps", "items": ["Chunk", "Embed", "Store", "Retrieve"]}}  (3–4 items) or
     {{"kind": "stack", "items": ["Agent", "Tools", "Model"]}}  (3–4 layers, top first)
-  Item and center labels ≤ 16 characters each. Use REAL product / technology names from the script where they
-  fit (their logos will be drawn).
-- strip: 0–4 short feature labels ≤ 13 characters for a bottom strip (e.g. "RAG", "Evaluation")
+  Item and center labels ≤ 16 characters each (1–2 words). Use REAL product / technology names from the script
+  where they fit (their logos will be drawn).
 
-Reply with ONLY JSON: {{"concepts": [{{"eyebrow": "...", "headline": ["..."], "highlight": "...",
-"subline": "...", "pills": ["..."], "visual": {{"kind": "hub", "center": "...", "items": ["..."]}},
-"strip": ["..."]}}]}}"""
+Reply with ONLY JSON: {{"concepts": [{{"headline": "...", "highlight": "...",
+"visual": {{"kind": "hub", "center": "...", "items": ["..."]}}}}]}}"""
 
 
 def plan(
@@ -192,26 +194,15 @@ def _visual_prompt(v: Visual, accent: str) -> str:
 
 def image_prompt(c: Concept, fmt: str, accent: str, person: bool) -> str:
     """The brand template for the image model: content from the concept, style and layout fixed here."""
-    lines = []
-    for ln in c.headline:
-        hot = c.highlight and (c.highlight == ln or c.highlight in ln.split())
-        lines.append(f'"{ln}" in {"bold " + accent + " with a soft glow" if hot else "white"}')
-    pills = " and ".join(
-        f'a rounded pill badge "{p}" outlined in {accent if i == 0 else "white"}'
-        for i, p in enumerate(c.pills)
-    )
-    strip = (f"a slim rounded strip with four small line icons and labels: {', '.join(repr(s) for s in c.strip)}"
-             if c.strip else "")  # fmt: skip
-    text_block = "; ".join(x for x in (
-        f'a small {accent} label with an underline: "{c.eyebrow}"' if c.eyebrow else "",
-        f"a huge heavy condensed headline on {len(c.headline)} line(s): " + ", then ".join(lines),
-        f'one subline in light grey: "{c.subline}"' if c.subline else "",
-        pills,
-    ) if x)  # fmt: skip
+    line = c.headline_text
+    hot = c.highlight if c.highlight and c.highlight in line.split() else ""
+    headline = (f'ONE line of text only — a huge heavy condensed headline on a single line: "{line}" in white'
+                + (f', the word "{hot}" in bold {accent} with a soft glow' if hot else ""))  # fmt: skip
     style_txt = (f"Style: dark navy-black background (#060b14) with a faint grid and subtle circuit lines, cinematic "
                  f"depth, crisp neon glow in {accent} with small white and teal accents. Premium, modern, high "
-                 "contrast, readable at small size. Heavy condensed sans-serif headline, clean sans-serif labels. "
-                 "Spell every text EXACTLY as given; no other words, no watermark, no fake UI text.")  # fmt: skip
+                 "contrast, readable at small size. Heavy condensed sans-serif headline. Spell every text EXACTLY as "
+                 "given. The headline and the diagram's short labels are the ONLY text: no subline, no badges, no "
+                 "pills, no captions, no logo text, no watermark, no fake UI text.")  # fmt: skip
     visual = _visual_prompt(c.visual, accent)
     if fmt == "youtube":
         pct = round(PHOTO_ZONE * 100)
@@ -221,14 +212,14 @@ def image_prompt(c: Concept, fmt: str, accent: str, person: bool) -> str:
         zone = f"the left {100 - pct}% of the width" if person else "the full width"
         return (f"Design a premium 16:9 YouTube thumbnail for a tech-education channel. All text and graphics stay "
                 f"inside {zone}, with a comfortable margin from every edge.\n\n{style_txt}\n\n"
-                f"LEFT PART (text): {text_block}" + (f"; along the bottom, {strip}" if strip else "")
-                + f".\n\nNEXT TO THE TEXT (still outside the empty right zone): {visual}.\n\n{reserve}")  # fmt: skip
+                f"TOP OF THE LEFT PART: {headline}.\n\nBELOW IT, LARGE (the main visual, still outside the empty right "
+                f"zone): {visual}.\n\n{reserve}")  # fmt: skip
     reserve = ("BOTTOM 42% OF THE HEIGHT: keep it EMPTY — only dark background with a soft rim glow in "
                f"{accent}. No person, no text, no graphics there (a photo of the presenter is placed there later)."
                if person else "")  # fmt: skip
     return (f"Design a premium 9:16 vertical cover (YouTube Shorts / Reels) for a tech-education channel, with a "
-            f"comfortable margin from every edge.\n\n{style_txt}\n\nTOP PART: {text_block}.\n\nBELOW IT: {visual}"
-            + (f"; then {strip}" if strip else "") + f".\n\n{reserve}")  # fmt: skip
+            f"comfortable margin from every edge.\n\n{style_txt}\n\nTOP: {headline}.\n\nBELOW IT: {visual}.\n\n"
+            f"{reserve}")  # fmt: skip
 
 
 def _fit(img, w: int, h: int):
@@ -316,40 +307,41 @@ def draw(
 # 9:16: a text column on the left (pill, 2–3 line headline with the key phrase on a red block, a subline, 3–4 feature
 # cards), the creator's photo LARGE on the right, a topic pipeline strip at the bottom, then handle + tagline.
 
-SHORT_PHOTO_BOX = (0.52, 0.15, 1.00, 0.79)  # x0, y0, x1, y1 (fractions): kept empty for the creator's photo
-CARD_COLOURS = ("amber", "cyan", "green", "violet")
+SHORT_PHOTO_BOX = (0.52, 0.15, 1.00, 1.00)  # x0, y0, x1, y1 (fractions): kept empty for the creator's photo
+SHORT_LINE_CHARS = 34  # the one line of text on a Short's cover
 
 
-def short_cover_prompt(cover: dict, eyebrow: str, part: str, accent: str, handle: str, tagline: str) -> str:
-    headline = cover.get("headline") or ""
-    hl = cover.get("highlight") or ""
-    cards = []
-    for k, pt in enumerate((cover.get("points") or [])[:4]):
-        title, _, line = str(pt).partition(":")
-        card = f'"{title.strip()}"' + (f' with one small line "{line.strip()}"' if line.strip() else "")
-        cards.append(f"{CARD_COLOURS[k]}-outlined glowing card with a matching line icon: {card}")
+def cover_line(title: str, hook: str = "") -> str:
+    """The cover's one line: the Short's own title up to its ":" / "|" (its subject, e.g. "LLM Ticket
+    Classification"), else its hook."""
+    main = re.split(r"\s*[:|]\s*", title or "")[0].strip()
+    return _clip(main or hook, SHORT_LINE_CHARS)
+
+
+def short_cover_prompt(line: str, highlight: str, visual: str, accent: str) -> str:
+    """One line of text, a diagram and (composited later) the creator's photo — nothing else: more text read as
+    clutter at the size a Short's cover is seen."""
+    hot = highlight if highlight and highlight.lower() in line.lower().split() else ""
     x0, y0, x1, y1 = (round(v * 100) for v in SHORT_PHOTO_BOX)
     return (
         "Design a premium vertical 9:16 cover (YouTube Shorts / Instagram Reels) for a developer-education channel. "
-        f"Dark near-black background with subtle {accent}-tinted light and depth, crisp neon accents, premium and modern, very "
-        "high contrast, readable as a small thumbnail. Spell every text EXACTLY as given; no other words, no "
-        f'watermark.\n\nTOP: a {accent}-outlined rounded pill at the top-left with a {accent} dot: "{eyebrow}"'
-        + (f', and a bold solid {accent} label "{part}" next to it' if part else "")
-        + f'; at the top-right in clean white text: "{handle}".\n\n'
-        f"LEFT COLUMN (the left 46% of the width; no text may run past it — wrap or shorten lines instead): a huge heavy condensed headline, slightly italic, on 2–3 lines: "
-        f'"{headline}" — the words "{hl}" sit on a solid {accent} block (white text) with a short {accent} underline '
-        f'swoosh below; then a subline with a thick {accent} bar on its left: "{cover.get("subline", "")}" (the last '
-        f"words in {accent}); then {len(cards)} stacked rounded cards, each with a thin coloured outline and glow: "
-        + "; ".join(cards)
-        + f".\n\nBOTTOM (full width, near the bottom): a rounded dark strip of 4–5 small icon tiles joined by {accent} "
-        f"arrows, illustrating this idea: {cover.get('visual', '')}. Each tile has a 1–2 word label (a concrete "
-        "noun such as Data, Model, API, Java app — never a phrase from this description, never words like 'split "
-        f"screen'); the last tile is highlighted in {accent}.\n"
-        f'FOOTER: a thin {accent} line, then "{handle}" at the bottom-left and "{tagline}" at the bottom-right '
-        f"(the second half of the tagline in {accent}).\n\n"
+        f"Dark near-black background with subtle {accent}-tinted light and depth, crisp neon accents, premium and "
+        "modern, very high contrast, readable as a small thumbnail.\n\n"
+        f'TOP (the top 13% of the height, full width): ONE line of text only — a huge heavy condensed headline: "{line}"'
+        f" in white"
+        + (f', the word "{hot}" in bold {accent}' if hot else "")
+        + ". If it is too long for one line, "
+        "use two lines; never shorten or change the words.\n\n"
+        f"LEFT COLUMN (the left 48% of the width, below the headline down to near the bottom): ONE large clear "
+        f"diagram of this idea: {visual or line}. A vertical flow of 3–5 glowing icon tiles joined by {accent} "
+        "arrows (or a small hub / comparison if that shows the idea better). Each tile has a 1–2 word label (a "
+        "concrete noun such as Data, Model, API, Tickets — never a phrase from this description); the key tile is "
+        f"highlighted in {accent}.\n\n"
+        "The headline and the diagram's short labels are the ONLY text: no subline, no badges, no pills, no cards "
+        "with sentences, no handle, no footer, no tagline, no watermark. Spell every text EXACTLY as given.\n\n"
         f"RIGHT SIDE, from {x0}% to {x1}% of the width and {y0}% to {y1}% of the height: keep it EMPTY — only the dark "
-        f"background with a soft {accent} glow. No person, no text, no cards there (the presenter's photo is placed "
-        "there later). A small floating UI card may overlap only the very top-right corner, above that zone."
+        f"background with a soft {accent} glow. No person, no text, no diagram there (the presenter's photo is placed "
+        "there later)."
     )
 
 
@@ -418,10 +410,12 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str, fra
         person = person.resize((round(person.width * scale), round(person.height * scale)), Image.LANCZOS)
         ph = person.height
         face_x = (hb[0] + hb[2]) / 2 * scale  # the face at ~76% of the width, as in the reference
-        if y_top + ph > bottom:
-            person = person.crop((0, 0, person.width, bottom - y_top))
+        if y_top + ph > bottom or y_top + ph < H - 2:
+            # cut at the frame's bottom, or (a shorter photo) ending above it: either way the cut-out's bottom
+            # edge fades out instead of a hard line
+            person = person.crop((0, 0, person.width, min(ph, bottom - y_top)))
             ph = person.height
-            fade_h = round(ph * 0.14)
+            fade_h = round(ph * (0.06 if y_top + ph >= H - 2 else 0.14))
             ramp = (
                 Image.linear_gradient("L").rotate(180).resize((person.width, fade_h))
             )  # 255 → 0, top → bottom
@@ -464,13 +458,12 @@ def compose_short_cover(design: bytes, person_png: Path | None, accent: str, fra
     return buf.getvalue()
 
 
-def draw_short_cover(cover: dict, eyebrow: str, part: str, project: Project, profile, person_png: Path | None,
+def draw_short_cover(cover: dict, line: str, project: Project, profile, person_png: Path | None,
                      accent: str | None = None, framing: str = "mid", variation: str = "", design_out: Path | None = None) -> tuple[bytes, float, str]:  # fmt: skip
-    """`accent`: the series colour (one per series, so a series reads as a block in the grid); `framing`:
-    close-up / mid / wide crop of the photo; `variation`: one small layout touch for this cover."""
+    """`line`: the cover's one line of text; `accent`: the series colour (one per series, so a series reads as a
+    block in the grid); `framing`: close-up / mid / wide crop of the photo; `variation`: one small layout touch."""
     accent = accent if accent and re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else style.accent(profile, project)
-    b = profile.brand or {}
-    prompt = short_cover_prompt(cover, eyebrow, part, accent, b.get("handle", ""), b.get("tagline", ""))
+    prompt = short_cover_prompt(line, cover.get("highlight") or "", cover.get("visual") or "", accent)
     if variation:
         prompt += f"\n\nOne small variation for this cover (keep the layout system): {variation}"
     best, cost, alias = None, 0.0, IMAGE_ALIAS

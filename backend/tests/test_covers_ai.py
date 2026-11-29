@@ -34,7 +34,8 @@ def png(w: int, h: int, busy_right: bool = False) -> bytes:
 def test_concept_is_trimmed_at_word_boundaries_and_uppercased():
     c = AI.Concept.model_validate({**CONCEPT, "visual": {"kind": "versus", "items": ["Python first", "Spring Boot + model"]},
                                    "headline": "Train vs use models today"})  # fmt: skip
-    assert c.headline == ["TRAIN VS USE"]  # a single string is one line, cut at a word boundary
+    assert c.headline == ["TRAIN VS USE MODELS"]  # one line, cut at a word boundary
+    assert AI.Concept.model_validate(CONCEPT).headline == ["JAVA IS ENOUGH"]  # two lines become the one line
     assert c.visual.items[1] == "Spring Boot + model"  # ≤ 22 characters: kept whole
     assert AI._clip("Spring Boot + models in production", 22) == "Spring Boot + models"
     assert AI.Concept.model_validate({**CONCEPT, "visual": {"kind": "rocket"}}).visual.kind == "hub"
@@ -43,7 +44,8 @@ def test_concept_is_trimmed_at_word_boundaries_and_uppercased():
 def test_image_prompt_fixes_style_and_keeps_the_photo_zone_empty():
     c = AI.Concept.model_validate(CONCEPT)
     p = AI.image_prompt(c, "youtube", "#e63946", person=True)
-    assert '"JAVA IS" in white' in p and '"ENOUGH" in bold #e63946' in p
+    assert '"JAVA IS ENOUGH" in white' in p and 'the word "ENOUGH" in bold #e63946' in p and "ONE line" in p
+    assert "Do you really need Python" not in p and "SKIP THE PYTHON" not in p and "JAVA DEVELOPERS" not in p
     assert "RIGHT 42% OF THE WIDTH" in p and "EMPTY" in p and "#060b14" in p and "EXACTLY" in p
     assert '"OpenAI"' in p and "simple matching line icon" in p
     assert "RIGHT 42%" not in AI.image_prompt(c, "youtube", "#e63946", person=False)

@@ -205,8 +205,10 @@ For each clip write:
 - description: 2–3 short sentences: what the viewer learns (the tool adds the full-video pointer)
 - hashtags: 3–5 (topic, field, audience)
 - pinned_comment: one question that invites replies (experience, stack, which part to go deeper on)
-- cover: {{"headline": "2–6 words, the concrete thing", "highlight": "word(s) in the accent colour",
-  "subline": "the developer payoff", "points": ["3–4 short points"], "visual": "one topic-specific diagram idea"}}
+- cover: the cover carries ONE line of text (the title's subject, before its ":"), a diagram and the creator's
+  photo — nothing else. {{"headline": "the title's subject", "highlight": "ONE word of it in the accent colour",
+  "visual": "the diagram: 3–5 concrete parts or steps of this idea, e.g. 'tickets → decision model → 5 scores
+  → route'"}}
 - cover_plan (art direction; the covers sit side by side in a grid, so they must vary yet read as one channel):
   accent: ONE colour per series (every part identical, so a series reads as a block); standalones take the colour
   of their kind. Pick from {accents} — e.g. career/growth claims red, tools/frameworks purple, concepts blue.
@@ -214,14 +216,14 @@ For each clip write:
   the same framing on consecutive days. expression + pose_gesture: follow the hook (questioning for a problem,
   calm half-smile for reassurance, counting fingers for numbered content; never shocked or a fake grin).
   layout_variation: ONE small change (photo slightly larger, an accent glow shaped like the topic behind the photo,
-  3 cards instead of 4) — never move the text column or change the type.
+  a hub instead of a flow) — never add text, move the headline or change the type.
 - day: posting order (1 = first); series parts on consecutive days; the strongest identity hook first
 - score: 1–10 standalone strength; why: one short reason
 Voice: no hype, no clickbait, no invented numbers, English only.
 
 Reply with ONLY JSON: {{"shorts": [{{"from": 6, "to": 16, "series": null, "day": 1, "context_line": "...",
 "hook": "...", "title": "...", "description": "...", "hashtags": ["#..."], "pinned_comment": "...",
-"cover": {{"headline": "...", "highlight": "...", "subline": "...", "points": ["..."], "visual": "..."}},
+"cover": {{"headline": "...", "highlight": "...", "visual": "..."}},
 "cover_plan": {{"accent": "#3a86ff", "framing": "wide", "expression": "...", "pose_gesture": "...",
 "layout_variation": "..."}}, "score": 8, "why": "..."}}]}}"""
 
@@ -920,11 +922,10 @@ def make_cover(short_id: str) -> None:
                 head = pick_headshot(sharp, plan, clip.index, (prev or {}).get("cover_headshot"))
                 person = storage.path(head.cutout_key) if head else None
                 frame_note = f"studio headshot {head.original_name}" if head else ""
-            # a series names itself; a standalone Short is labelled with its own subject (the title before ":")
-            eyebrow = clip.series or re.split(r"[:|(]", clip.title)[0].strip() or (p.topic or p.name)
-            part = f"PART {clip.part}/{clip.parts}" if clip.series else ""
+            # one line of text: the Short's own subject (its title before ":"), then the diagram and the photo
+            line = AI.cover_line(clip.title, clip.hook) or (p.topic or p.name)
             jpg, cost, alias = AI.draw_short_cover(
-                cover, _clip(eyebrow, 32).upper(), part, p, profile, person, accent=plan.get("accent"),
+                cover, line, p, profile, person, accent=plan.get("accent"),
                 framing=plan.get("framing", "mid"), variation=plan.get("layout_variation", ""),
                 design_out=storage.root / "cache" / "short_covers" / f"{clip.id}.png",
             )  # fmt: skip

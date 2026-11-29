@@ -324,11 +324,14 @@ def test_short_cover_prompt_and_photo_compositing(tmp_path):
 
     from app.services import covers_ai as AI
 
-    p = AI.short_cover_prompt({"headline": "RAG In 4 Steps", "highlight": "RAG", "subline": "From your docs",
-                               "points": ["Chunk: split docs", "Embed"], "visual": "Docs to answer"},
-                              "4 SKILLS", "PART 1/4", "#e63946", "@me", "No hype.")  # fmt: skip
-    assert '"RAG In 4 Steps"' in p and '"PART 1/4"' in p and "EMPTY" in p and "never a phrase" in p
-    assert '"Chunk" with one small line "split docs"' in p
+    # one line of text (the Short's subject from its title), a diagram, the photo: nothing else
+    line = AI.cover_line("LLM Ticket Classification: What Breaks at 2 Lakh Messages a Day", "hook")
+    assert line == "LLM Ticket Classification"
+    assert AI.cover_line("", "Why one word breaks") == "Why one word breaks"
+    p = AI.short_cover_prompt(line, "Ticket", "tickets → decision model → 5 scores → route", "#e63946")
+    assert f'"{line}" in white' in p and 'the word "Ticket" in bold #e63946' in p and "ONE line" in p
+    assert "tickets → decision model" in p and "EMPTY" in p and "never a phrase" in p
+    assert "ONLY text" in p and "no handle" in p and "no subline" in p
     design = tmp_path / "d.png"
     Image.new("RGB", (1088, 1920), (5, 5, 10)).save(design)
     person = tmp_path / "me.png"
