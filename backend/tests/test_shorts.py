@@ -178,6 +178,32 @@ def test_plan_and_render_through_the_api(fakes, ready_project, monkeypatch, tmp_
 
         assert pixel(1600)[0] > 200  # the (skin-tone) face-cam fills the bottom zone
         assert pixel(700)[0] < 80  # the animation stage above is untouched
+
+        # a face-cam exported with its background removed (exact black): the person sits on the themed backdrop
+        # in the face box, not on plain black
+        with get_sessionmaker()() as db:
+            key = get_storage().new_key(_uuid.UUID(pid), "mp4")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
+                            "color=c=black:s=640x360:r=30:d=6", "-vf",
+                            "drawbox=x=270:y=120:w=100:h=240:c=0xf0c8a0:t=fill", "-pix_fmt", "yuvj420p",
+                            "-qp", "0", str(get_storage().path(key))], check=True)  # fmt: skip
+            db.add(Asset(project_id=_uuid.UUID(pid), kind=AssetKind.facecam_final, storage_key=key, sha256="y",
+                         size=1, mime="video/mp4", meta={}))  # fmt: skip
+            db.commit()
+        assert c.post(f"/api/shorts/{s['id']}/render", headers=h).status_code == 202
+        s = c.get(f"/api/projects/{pid}/shorts").json()["shorts"][0]
+        assert s["status"] == "done" and s["with_face"] is True, s["error"]
+        mp4.write_bytes(c.get(s["url"]).content)
+
+        def at(x: int, y: int) -> tuple[int, ...]:
+            raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", "0.5", "-i", str(mp4), "-frames:v",  # noqa: S603, S607
+                                  "1", "-vf", f"crop=2:2:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                 capture_output=True, check=True).stdout  # fmt: skip
+            return tuple(raw[:3])
+
+        person, beside = at(364, 1654), at(150, 1400)
+        assert person[0] > 200, person  # the (skin-tone) person
+        assert beside[2] > beside[0] and beside[2] > 25, beside  # the dark-blue backdrop, not plain black
         assert c.delete(f"/api/shorts/{s['id']}", headers=h).status_code == 204
         assert c.get(f"/api/projects/{pid}/shorts").json()["shorts"] == []
     finally:

@@ -183,8 +183,11 @@ The narration is fixed: each Short is a continuous range of whole shots (from, t
 ends. On screen the tool adds a context line (first seconds), a hook in the top band, captions and an end card.
 
 Pick the clips that work ON THEIR OWN:
-- 70–110 seconds is the target; ~45–60 s only when the range is exactly one complete idea (e.g. one interview
-  question and its answer). Let the content decide; never pad, never cut a concept in half.
+- 70–110 seconds per Short, about 90 s on average across the set: a Short that sets up a problem, shows the
+  example and lands the takeaway retains and gets recommended better than a fragment. Under 70 s only when the
+  range is exactly one complete idea that nothing around it extends (e.g. one interview question and its
+  answer); prefer joining a short idea with the shots that complete or illustrate it. Never pad with an unrelated
+  idea, never cut a concept in half.
 - the FIRST SPOKEN LINE must work as an opening: a question, a problem, "Skill 1. RAG.", "Let's start with…". Never
   "so", "and", "as I said", "now", "here's the problem" with no problem stated, or a reference to earlier parts.
 - it teaches ONE complete idea with its concrete example and ENDS on a complete takeaway sentence — never on a list
@@ -759,14 +762,24 @@ def render(short_id: str) -> None:
                 cam = latest_asset(db, p.id, AssetKind.facecam_final)
                 with_face = cam is not None and storage.exists(cam.storage_key)
                 if with_face:
-                    from app.services.assembly.preview import camera_off, visible_when
+                    from app.services.assembly.preview import (
+                        background_removed,
+                        camera_off,
+                        face_picture,
+                        visible_when,
+                    )
 
                     # no face box while the camera is off (black): the panel shows through instead
                     on = visible_when(camera_off(cam), clip.start_ms / 1000)
-                    inputs += [*at, "-i", str(storage.path(cam.storage_key))]
-                    graph += (f";[4:v]scale={FACE_W}:{FACE_H}:force_original_aspect_ratio=increase,"
-                              f"crop={FACE_W}:{FACE_H},fps={p.fps},setpts=PTS-STARTPTS[face];"
-                              f"[base][face]overlay={FACE_X}:{FACE_Y}:eof_action=repeat{on}[withface]")  # fmt: skip
+                    if background_removed(cam):  # on the themed backdrop (made once, cached), not plain black
+                        src = face_picture(p, profile, cam, FACE_W, FACE_H, work)
+                        face = "[4:v]setpts=PTS-STARTPTS[face]"
+                    else:
+                        src = storage.path(cam.storage_key)
+                        face = (f"[4:v]scale={FACE_W}:{FACE_H}:force_original_aspect_ratio=increase,"
+                                f"crop={FACE_W}:{FACE_H},fps={p.fps},setpts=PTS-STARTPTS[face]")  # fmt: skip
+                    inputs += [*at, "-i", str(src)]
+                    graph += f";{face};[base][face]overlay={FACE_X}:{FACE_Y}:eof_action=repeat{on}[withface]"
                 cur = "withface" if with_face else "base"
                 # the context line: the premise the narration assumes, on screen for the first seconds
                 ctx_line = (clip.meta or {}).get("context_line", "")

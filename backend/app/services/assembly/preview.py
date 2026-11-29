@@ -266,7 +266,11 @@ def recover_interrupted() -> int:
 # The circle shows the webcam frame's full height (the creator's normal framing; a tighter head-and-shoulders crop
 # looked too zoomed in), with a light grade so a bright room doesn't glow on a dark video: a little less exposure,
 # a little more contrast, and a soft vignette that lets the edge fall off into the background.
-FACE_CROP = "crop='min(iw,ih)':'min(iw,ih)'"
+def face_crop(w: int, h: int) -> str:
+    """Centred crop of the recording to the w:h box, keeping the full height for a square (the normal framing)."""
+    return f"crop='min(iw,ih*{w}/{h})':'min(ih,iw*{h}/{w})'"
+
+
 FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vignette=angle=PI/4.5"
 # a background-removed face-cam already sits on a dark backdrop: only a touch of contrast and a gentle vignette
 KEYED_GRADE = "eq=contrast=1.05:saturation=1.06,vignette=angle=PI/5"
@@ -313,6 +317,40 @@ class FaceLayer:
 FACE_CLIP_VERSION = "c1"  # bump when the circle's picture changes in a way the chain text doesn't show
 
 
+def face_picture(p, profile, cam, w: int, h: int, work: Path, grade: str = FACE_GRADE) -> Path:
+    """The face-cam as a w × h clip, as long as the recording: cropped, and graded, or (background removed) keyed
+    onto the themed backdrop. Made once per recording, size and look and cached — keying runs per frame, and doing
+    it inside a full-resolution pass made a 4K final render crawl. Used for the long-form circle and the Shorts box.
+    """
+    storage = get_storage()
+    keyed = background_removed(cam)
+    inputs = ["-i", str(storage.path(cam.storage_key))]
+    if keyed:  # background removed: the creator on a backdrop in the video's own colours, not a room
+        backdrop = _backdrop(profile, p, w, h, work / f"backdrop_{w}x{h}.png")
+        inputs += ["-loop", "1", "-i", str(backdrop)]
+        chain = (f"[0:v]{face_crop(w, h)}[raw];{key_chain(keyed, 'raw', 'cut')};[cut]scale={w}:{h}:flags=lanczos[k];"
+                 f"[1:v][k]overlay=0:0:shortest=1,{KEYED_GRADE},fps={p.fps},format=yuv420p[c]")  # fmt: skip
+        look = chain + backdrop.read_bytes().hex()
+    else:
+        tail = f",{grade}" if grade else ""
+        chain = f"[0:v]{face_crop(w, h)},scale={w}:{h}:flags=lanczos{tail},fps={p.fps},format=yuv420p[c]"
+        look = chain
+    cache = storage.root / "cache" / "facecam" / str(p.id)
+    cache.mkdir(parents=True, exist_ok=True)
+    clip = cache / f"{FACE_CLIP_VERSION}_{cam.id}_{w}x{h}_{zlib.crc32(look.encode()):08x}.mp4"
+    if not clip.exists():
+        for old in cache.glob(
+            f"*_{w}x{h}_*.mp4"
+        ):  # an older look or recording at this size is no longer used
+            old.unlink(missing_ok=True)
+        part = clip.with_suffix(f".{uuid.uuid4().hex[:8]}.part")
+        # near-lossless: it is encoded once more into the video
+        _ffmpeg(*inputs, "-filter_complex", chain, "-map", "[c]", "-an", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "12", "-pix_fmt", "yuv420p", "-f", "mp4", str(part))  # fmt: skip
+        part.replace(clip)
+    return clip
+
+
 def face_layer(p, profile, cv: style.Canvas, work: Path, W: int, H: int) -> FaceLayer | None:  # noqa: N803
     """Prepare the face-cam circle for this output size, or None (no face-cam, or the layout leaves space only).
 
@@ -346,28 +384,7 @@ def face_layer(p, profile, cv: style.Canvas, work: Path, W: int, H: int) -> Face
             f"a='if(lt({rr},{r_in}),0,if({rim},100,150*exp(-pow({rr}-{r_out},2)/{2 * glow * glow})))'",
             "-frames:v", "1", str(ring))  # fmt: skip
 
-    keyed = background_removed(cam)
-    inputs = ["-i", str(storage.path(cam.storage_key))]
-    if keyed:  # background removed: the creator on a backdrop in the video's own colours, not a room
-        backdrop = _backdrop(profile, p, d, work / "backdrop.png")
-        inputs += ["-loop", "1", "-i", str(backdrop)]
-        chain = (f"[0:v]{FACE_CROP}[raw];{key_chain(keyed, 'raw', 'cut')};[cut]scale={d}:{d}:flags=lanczos[k];"
-                 f"[1:v][k]overlay=0:0:shortest=1,{KEYED_GRADE},fps={p.fps},format=yuv420p[c]")  # fmt: skip
-        look = chain + backdrop.read_bytes().hex()
-    else:
-        chain = f"[0:v]{FACE_CROP},scale={d}:{d}:flags=lanczos,{FACE_GRADE},fps={p.fps},format=yuv420p[c]"
-        look = chain
-    cache = storage.root / "cache" / "facecam" / str(p.id)
-    cache.mkdir(parents=True, exist_ok=True)
-    clip = cache / f"{FACE_CLIP_VERSION}_{cam.id}_{d}_{zlib.crc32(look.encode()):08x}.mp4"
-    if not clip.exists():
-        for old in cache.glob(f"*_{d}_*.mp4"):  # an older look or recording at this size is no longer used
-            old.unlink(missing_ok=True)
-        part = clip.with_suffix(f".{uuid.uuid4().hex[:8]}.part")
-        # near-lossless: it is encoded once more into the video
-        _ffmpeg(*inputs, "-filter_complex", chain, "-map", "[c]", "-an", "-c:v", "libx264", "-preset", "veryfast",
-                "-crf", "12", "-pix_fmt", "yuv420p", "-f", "mp4", str(part))  # fmt: skip
-        part.replace(clip)
+    clip = face_picture(p, profile, cam, d, d, work)
     return FaceLayer(clip, mask, ring, (int(cx - size / 2), int(cy - size / 2)), (int(cx - d / 2), int(cy - d / 2)),
                      camera_off(cam))  # fmt: skip
 
@@ -460,9 +477,9 @@ def _hex(c: str) -> tuple[int, int, int]:
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
 
 
-def _backdrop(profile, project, d: int, out: Path) -> Path:
-    """The circle's studio backdrop for a background-removed face-cam: the video's own dark background, a little
-    lighter and tinted with the accent behind the head, falling off to the theme's darkest colour at the edge."""
+def _backdrop(profile, project, w: int, h: int, out: Path) -> Path:
+    """The studio backdrop for a background-removed face-cam: the video's own dark background, a little lighter and
+    tinted with the accent behind the head, falling off to the theme's darkest colour at the edge."""
     bg = (profile.animation_style or {}).get("background") or {}
     lo, hi, acc = (
         _hex(bg.get("to", "#060b14")),
@@ -470,9 +487,9 @@ def _backdrop(profile, project, d: int, out: Path) -> Path:
         _hex(style.accent(profile, project)),
     )
     mid = [min(255, round(hi[i] * 1.5 + acc[i] * 0.16)) for i in range(3)]
-    t = f"min(1,hypot(X-{d / 2},Y-{d * 0.4})/{d * 0.62})"
+    t = f"min(1,hypot(X-{w / 2},Y-{h * 0.4})/{min(w, h) * 0.62})"
     ch = [f"{mid[i]}+({lo[i]}-{mid[i]})*{t}" for i in range(3)]
-    _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={d}x{d}", "-vf",
+    _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s={w}x{h}", "-vf",
             f"format=rgb24,geq=r='{ch[0]}':g='{ch[1]}':b='{ch[2]}'", "-frames:v", "1", str(out))  # fmt: skip
     return out
 
