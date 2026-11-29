@@ -294,8 +294,11 @@ def generate_image(alias: str, prompt: str, *, size: str = "1536x1024", fallback
     return img, CallResult(alias=used, cost_usd=_cost(resp))
 
 
-def speech(alias: str, text: str, voice: str, timeout: float = 600) -> tuple[bytes, CallResult]:
-    used, resp = _call("/audio/speech", {"input": text, "voice": voice}, [alias], timeout)
+def speech(
+    alias: str, text: str, voice: str, timeout: float = 600, extra: dict | None = None
+) -> tuple[bytes, CallResult]:
+    """Text to speech. `extra` adds provider fields (e.g. ElevenLabs voice_settings / language_code)."""
+    used, resp = _call("/audio/speech", {"input": text, "voice": voice, **(extra or {})}, [alias], timeout)
     return resp.content, CallResult(alias=used, cost_usd=_cost(resp))
 
 

@@ -75,6 +75,13 @@ PROVIDERS: tuple[Provider, ...] = (
         "fal_ai/",
         "https://fal.ai/dashboard/keys",
     ),
+    Provider(
+        "elevenlabs",
+        "ElevenLabs (voices)",
+        "ELEVENLABS_API_KEY",
+        "elevenlabs/",
+        "https://elevenlabs.io/app/settings/api-keys",
+    ),
 )
 
 # Suggested IDs (free text is allowed; Settings → "Test" verifies one). Vision = can run the frame QA review.
@@ -151,6 +158,19 @@ MODEL_SLOTS: tuple[ModelSlot, ...] = (
         "Draft narration voice",
         "tts",
         ("gemini/gemini-2.5-flash-preview-tts", "openai/gpt-4o-mini-tts"),
+    ),
+    ModelSlot(
+        "kids-tts",
+        "MH_MODEL_KIDS_TTS",
+        "Kids voices (character voices, English + Hindi)",
+        "tts",
+        (
+            "elevenlabs/eleven_v3",
+            "elevenlabs/eleven_multilingual_v2",
+            "elevenlabs/eleven_flash_v2_5",
+            "gemini/gemini-2.5-pro-preview-tts",
+            "gemini/gemini-2.5-flash-preview-tts",
+        ),
     ),
     ModelSlot(
         "embed",

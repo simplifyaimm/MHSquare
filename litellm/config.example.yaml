@@ -25,6 +25,9 @@ model_list:
   # draft narration from a script (testing without a recording)
   - model_name: tts
     litellm_params: { model: os.environ/MH_MODEL_TTS }
+  # Kids Studio character voices (ElevenLabs library voices by voice_id; Gemini as an alternative)
+  - model_name: kids-tts
+    litellm_params: { model: os.environ/MH_MODEL_KIDS_TTS }
   # embeddings (topic registry repeat check)
   - model_name: embed
     litellm_params: { model: os.environ/MH_MODEL_EMBED }
