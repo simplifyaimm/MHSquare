@@ -227,3 +227,34 @@ def test_flagged_script_gets_one_revision_round(episode, monkeypatch):
     assert d["lines"][1]["en"] == "Not now, please!"
     assert d["outputs"]["script"]["safety"]["ok"] is True
     assert d["outputs"]["script"]["safety"]["revised"]["flags_before"][0]["issue"] == "too harsh"
+
+
+def test_picture_waits_out_rate_limits_and_pauses_when_out_of_credit(monkeypatch, tmp_path):
+    from app.llm.errors import ErrorKind, LLMError
+
+    ref = tmp_path / "r.jpg"
+    ref.write_bytes(b"x")
+    monkeypatch.setattr(X.time, "sleep", lambda s: None)
+    replies = iter(
+        [LLMError(ErrorKind.rate_limit, "Rate limit exceeded: new-account-rpm", 429), (b"img", 0.14)]
+    )
+
+    def edit(*a, **k):
+        r = next(replies)
+        if isinstance(r, Exception):
+            raise r
+        return r[0], type("R", (), {"cost_usd": r[1]})()
+
+    monkeypatch.setattr(X.llm, "edit_image", edit)
+    assert X.picture("p", [ref]) == (b"img", 0.14)
+
+    def broke(*a, **k):
+        raise LLMError(
+            ErrorKind.transient,
+            "This request would exceed your available credits given your current in-flight requests",
+            500,
+        )
+
+    monkeypatch.setattr(X.llm, "edit_image", broke)
+    with pytest.raises(X.ProviderPaused):
+        X.picture("p", [ref])

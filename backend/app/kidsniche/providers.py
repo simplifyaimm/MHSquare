@@ -25,6 +25,9 @@ VOICE = "kids-tts"
 KLING = "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
 KLING_USD = {5: 0.35, 10: 0.70}  # fal list price per clip (approx.)
 PICTURE_USD = 0.14  # estimate for budgeting (actual cost comes from LiteLLM)
+OUT_OF_CREDIT = ("exceed your available credits", "requires more credits", "insufficient credits", "no credits",
+                 "credit balance")  # fmt: skip
+BACKOFF_S = (15, 30, 60, 90, 120)
 
 
 class ProviderPaused(RuntimeError):
@@ -79,18 +82,30 @@ def picture(prompt: str, refs: list[Path], size: str = "1536x1024") -> tuple[byt
     """Picture from a prompt + reference images. The image model sometimes returns nothing (its safety filter):
     retried; the caller may then try another set of references."""
     files = [(f"ref{i}.jpg", p.read_bytes(), "image/jpeg") for i, p in enumerate(refs)]
-    cost = 0.0
-    for attempt in range(2):
+    cost, empty, waits = 0.0, 0, 0
+    while True:
         try:
-            img, res = llm.edit_image(PICTURE, prompt + ("" if not attempt else " Generate the image now."), files,
+            img, res = llm.edit_image(PICTURE, prompt + ("" if not empty else " Generate the image now."), files,
                                       size=size, timeout=300)  # fmt: skip
             return img, cost + res.cost_usd
         except LLMError as e:
-            if _paused(e):
-                raise ProviderPaused(str(e)) from e
-            if "no image" not in str(e):
-                raise
-    raise LLMError(ErrorKind.invalid, "the image model returned no picture (filtered)")
+            msg = str(e).lower()
+            if _paused(e) or e.status == 402 or any(w in msg for w in OUT_OF_CREDIT):
+                raise ProviderPaused(f"image provider out of credit: {str(e)[:300]}") from e
+            if (e.kind in (ErrorKind.rate_limit, ErrorKind.transient) or "rate limit" in msg) and waits < len(
+                BACKOFF_S
+            ):
+                time.sleep(
+                    BACKOFF_S[waits]
+                )  # provider request-rate caps (new accounts) clear within a minute or two
+                waits += 1
+                continue
+            if "no image" in msg and empty < 1:
+                empty += 1
+                continue
+            if "no image" in msg:
+                raise LLMError(ErrorKind.invalid, "the image model returned no picture (filtered)") from e
+            raise
 
 
 def voice(text: str, voice_id: str) -> tuple[bytes, float]:

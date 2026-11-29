@@ -37,6 +37,7 @@ LEAD_MS, GAP_MS, TAIL_MS, EMPTY_MS = 350, 300, 500, 3000
 TITLE_S, END_S = 3.0, 3.0
 MINUTES = 6  # target episode length
 LANGS = ("en", "hi")
+PICTURE_WORKERS = 2  # image providers cap request rate (and reserve credit per in-flight request)
 
 
 # ---------------------------------------------------------------- helpers
@@ -364,7 +365,7 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
                 except Exception as e:  # noqa: BLE001 — one shot failing must not lose the others
                     return s, None, 0.0, e
 
-            with ThreadPoolExecutor(4) as pool:
+            with ThreadPoolExecutor(PICTURE_WORKERS) as pool:
                 for s, img, cost, err in pool.map(make, jobs.values()):
                     if err is not None:
                         s.status, s.error = "failed", f"picture: {err}"[:500]
