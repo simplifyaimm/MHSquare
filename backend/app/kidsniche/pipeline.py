@@ -479,47 +479,95 @@ def _fit_timings(cx: Ctx) -> None:
 
 
 # ---------------------------------------------------------------- stage 7: motion
+KIND = {"motion": "action", "still_pan": "calm"}  # shot type → video model kind; "still" = picture only
+
+
+def pieces(duration_ms: int) -> list[int]:
+    """Clip lengths (5 or 10 s) covering a shot: long shots get several clips in a row instead of a frozen tail."""
+    left, out = duration_ms, []
+    while left > 200:
+        n = 5 if left <= 5200 else 10
+        out.append(n)
+        left -= n * 1000
+    return out or [5]
+
+
+def _last_frame(video: Path, out: Path) -> bytes:
+    _ffmpeg("-sseof", "-0.08", "-i", str(video), "-frames:v", "1", "-q:v", "2", str(out))
+    return out.read_bytes()
+
+
+def _clips(s: KidsShot) -> list[str]:
+    return list(s.media.get("clips") or ([s.media["clip"]] if s.media.get("clip") else []))
+
+
 def run_motion(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
-    todo = [s for s in cx.shots() if s.shot_type == "motion" and s.media.get("picture")
-            and (redo or not s.media.get("clip")) and (not only or str(s.id) in only)]  # fmt: skip
-    jobs = []
-    for s in todo:
-        secs = 5 if s.duration_ms <= 5200 else 10
-        prompt = (f"3D animated family film. {s.meta.get('motion') or s.action} Keep every character's face, hair and "
-                  "clothes exactly the same. Smooth natural motion, gentle camera.")  # fmt: skip
-        jobs.append((s, secs, X.kling_submit(_path(s.media["picture"]).read_bytes(), prompt, secs)))
+    shots = [
+        s
+        for s in cx.shots()
+        if s.shot_type in KIND and s.media.get("picture") and (not only or str(s.id) in only)
+    ]
+    plan = []
+    for s in shots:
+        have = [] if (redo or only) else _clips(s)
+        need = pieces(s.duration_ms)
+        if len(have) < len(need):
+            plan.append((s, have, need))
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+
+    def make(item):
+        s, have, need = item
+        kind = KIND[s.shot_type]
+        what = (
+            s.meta.get("motion") or s.action or "The characters talk and react with small natural gestures."
+        )
+        base = (f"3D animated family film. {what} Keep every character's face, hair and clothes exactly the same. "
+                "Smooth natural motion, gentle camera.")  # fmt: skip
+        made, cost, prev = [], 0.0, (_path(have[-1]) if have else None)
+        try:
+            for i in range(len(have), len(need)):
+                if prev is None:
+                    img, prompt = _path(s.media["picture"]).read_bytes(), base
+                else:
+                    img = _last_frame(prev, work / f"{s.id}-{i}-last.jpg")
+                    prompt = base + " Continue the same moment smoothly from this frame."
+                data = X.video_wait(X.video_submit(kind, img, prompt, need[i]))
+                f = work / f"{s.id}-{i}.mp4"
+                f.write_bytes(data)
+                made.append((f, need[i]))
+                cost += X.video_usd(kind, need[i])
+                prev = f
+            return s, have, made, kind, cost, None
+        except Exception as e:  # noqa: BLE001 — keep what was made; report per shot
+            return s, have, made, kind, cost, e
+
+    failed, paused = [], None
     try:
         with ThreadPoolExecutor(6) as pool:
-
-            def wait(j):
-                try:
-                    return j[0], j[1], X.kling_wait(j[2]), None
-                except Exception as e:  # noqa: BLE001
-                    return j[0], j[1], None, e
-
-            failed = []
-            for s, secs, data, err in pool.map(wait, jobs):
-                if err is not None:
-                    s.status, s.error = "failed", f"clip: {err}"[:500]
-                    failed.append(s.order)
-                    cx.db.commit()
-                    continue
-                f = work / f"{s.id}.mp4"
-                f.write_bytes(data)
-                key = _put(_key(cx.ep, "clip", f"{s.id}-{X.new_id()}.mp4"), f)
-                cost = X.KLING_USD[secs]
-                s.media = {**s.media, "clip": key, "seg": None}
+            for s, have, made, kind, cost, err in pool.map(make, plan):
+                keys = list(have)
+                for f, secs in made:
+                    keys.append(_put(_key(cx.ep, "clip", f"{s.id}-{X.new_id()}.mp4"), f))
+                    cx.record("motion", "video", X.VIDEO_MODELS[kind]["label"], X.video_usd(kind, secs),
+                              shot=str(s.id), seconds=secs)  # fmt: skip
+                s.media = {**s.media, "clips": keys, "clip": keys[0] if keys else None, "seg": None}
                 s.cost_usd = round(s.cost_usd + cost, 4)
                 if redo or only:
                     s.regen_count += 1
-                cx.record("motion", "video", "fal/kling-2.5-turbo", cost, shot=str(s.id), seconds=secs)
-                s.error = None
+                if isinstance(err, X.ProviderPaused):
+                    paused = err
+                elif err is not None:
+                    s.status, s.error = "failed", f"clip: {err}"[:500]
+                    failed.append(s.order)
+                else:
+                    s.error = None
                 cx.db.commit()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    if paused:
+        raise paused
     if failed:
-        raise RuntimeError(f"no clip for shots {failed} — Redo them or switch them to still")
+        raise RuntimeError(f"no clip for shots {failed} — Redo them or make them still")
 
 
 # ---------------------------------------------------------------- stage 8: music & SFX
@@ -566,8 +614,15 @@ def _segment(s: KidsShot, work: Path) -> Path:
     d = s.duration_ms / 1000
     out = work / f"seg-{s.id}.mp4"
     enc = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-r", str(FPS)]
-    if s.shot_type == "motion" and s.media.get("clip"):
-        clip = _path(s.media["clip"])
+    clips = _clips(s) if s.shot_type in KIND else []
+    if clips:
+        clip = _path(clips[0])
+        if len(clips) > 1:  # chained clips (each continues from the last frame of the one before) → one take
+            lst = work / f"chain-{s.id}.txt"
+            lst.write_text("\n".join(f"file '{_path(k)}'" for k in clips))
+            clip = work / f"chain-{s.id}.mp4"
+            _ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-an", "-c:v", "libx264", "-crf", "16",
+                    "-pix_fmt", "yuv420p", str(clip))  # fmt: skip
         pad = max(0.0, d - _duration(clip))
         _ffmpeg("-i", str(clip), "-vf",
                 f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},unsharp=5:5:0.5,"
@@ -594,9 +649,7 @@ def _srt(entries: list[tuple[float, float, str]]) -> str:
 def run_assembly(cx: Ctx, redo: bool) -> None:
     ep, shots, lines = cx.ep, cx.shots(), {str(ln.id): ln for ln in cx.lines()}
     missing = [
-        s.order
-        for s in shots
-        if not s.media.get("picture") or (s.shot_type == "motion" and not s.media.get("clip"))
+        s.order for s in shots if not s.media.get("picture") or (s.shot_type in KIND and not _clips(s))
     ]
     if missing:
         raise RuntimeError(f"shots without a picture/clip: {missing[:10]}")
@@ -834,8 +887,8 @@ def estimate(db: Session, ep: KidsEpisode, stage: str) -> float:
     if stage == "scenes":
         return round(sum(1 for s in shots if not s.media.get("picture")) * X.PICTURE_USD, 2)
     if stage == "motion":
-        return round(sum(X.KLING_USD[5 if s.duration_ms <= 5200 else 10] for s in shots
-                         if s.shot_type == "motion" and not s.media.get("clip")), 2)  # fmt: skip
+        return round(sum(X.video_usd(KIND[s.shot_type], n) for s in shots if s.shot_type in KIND
+                         for n in pieces(s.duration_ms)[len(_clips(s)):]), 2)  # fmt: skip
     if stage == "voice":
         return 0.0  # ElevenLabs plan credits
     return {"idea": 0.15, "outline": 0.2, "script": 0.6, "shots": 0.6, "packaging": 0.2}.get(stage, 0.0)

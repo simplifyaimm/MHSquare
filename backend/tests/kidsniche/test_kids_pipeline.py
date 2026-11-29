@@ -280,3 +280,13 @@ def test_title_card_text_drops_series_name_and_search_tag():
     t = "Pahi & Prish: My Turn, Your Turn! | Sharing Is Caring Story"
     assert KP.card_title(t, "Pahi & Prish") == "My Turn, Your Turn!"
     assert KP.card_title("पाही और प्रिश: मेरी बारी! | कहानी", "Pahi & Prish", "पाही और प्रिश") == "मेरी बारी!"
+
+
+def test_long_shots_get_several_clips_instead_of_a_frozen_tail():
+    assert KP.pieces(4000) == [5]
+    assert KP.pieces(5200) == [5]
+    assert KP.pieces(9000) == [10]
+    assert KP.pieces(16400) == [10, 10]  # was one 10 s clip + 6.4 s frozen frame
+    assert KP.pieces(12000) == [10, 5]
+    s = KidsShot(shot_type="still_pan", duration_ms=12000, media={"clips": ["a"]})
+    assert KP._clips(s) == ["a"] and KP.KIND[s.shot_type] == "calm"

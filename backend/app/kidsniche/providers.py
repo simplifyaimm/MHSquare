@@ -24,6 +24,20 @@ PICTURE = "kids-image"
 VOICE = "kids-tts"
 KLING = "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
 KLING_USD = {5: 0.35, 10: 0.70}  # fal list price per clip (approx.)
+# image-to-video models on fal.ai: action shots use Kling, calm shots a cheaper model (approx. list prices per second)
+VIDEO_MODELS = {
+    "action": {"id": KLING, "usd_s": 0.07, "label": "fal/kling-2.5-turbo-pro", "extra": {}},
+    "calm": {"id": "fal-ai/bytedance/seedance/v1/lite/image-to-video", "usd_s": 0.036, "label": "fal/seedance-lite",
+             "extra": {"resolution": "720p"}},
+}  # fmt: skip
+NO_PROPS = ("Only the characters already in the picture. Hands stay empty unless they already hold something in the "
+            "picture; pretend objects stay pretend. Never add objects, microphones, phones, cables or text.")  # fmt: skip
+
+
+def video_usd(kind: str, seconds: int) -> float:
+    return round(VIDEO_MODELS[kind]["usd_s"] * seconds, 3)
+
+
 PICTURE_USD = (
     0.04  # estimate (Gemini 2.5 Flash Image; Pro is ~0.14) for budgeting (actual cost comes from LiteLLM)
 )
@@ -129,18 +143,27 @@ def _fal_key() -> str:
     raise ProviderPaused("fal.ai key is not set (Settings → AI providers)")
 
 
-def kling_submit(image: bytes, prompt: str, seconds: int = 5) -> dict:
+def video_submit(kind: str, image: bytes, prompt: str, seconds: int = 5) -> dict:
+    m = VIDEO_MODELS[kind]
     uri = "data:image/jpeg;base64," + base64.b64encode(image).decode()
-    r = httpx.post(f"https://queue.fal.run/{KLING}", headers={"Authorization": f"Key {_fal_key()}"}, timeout=60, json={
-        "prompt": prompt, "image_url": uri, "duration": str(seconds),
-        "negative_prompt": "blur, distortion, low quality, extra fingers, morphing faces, text, watermark, blobs"})  # fmt: skip
+    body = {"prompt": f"{prompt} {NO_PROPS}", "image_url": uri, "duration": str(seconds), **m["extra"]}
+    if kind == "action":
+        body["negative_prompt"] = (
+            "blur, distortion, low quality, extra fingers, morphing faces, text, watermark, extra objects"
+        )
+    r = httpx.post(f"https://queue.fal.run/{m['id']}", headers={"Authorization": f"Key {_fal_key()}"}, timeout=60,
+                   json=body)  # fmt: skip
     if r.status_code in (402, 403) or "balance" in r.text.lower() or "credit" in r.text.lower():
         raise ProviderPaused(f"fal.ai: {r.text[:300]}")
     r.raise_for_status()
     return r.json()
 
 
-def kling_wait(job: dict, timeout_s: int = 1200) -> bytes:
+def kling_submit(image: bytes, prompt: str, seconds: int = 5) -> dict:
+    return video_submit("action", image, prompt, seconds)
+
+
+def video_wait(job: dict, timeout_s: int = 1200) -> bytes:
     h = {"Authorization": f"Key {_fal_key()}"}
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -154,6 +177,9 @@ def kling_wait(job: dict, timeout_s: int = 1200) -> bytes:
             raise RuntimeError(f"fal.ai job failed: {str(st)[:300]}")
         time.sleep(8)
     raise RuntimeError("fal.ai clip timed out")
+
+
+kling_wait = video_wait
 
 
 def new_id() -> str:

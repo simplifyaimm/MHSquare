@@ -150,7 +150,7 @@ def patch_line(line_id: uuid.UUID, body: LinePatch, db: Session = Depends(get_db
 
 
 class ShotPatch(BaseModel):
-    type: str | None = Field(None, pattern="^(motion|still_pan)$")
+    type: str | None = Field(None, pattern="^(motion|still_pan|still)$")
     picture_prompt: str | None = Field(None, max_length=3000)
     motion: str | None = Field(None, max_length=2000)
 

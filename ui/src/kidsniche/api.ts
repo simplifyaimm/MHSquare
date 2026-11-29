@@ -210,7 +210,7 @@ export type Shot = {
   id: string;
   order: number;
   scene_id: string;
-  type: "motion" | "still_pan";
+  type: "motion" | "still_pan" | "still";
   camera: string;
   characters: string[];
   picture_prompt: string;

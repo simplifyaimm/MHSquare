@@ -45,6 +45,12 @@ const TONE: Record<StageState["status"], string> = {
   paused: "bg-warning/15 text-warning",
 };
 
+const TYPE_LABEL: Record<Shot["type"], string> = {
+  motion: "action video",
+  still_pan: "calm video",
+  still: "picture",
+};
+
 const RUN_LABEL: Partial<Record<Stage, string>> = {
   idea: "Get 5 ideas from Opus",
   outline: "Write the story outline",
@@ -52,7 +58,7 @@ const RUN_LABEL: Partial<Record<Stage, string>> = {
   shots: "Plan the shots",
   scenes: "Draw the pictures",
   voice: "Record the voices",
-  motion: "Animate the motion shots",
+  motion: "Make the video clips",
   audio: "Music & SFX",
   assembly: "Assemble EN + HI (4K)",
   packaging: "Titles, description, thumbnails",
@@ -424,7 +430,7 @@ function ShotCard({
   stage: Stage;
   lines: Line[];
   onRedo: (what: Stage) => void;
-  onType: (t: "motion" | "still_pan") => void;
+  onType: (t: "motion" | "still_pan" | "still") => void;
 }) {
   const [showClip, setShowClip] = useState(stage === "motion");
   return (
@@ -450,7 +456,7 @@ function ShotCard({
       </div>
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <b>#{s.order}</b>
-        <span className="rounded bg-surface-2 px-1.5">{s.type === "motion" ? "motion" : "still"}</span>
+        <span className="rounded bg-surface-2 px-1.5">{TYPE_LABEL[s.type]}</span>
         <span className="text-muted">
           {s.camera} · {s.location} · {s.duration_ms ? secs(s.duration_ms) : ""}
         </span>
@@ -477,19 +483,22 @@ function ShotCard({
             <RefreshCw size={14} /> Picture
           </Button>
         )}
-        {stage === "motion" && s.type === "motion" && (
+        {stage === "motion" && s.type !== "still" && (
           <Button variant="ghost" size="sm" onClick={() => onRedo("motion")} title="New clip (~$0.35)">
             <RefreshCw size={14} /> Clip
           </Button>
         )}
         {(stage === "shots" || stage === "motion") && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => onType(s.type === "motion" ? "still_pan" : "motion")}
+          <select
+            aria-label={`Shot ${s.order} type`}
+            value={s.type}
+            onChange={(e) => onType(e.target.value as Shot["type"])}
+            className="h-8 rounded-lg border border-border bg-surface-2 px-2 text-xs"
           >
-            Make {s.type === "motion" ? "still" : "motion"}
-          </Button>
+            <option value="motion">Action video</option>
+            <option value="still_pan">Calm video</option>
+            <option value="still">Picture only</option>
+          </select>
         )}
       </div>
     </div>
