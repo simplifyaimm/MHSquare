@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { Link, useParams } from "react-router-dom";
-import { Check, ChevronLeft, Lock, Plus, RotateCcw } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ChevronLeft, Lock, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -8,8 +8,6 @@ import { cn } from "@/lib/utils";
 import {
   STAGES,
   STAGE_LABEL,
-  useEpisode,
-  useEpisodeCost,
   useEpisodes,
   useKidsMutations,
   useSeries,
@@ -17,7 +15,6 @@ import {
   type Character,
   type Episode,
   type SeriesFull,
-  type Stage,
   type StageState,
 } from "./api";
 
@@ -426,127 +423,4 @@ function AddCharacter({ seriesId }: { seriesId: string }) {
   );
 }
 
-// ---------------------------------------------------------------- episode workspace
-export function KidsWorkspacePage() {
-  const { id } = useParams();
-  const { data: ep, error } = useEpisode(id);
-  const { data: cost } = useEpisodeCost(id);
-  const { approve, reopen } = useKidsMutations();
-  const [open, setOpen] = useState<Stage | null>(null);
-  const [lang, setLang] = useState<"en" | "hi">("en");
-  if (error) return <p className="text-danger">{error.message}</p>;
-  if (!ep) return <p className="text-muted">Loading…</p>;
-  const stage = open ?? ep.stage;
-  const st = ep.stages[stage];
-  const voiceDone = ep.stages.voice?.status === "approved";
-  const spent = cost?.spent_usd ?? ep.cost_usd;
-  return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4">
-      <Link to="/kids" className="inline-flex items-center gap-1 text-sm text-muted hover:text-text">
-        <ChevronLeft size={16} /> Episodes
-      </Link>
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold tracking-tight">
-          #{ep.number} {ep.title_en || ep.topic || "Untitled episode"}
-        </h1>
-        <div
-          className="ml-auto inline-flex rounded-lg border border-border p-0.5 text-xs"
-          role="group"
-          aria-label="Language"
-        >
-          {(["en", "hi"] as const).map((l) => (
-            <button
-              key={l}
-              disabled={!voiceDone}
-              title={voiceDone ? "" : "Available after the Voice stage"}
-              onClick={() => setLang(l)}
-              className={cn(
-                "rounded-md px-2.5 py-1 disabled:opacity-40",
-                lang === l && "bg-surface-2 text-text",
-              )}
-            >
-              {l.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* cost bar */}
-      <div className="flex flex-col gap-1">
-        <div className="h-2 overflow-hidden rounded-full bg-surface-2">
-          <div
-            className={cn("h-full", spent > ep.budget_usd ? "bg-danger" : "bg-accent")}
-            style={{ width: `${Math.min(100, (spent / Math.max(ep.budget_usd, 0.01)) * 100)}%` }}
-          />
-        </div>
-        <div className="flex justify-between font-mono text-xs text-muted">
-          <span>spent {usd(spent)}</span>
-          <span>next stage: estimate shown when it runs</span>
-          <span>left {usd(ep.budget_usd - spent)}</span>
-        </div>
-      </div>
-      {ep.paused && (
-        <p className="rounded-lg bg-warning/15 px-3 py-2 text-sm text-warning">Paused: {ep.paused}</p>
-      )}
-
-      {/* stepper */}
-      <ol className="flex gap-1.5 overflow-x-auto pb-1">
-        {STAGES.map((s, i) => {
-          const status = ep.stages[s]?.status ?? "locked";
-          return (
-            <li key={s}>
-              <button
-                onClick={() => setOpen(s)}
-                disabled={status === "locked"}
-                className={cn(
-                  "flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-xs disabled:opacity-40",
-                  s === stage && "border-accent text-text",
-                  status === "approved" && "text-success",
-                )}
-              >
-                {status === "approved" ? (
-                  <Check size={12} />
-                ) : status === "locked" ? (
-                  <Lock size={12} />
-                ) : (
-                  <span className="font-mono">{i + 1}</span>
-                )}
-                {STAGE_LABEL[s]}
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-
-      <Card>
-        <CardHeader className="flex-row items-center gap-2">
-          <CardTitle>{STAGE_LABEL[stage]}</CardTitle>
-          <StatusPill s={st?.status ?? "locked"} />
-          {st?.stale && <span className="text-xs text-warning">earlier stage changed — re-run</span>}
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 text-sm">
-          {st?.error && <p className="text-danger">{st.error}</p>}
-          <p className="text-muted">
-            This stage's tools arrive in a later build phase (see docs/kids-studio-plan.md).
-          </p>
-          <div className="flex gap-2">
-            {st?.status === "review" && (
-              <Button onClick={() => approve.mutate({ id: ep.id, stage })} disabled={approve.isPending}>
-                <Check size={16} /> Approve
-              </Button>
-            )}
-            {st?.status === "approved" && (
-              <Button
-                variant="ghost"
-                onClick={() => reopen.mutate({ id: ep.id, stage })}
-                disabled={reopen.isPending}
-              >
-                <RotateCcw size={16} /> Re-open for edits
-              </Button>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
+export { KidsWorkspacePage } from "./workspace";

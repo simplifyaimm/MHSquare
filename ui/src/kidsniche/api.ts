@@ -180,3 +180,143 @@ export function useKidsMutations() {
     }),
   };
 }
+
+// ---------------------------------------------------------------- pipeline (stage outputs + items)
+export type Idea = {
+  title_en: string;
+  title_hi: string;
+  lesson: string;
+  theme: string;
+  setting: string;
+  cast: string[];
+  hook: string;
+  why_views?: string;
+  similarity?: number;
+  similar_to?: number | null;
+};
+export type Line = {
+  id: string;
+  order: number;
+  scene: number;
+  shot_id: string | null;
+  speaker: string;
+  delivery: string;
+  en: string;
+  hi: string;
+  needs_sync: "en" | "hi" | null;
+  audio: Record<string, { ms: number; url: string | null }>;
+};
+export type Shot = {
+  id: string;
+  order: number;
+  scene_id: string;
+  type: "motion" | "still_pan";
+  camera: string;
+  characters: string[];
+  picture_prompt: string;
+  motion: string;
+  location: string;
+  duration_ms: number;
+  status: string;
+  error: string | null;
+  regen_count: number;
+  cost_usd: number;
+  picture: string | null;
+  clip: string | null;
+};
+export type Scene = {
+  id: string;
+  order: number;
+  act: string;
+  location: string;
+  time_of_day: string;
+  mood: string;
+  summary: string;
+  characters: string[];
+};
+export type Render = {
+  language: "en" | "hi";
+  duration_ms: number;
+  title: string;
+  titles: string[];
+  description: string;
+  tags: string[];
+  chapters: { t: number; scene_id: string }[];
+  made_for_kids: boolean;
+  video: string | null;
+  download: string | null;
+  srt: string | null;
+  thumb: string | null;
+  thumb_download: string | null;
+  audio: string | null;
+};
+export type ShortItem = {
+  n: number;
+  title_en: string;
+  title_hi: string;
+  start: number;
+  end: number;
+  files: Record<string, string | null>;
+  downloads: Record<string, string | null>;
+};
+export type EpisodeDetail = Episode & {
+  outputs: Record<Stage, Record<string, unknown> | null>;
+  scenes: Scene[];
+  lines: Line[];
+  shots: Shot[];
+  renders: Render[];
+  shorts: { status: string | null; error: string | null; items: ShortItem[] };
+};
+
+export function useEpisodeDetail(id: string | undefined) {
+  return useQuery({
+    queryKey: ["kids", "detail", id],
+    queryFn: () => api<EpisodeDetail>(`/kids/episodes/${id}/detail`),
+    enabled: !!id,
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      return d &&
+        (Object.values(d.stages).some((s) => s.status === "running") || d.shorts.status === "running")
+        ? 4000
+        : false;
+    },
+  });
+}
+
+export function usePipelineMutations(episodeId: string) {
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["kids"] });
+  return {
+    run: useMutation({
+      mutationFn: (b: { stage: Stage; redo?: boolean; only?: string[]; override_budget?: boolean }) =>
+        api<{ estimate_usd: number }>(`/kids/episodes/${episodeId}/stages/${b.stage}/run`, {
+          method: "POST",
+          body: JSON.stringify({
+            redo: !!b.redo,
+            only: b.only ?? null,
+            override_budget: !!b.override_budget,
+          }),
+        }),
+      onSuccess: refresh,
+    }),
+    choose: useMutation({
+      mutationFn: (index: number) =>
+        api(`/kids/episodes/${episodeId}/idea/choose`, { method: "POST", body: JSON.stringify({ index }) }),
+      onSuccess: refresh,
+    }),
+    patchLine: useMutation({
+      mutationFn: ({ id, ...b }: { id: string; en?: string; hi?: string }) =>
+        api(`/kids/lines/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+      onSuccess: refresh,
+    }),
+    patchShot: useMutation({
+      mutationFn: ({ id, ...b }: { id: string; type?: string; picture_prompt?: string; motion?: string }) =>
+        api(`/kids/shots/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+      onSuccess: refresh,
+    }),
+    shorts: useMutation({
+      mutationFn: () => api(`/kids/episodes/${episodeId}/shorts`, { method: "POST" }),
+      onSuccess: refresh,
+    }),
+  };
+}

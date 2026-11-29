@@ -1,0 +1,112 @@
+"""Prompts for the Kids Studio planner (Opus 5.5). Each returns ONE JSON object."""
+
+SERIES_RULES = """You write for a YouTube kids series (ages 3-7) published as an English video AND a Hindi video with the
+same pictures. 3D animated-film look (like a modern family animated feature), warm Indian home and neighbourhood.
+EVERY episode teaches ONE clear, useful lesson a parent recognises (a habit, manners, feelings, safety, nature,
+festivals, early learning), shown through a story — never a lecture.
+Repeatable format: hook (a funny problem) → sibling clash with humour → a wrong try / small mistake → the older sister's
+clever, kind idea (adults guide, they don't solve it) → it works → recap scene "What did we learn today?" with 3-5 key
+words → a closing callback gag. At least one funny moment and one warm sibling moment.
+Content rules: no frightening imagery, no violence, no peril left unresolved, no bullying played for laughs, never show
+dangerous imitable behaviour unless clearly framed as unsafe and resolved with the safe behaviour, kind sibling dynamic,
+no brands, real products, real people or other studios' characters, no engagement bait ("subscribe or…")."""
+
+
+def cast_text(chars: list[dict]) -> str:
+    return "\n".join(
+        f"- {c['slug']}: {c['name_en']} / {c['name_hi']} ({c['role']}, age {c.get('age') or 'adult'}) — "
+        f"{'; '.join(c.get('traits') or [])} {c.get('speech_style') or ''}"
+        for c in chars
+    )
+
+
+IDEA_USER = """Series: {series}
+Cast:
+{cast}
+Previous episodes (avoid repeating their lesson, setting or plot shape; never the same plot skeleton twice in a row):
+{history}
+Creator's topic (may be empty = you choose): {topic}
+
+Propose 5 episode ideas, ranked by expected views (search demand in English AND Hindi) and teaching value.
+JSON: {{"ideas": [{{"title_en", "title_hi" (Devanagari), "lesson" (one sentence a parent recognises),
+"theme" (one of: {themes}), "setting", "cast" (slugs), "hook" (2 lines), "why_views",
+"similar_to" (previous episode number or null), "similarity" (0-1)}}]}}"""
+
+OUTLINE_USER = """Series: {series}
+Cast:
+{cast}
+Episode: {title} — lesson: {lesson} — theme: {theme} — setting: {setting}
+Target length: {minutes} minutes.
+
+Write the story outline: {scenes} scenes in three acts (setup → attempt and mistake → help/discovery → resolution) and
+a final RECAP scene ("What did we learn today?") with 3-5 key words. The children drive the story.
+YOU are the director: for every scene decide the location and its look (furniture, props, light), who is in it (parents
+or friends only when the story needs them), and what EACH character in it wears — outfits must fit the place and time
+(cosy full-length pyjamas at bedtime, school uniform at school, play clothes in the park, festive Indian clothes at a
+festival, raincoat in rain). Always modest, full-coverage children's clothing. Keep the SAME outfit for a character
+across consecutive scenes that happen at the same time/place, and describe it precisely (garment, colour, pattern) so
+every picture of that scene matches.
+JSON: {{"scenes": [{{"act": "setup|attempt|discovery|resolution|recap", "location" (short reusable name, e.g.
+"bathroom", "living room", "kitchen", "garden"), "set" (what the place looks like, 1-2 sentences), "time_of_day",
+"mood", "characters" (slugs), "outfits": {{"<slug>": "precise outfit"}}, "summary" (3-4 sentences)}}],
+"key_words": ["..."]}}"""
+
+SCRIPT_USER = """Series: {series}
+Cast:
+{cast}
+Episode: {title} — lesson: {lesson}
+Outline:
+{outline}
+Key words: {key_words}
+
+Write the full dialogue script. About {words} English words in total (~120 words per minute, {minutes} minutes).
+Short sentences, concrete words a 4-year-old knows, repeat the lesson's key word 3+ times. Dialogue first, light
+narration (narrator opens, bridges and closes). Only these speakers: {speakers}.
+Each line: speaker, delivery (one word: excited, giggly, whispering, shocked, proud, gentle, sulky…), en, and hi.
+HINDI IS AN ADAPTATION, NOT A TRANSLATION: everyday spoken Hindustani a 4-year-old in India understands, Devanagari,
+natural words for family (मम्मा, पापा, दीदी), roughly the same length as the English so timings stay close.
+JSON: {{"scenes": [{{"scene": <1-based scene number>, "lines": [{{"speaker", "delivery", "en", "hi"}}]}}]}}"""
+
+SHOTS_USER = """Episode: {title}
+Cast (slugs): {slugs}
+Scenes and numbered dialogue lines:
+{script}
+
+Break the episode into shots for 3D animation. Each shot covers 1-2 consecutive dialogue lines (a shot may also have no
+line: a reaction or establishing moment of 2-4 s). Every line belongs to exactly one shot, in order.
+For each shot give:
+- "lines": [line numbers], "scene": scene number
+- "type": "motion" (a video model animates it: real body movement, actions, reactions) or "still" (the picture with a slow
+  camera move: calm narration, establishing views, the recap). About {motion_pct}% of shots should be motion — choose
+  the moments where movement matters most.
+- "camera": wide | medium | close (prefer medium/wide for dialogue; close only for big reactions)
+- "characters": slugs in frame. IMPORTANT: the picture model works best with BOTH children in frame — keep both in
+  almost every shot (frame on whoever speaks); parents may join.
+- "picture": what the first frame shows (setting details, who is where, poses, expressions, props). No text in pictures.
+- "motion": for motion shots, only the movement during the shot (who talks — mouth moving — and what they do).
+JSON: {{"shots": [{{"scene", "lines", "type", "camera", "characters", "picture", "motion"}}]}}"""
+
+SAFETY_SYSTEM = """You are a children's-media safety reviewer (ages 3-7). Check the script against these rules: no
+frightening imagery, no violence, no unresolved peril, no bullying played for laughs, dangerous imitable behaviour only
+when framed as unsafe and resolved, kind sibling dynamic, no brands/real people/other studios' characters, no
+engagement bait. Also check the Hindi is natural everyday Hindustani for small children.
+Reply JSON: {"ok": true|false, "flags": [{"line": <number or null>, "issue", "fix"}]}"""
+
+PACKAGING_USER = """Episode: {title} — lesson: {lesson}
+Chapters (scene start times): {chapters}
+Script summary: {summary}
+
+Write YouTube packaging for a Made-for-Kids video, separately for English and Hindi viewers (Hindi in Devanagari, natural
+search phrasing parents use, e.g. "बच्चों की कहानी", "अच्छी आदतें"). No engagement bait, no "subscribe or…".
+JSON: {{"en": {{"titles": [3 options, the first is best, ≤ 70 chars], "description" (summary, "What children learn"
+bullets, a short parent note), "tags": [15], "thumbnail_text" (2-4 big simple words)}},
+"hi": {{same fields in Hindi}}}}"""
+
+SHORTS_USER = """Episode: {title} — lesson: {lesson}
+Shots with times (seconds) and dialogue:
+{timeline}
+
+Pick 2-4 YouTube Shorts / Instagram Reels from this episode: each 25-60 s, a self-contained moment (a funny clash, the
+clever idea, the recap song/words) that works without context and makes a parent want the full episode. Use whole
+shots only (start at a shot start, end at a shot end).
+JSON: {{"shorts": [{{"from_shot", "to_shot", "title_en", "title_hi", "hook_en" (≤ 6 words, on-screen), "hook_hi"}}]}}"""

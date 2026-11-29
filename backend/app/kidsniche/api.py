@@ -204,7 +204,7 @@ def patch_character(char_id: uuid.UUID, body: CharacterPatch, db: Session = Depe
     changes = body.model_dump(exclude_unset=True)
     if c.locked and changes.get("locked") is not False and LOCKED_FIELDS & changes.keys():
         raise HTTPException(status.HTTP_409_CONFLICT, "Unlock the character before changing how it looks")
-    if changes.get("locked") and not c.svg_rig:
+    if changes.get("locked") and not (c.svg_rig or (c.design or {}).get("sheet")):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Design and pick the character's look before locking it"
         )
@@ -284,6 +284,8 @@ def delete_episode(episode_id: uuid.UUID, db: Session = Depends(get_db)):
 @router.post("/episodes/{episode_id}/stages/{stage}/approve")
 def approve_stage(episode_id: uuid.UUID, stage: str, db: Session = Depends(get_db)):
     ep = _get(db, KidsEpisode, episode_id, "Episode")
+    if stage == "idea" and ((ep.stages or {}).get("idea", {}).get("output") or {}).get("chosen") is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Pick one of the ideas first")
     try:
         G.approve(ep, stage)
     except G.GateError as e:

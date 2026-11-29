@@ -51,13 +51,21 @@ it("shows the stage stepper with later stages locked", async () => {
     stage: "idea", stages: stages as Episode["stages"], budget_usd: 5, cost_usd: 0, paused: null, updated_at: null,
   }; // prettier-ignore
   mockApi({
-    "/kids/episodes/e1": ep,
+    "/kids/episodes/e1/detail": {
+      ...ep,
+      outputs: {},
+      scenes: [],
+      lines: [],
+      shots: [],
+      renders: [],
+      shorts: { status: null, error: null, items: [] },
+    },
     "/kids/episodes/e1/cost": { spent_usd: 0, budget_usd: 5, remaining_usd: 5, by: [] },
   });
   renderAt("/kids/episodes/e1", <KidsWorkspacePage />, "/kids/episodes/:id");
   expect(await screen.findByText("#1 Bees")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Story outline/ })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "EN" })).toBeDisabled(); // language toggle unlocks after Voice
+  expect(screen.getByRole("button", { name: /Get 5 ideas from Opus/ })).toBeEnabled();
 });
 
 it("keeps the Tech navigation by default and remembers the Kids choice", async () => {

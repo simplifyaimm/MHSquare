@@ -1,0 +1,747 @@
+"""Kids Studio episode pipeline: one runner per stage. Runners are idempotent — re-running a stage only makes what is
+missing (unless `redo`), so a stage paused for credits resumes from the item where it stopped."""
+
+import base64
+import logging
+import shutil
+import subprocess
+import tempfile
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.core.db import get_sessionmaker
+from app.kidsniche import prompts as P
+from app.kidsniche import providers as X
+from app.kidsniche import stages as G
+from app.kidsniche.models import (
+    THEMES,
+    KidsCharacter,
+    KidsEpisode,
+    KidsLine,
+    KidsRender,
+    KidsScene,
+    KidsSeries,
+    KidsShot,
+    Role,
+)
+from app.services.storage import get_storage
+
+log = logging.getLogger(__name__)
+
+W, H, FPS = 3840, 2160, 30
+LEAD_MS, GAP_MS, TAIL_MS, EMPTY_MS = 350, 300, 500, 3000
+TITLE_S, END_S = 3.0, 3.0
+MINUTES = 6  # target episode length
+LANGS = ("en", "hi")
+
+
+# ---------------------------------------------------------------- helpers
+def _ffmpeg(*args: str) -> None:
+    p = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *args], capture_output=True, check=False)  # noqa: S603, S607
+    if p.returncode:
+        raise RuntimeError("ffmpeg: " + p.stderr.decode(errors="replace")[-600:])
+
+
+def _duration(path: Path) -> float:
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)]
+    out = subprocess.check_output(cmd)  # noqa: S603
+    return float(out.decode().strip() or 0)
+
+
+def _key(ep: KidsEpisode, *parts: str) -> str:
+    return "/".join(["kidsniche", str(ep.id), *parts])
+
+
+def _put(key: str, src: Path) -> str:
+    get_storage().put_file(key, src)  # moves src
+    return key
+
+
+def _path(key: str) -> Path:
+    return get_storage().path(key)
+
+
+class Ctx:
+    def __init__(self, db: Session, ep: KidsEpisode):
+        self.db, self.ep = db, ep
+        self.series = db.get(KidsSeries, ep.series_id)
+        rows = db.scalars(select(KidsCharacter).where(KidsCharacter.series_id == ep.series_id)).all()
+        self.chars = {c.slug: c for c in rows}
+
+    def cast(self) -> list[dict]:
+        return [{"slug": c.slug, "name_en": c.name_en, "name_hi": c.name_hi, "role": c.role, "age": c.age,
+                 "traits": c.traits, "speech_style": c.speech_style} for c in self.chars.values()]  # fmt: skip
+
+    def speakers(self) -> list[str]:
+        return [
+            s for s, c in self.chars.items() if all((c.voices or {}).get(lg, {}).get("voice") for lg in LANGS)
+        ]
+
+    def sheet(self, slug: str) -> Path | None:
+        c = self.chars.get(slug)
+        k = (c.design or {}).get("sheet") if c else None
+        return _path(k) if k and get_storage().exists(k) else None
+
+    def output(self, stage: str) -> dict:
+        return dict((self.ep.stages or {}).get(stage, {}).get("output") or {})
+
+    def set_output(self, stage: str, out: dict) -> None:
+        G.mark(self.ep, stage, G.status(self.ep, stage), output=out)
+
+    def record(self, stage: str, ptype: str, alias: str, cost: float, **meta) -> None:
+        X.record(self.db, self.ep, stage, ptype, alias, cost, **meta)
+
+    def lines(self) -> list[KidsLine]:
+        return list(self.db.scalars(select(KidsLine).where(KidsLine.episode_id == self.ep.id)
+                                    .order_by(KidsLine.scene_order, KidsLine.order)))  # fmt: skip
+
+    def shots(self) -> list[KidsShot]:
+        return list(
+            self.db.scalars(
+                select(KidsShot).where(KidsShot.episode_id == self.ep.id).order_by(KidsShot.order)
+            )
+        )
+
+    def scenes(self) -> list[KidsScene]:
+        return list(
+            self.db.scalars(
+                select(KidsScene).where(KidsScene.episode_id == self.ep.id).order_by(KidsScene.order)
+            )
+        )
+
+
+# ---------------------------------------------------------------- stage 1: idea
+def run_idea(cx: Ctx, redo: bool) -> None:
+    prev = cx.db.scalars(select(KidsEpisode).where(KidsEpisode.series_id == cx.ep.series_id,
+                                                   KidsEpisode.number < cx.ep.number)
+                         .order_by(KidsEpisode.number.desc()).limit(15)).all()  # fmt: skip
+    history = (
+        "\n".join(f"#{e.number} {e.title_en} — {e.objective} ({e.theme})" for e in prev if e.title_en)
+        or "(none)"
+    )
+    data, cost, alias = X.chat_json(P.SERIES_RULES, P.IDEA_USER.format(
+        series=cx.series.name, cast=P.cast_text(cx.cast()), history=history, topic=cx.ep.topic or "(none)",
+        themes=", ".join(THEMES)))  # fmt: skip
+    cx.record("idea", "llm", alias, cost)
+    cx.set_output("idea", {"ideas": data.get("ideas", [])[:5], "chosen": None})
+
+
+def choose_idea(db: Session, ep: KidsEpisode, index: int) -> None:
+    out = dict((ep.stages or {}).get("idea", {}).get("output") or {})
+    idea = out["ideas"][index]
+    out["chosen"] = index
+    ep.title_en, ep.title_hi = idea.get("title_en", "")[:160], idea.get("title_hi", "")[:160]
+    ep.objective, ep.theme = (
+        idea.get("lesson", ""),
+        idea.get("theme") if idea.get("theme") in THEMES else None,
+    )
+    ep.settings, ep.cast = [idea.get("setting", "")], list(idea.get("cast") or [])
+    G.mark(ep, "idea", G.status(ep, "idea"), output=out)
+
+
+# ---------------------------------------------------------------- stage 2: outline
+def run_outline(cx: Ctx, redo: bool) -> None:
+    ep = cx.ep
+    data, cost, alias = X.chat_json(P.SERIES_RULES, P.OUTLINE_USER.format(
+        series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective,
+        theme=ep.theme, setting=", ".join(ep.settings or []), minutes=MINUTES, scenes="7-9"))  # fmt: skip
+    cx.record("outline", "llm", alias, cost)
+    cx.db.execute(delete(KidsScene).where(KidsScene.episode_id == ep.id))
+    looks = {}
+    for i, s in enumerate(data.get("scenes", []), 1):
+        looks[str(i)] = {"set": s.get("set", ""), "outfits": dict(s.get("outfits") or {})}
+        cx.db.add(KidsScene(episode_id=ep.id, order=i, act=str(s.get("act", ""))[:20],
+                            location=str(s.get("location", ""))[:120], time_of_day=str(s.get("time_of_day", "day"))[:20],
+                            summary=s.get("summary", ""), mood=str(s.get("mood", ""))[:40],
+                            characters=list(s.get("characters") or [])))  # fmt: skip
+    cx.set_output("outline", {"key_words": data.get("key_words", []), "looks": looks})
+
+
+# ---------------------------------------------------------------- stage 3: script (+ safety pass)
+def run_script(cx: Ctx, redo: bool) -> None:
+    ep = cx.ep
+    scenes = cx.scenes()
+    outline = "\n".join(f"{s.order}. [{s.act}] {s.location}, {s.time_of_day}: {s.summary}" for s in scenes)
+    kw = cx.output("outline").get("key_words", [])
+    data, cost, alias = X.chat_json(P.SERIES_RULES, P.SCRIPT_USER.format(
+        series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective, outline=outline,
+        key_words=", ".join(kw), words=MINUTES * 120, minutes=MINUTES, speakers=", ".join(cx.speakers())),
+        max_tokens=24000)  # fmt: skip
+    cx.record("script", "llm", alias, cost)
+    cx.db.execute(delete(KidsLine).where(KidsLine.episode_id == ep.id))
+    ok = set(cx.speakers())
+    n = 0
+    for sc in data.get("scenes", []):
+        for ln in sc.get("lines", []):
+            n += 1
+            spk = ln.get("speaker") if ln.get("speaker") in ok else "narrator"
+            cx.db.add(KidsLine(episode_id=ep.id, scene_order=int(sc.get("scene", 0)), order=n, speaker=spk,
+                               text_en=ln.get("en", ""), text_hi=ln.get("hi", ""),
+                               delivery=str(ln.get("delivery", ""))[:40], audio={}))  # fmt: skip
+    cx.db.flush()
+    script = "\n".join(
+        f"{i}. {ln.speaker}: {ln.text_en} | {ln.text_hi}" for i, ln in enumerate(cx.lines(), 1)
+    )
+    try:
+        verdict, c2, a2 = X.chat_json(P.SAFETY_SYSTEM, f"Episode: {ep.title_en}\n{script}", alias=X.CHECKER,
+                                      max_tokens=4000)  # fmt: skip
+        cx.record("script", "llm", a2, c2, what="safety")
+    except Exception as e:  # noqa: BLE001 — the safety pass must not lose the script; flag it instead
+        verdict = {
+            "ok": False,
+            "flags": [{"line": None, "issue": f"safety check failed to run: {e}", "fix": "re-run"}],
+        }
+    cx.set_output(
+        "script", {"safety": verdict, "words_en": sum(len(ln.text_en.split()) for ln in cx.lines())}
+    )
+
+
+# ---------------------------------------------------------------- stage 4: shot list
+def run_shots(cx: Ctx, redo: bool) -> None:
+    ep = cx.ep
+    lines = cx.lines()
+    scenes = {s.order: s for s in cx.scenes()}
+    script = []
+    for i, ln in enumerate(lines, 1):
+        sc = scenes.get(ln.scene_order)
+        script.append(
+            f"[scene {ln.scene_order}: {sc.location if sc else ''}] {i}. {ln.speaker} ({ln.delivery}): {ln.text_en}"
+        )
+    data, cost, alias = X.chat_json(P.SERIES_RULES, P.SHOTS_USER.format(
+        title=ep.title_en, slugs=", ".join(cx.chars), script="\n".join(script), motion_pct=45), max_tokens=24000)  # fmt: skip
+    cx.record("shots", "llm", alias, cost)
+    for ln in lines:
+        ln.shot_id = None
+    cx.db.execute(delete(KidsShot).where(KidsShot.episode_id == ep.id))
+    cx.db.flush()
+    assigned: set[int] = set()
+    made: list[tuple[KidsShot, list[int]]] = []
+    for i, s in enumerate(data.get("shots", []), 1):
+        sc = scenes.get(int(s.get("scene") or 0)) or next(iter(scenes.values()))
+        nums = [int(n) for n in s.get("lines") or [] if str(n).isdigit() and 1 <= int(n) <= len(lines)
+                and int(n) not in assigned]  # fmt: skip
+        assigned.update(nums)
+        shot = KidsShot(episode_id=ep.id, scene_id=sc.id, order=i,
+                        shot_type="motion" if s.get("type") == "motion" else "still_pan",
+                        camera=str(s.get("camera", "medium"))[:16], action=s.get("motion", ""),
+                        characters=[c for c in s.get("characters") or [] if c in cx.chars], scene_code={}, media={},
+                        meta={"picture": s.get("picture", ""), "motion": s.get("motion", ""), "location": sc.location,
+                              "scene_order": sc.order})  # fmt: skip
+        cx.db.add(shot)
+        made.append((shot, nums))
+    cx.db.flush()
+    for shot, nums in made:
+        for n in nums:
+            lines[n - 1].shot_id = shot.id
+    last = None  # a line the planner skipped joins the shot of the line before it
+    for ln in lines:
+        if ln.shot_id is None and last is not None:
+            ln.shot_id = last
+        last = ln.shot_id or last
+    cx.set_output("shots", {"count": len(made), "motion": sum(1 for s, _ in made if s.shot_type == "motion")})
+
+
+# ---------------------------------------------------------------- stage 5: pictures
+def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
+    """Identity (face, hair, proportions) comes from the sheet; the outfit and set come from the director's scene look."""
+    look = (cx.output("outline").get("looks") or {}).get(str(shot.meta.get("scene_order", "")), {})
+    outfits = look.get("outfits") or {}
+    who = "; ".join(
+        f"{cx.chars[s].name_en} = reference {idx[s]} (keep EXACTLY that face, hair and body proportions)"
+        + (f", wearing {outfits[s]}" if outfits.get(s) else ", wearing the outfit from the reference")
+        for s in idx
+        if s in cx.chars
+    )
+    loc = (
+        f" The room must match reference {idx['_set']} (same furniture and colours)." if "_set" in idx else ""
+    )
+    sets = f" Setting: {look['set']}." if look.get("set") else ""
+    return (
+        f"{cx.series.style_prompt} {shot.camera.capitalize()} shot. {shot.meta.get('picture', '')}{sets} "
+        f"Characters: {who}.{loc} Modest, full-coverage clothing. 16:9 composition with the characters in the "
+        f"middle band. No text, no letters, no logos."
+    )
+
+
+def _refs_for(cx: Ctx, shot: KidsShot, both_kids: bool) -> tuple[list[Path], dict]:
+    slugs = list(dict.fromkeys(shot.characters))
+    kids = [s for s, c in cx.chars.items() if c.role in (Role.lead_sister, Role.lead_brother)]
+    if both_kids:
+        slugs = list(dict.fromkeys(kids + slugs))
+    refs, idx = [], {}
+    for s in slugs:
+        p = cx.sheet(s)
+        if p:
+            refs.append(p)
+            idx[s] = len(refs)
+    loc = ((cx.series.meta or {}).get("locations") or {}).get(shot.meta.get("location", "").lower())
+    if loc and get_storage().exists(loc):
+        refs.append(_path(loc))
+        idx["_set"] = len(refs)
+    return refs, idx
+
+
+def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
+    todo = [s for s in cx.shots() if (redo or not s.media.get("picture")) and (not only or str(s.id) in only)]
+    work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+    try:
+        # first picture of each new location goes alone, so later shots can use it as the location reference
+        locs = dict((cx.series.meta or {}).get("locations") or {})
+        first, rest, failed = [], [], []
+        for s in todo:
+            (first if s.meta.get("location", "").lower() not in locs and
+             s.meta.get("location", "").lower() not in {f.meta.get("location", "").lower() for f in first} else rest).append(s)  # fmt: skip
+        for batch in (first, rest):
+            jobs = {}
+            for s in batch:
+                both = len([c for c in s.characters if cx.chars.get(c) and cx.chars[c].role in
+                            (Role.lead_sister, Role.lead_brother)]) == 1  # fmt: skip
+                jobs[s.id] = (s, *_refs_for(cx, s, both))
+
+            def make(item):
+                s, refs, idx = item
+                try:
+                    img, cost = X.picture(_picture_prompt(cx, s, idx), refs)
+                    return s, img, cost, None
+                except X.ProviderPaused:
+                    raise
+                except Exception as e:  # noqa: BLE001 — one shot failing must not lose the others
+                    return s, None, 0.0, e
+
+            with ThreadPoolExecutor(4) as pool:
+                for s, img, cost, err in pool.map(make, jobs.values()):
+                    if err is not None:
+                        s.status, s.error = "failed", f"picture: {err}"[:500]
+                        failed.append(s.order)
+                        cx.db.commit()
+                        continue
+                    raw, out = work / f"{s.id}_raw.jpg", work / f"{s.id}.jpg"
+                    raw.write_bytes(img)
+                    _ffmpeg("-i", str(raw), "-vf", "crop=iw:min(ih\\,iw*9/16)", "-q:v", "2", str(out))
+                    key = _put(_key(cx.ep, "pic", f"{s.id}-{X.new_id()}.jpg"), out)
+                    s.media = {**s.media, "picture": key, "clip": None, "seg": None}
+                    s.status, s.cost_usd = "review", round(s.cost_usd + cost, 4)
+                    if redo or only:
+                        s.regen_count += 1
+                    cx.record("scenes", "image", X.PICTURE, cost, shot=str(s.id))
+                    loc = s.meta.get("location", "").lower()
+                    if loc and loc not in locs:
+                        locs[loc] = key
+                        cx.series.meta = {**(cx.series.meta or {}), "locations": dict(locs)}
+                    s.error = None
+                    cx.db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if failed:
+        raise RuntimeError(
+            f"no picture for shots {failed} (the image model filtered them) — edit their picture "
+            "description or Redo them"
+        )
+
+
+# ---------------------------------------------------------------- stage 6: voice
+def _tmp_root() -> Path:
+    p = get_storage().root / "tmp"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def run_voice(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
+    todo = [(ln, lg) for ln in cx.lines() for lg in LANGS
+            if (redo or not (ln.audio or {}).get(lg)) and (not only or str(ln.id) in only)]  # fmt: skip
+    work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+
+    def make(item):
+        ln, lg = item
+        vid = ((cx.chars[ln.speaker].voices or {}).get(lg) or {}).get("voice")
+        text = getattr(ln, f"text_{lg}")
+        audio, cost = X.voice(f"[{ln.delivery}] {text}" if ln.delivery else text, vid)
+        return ln, lg, audio, cost
+
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            for ln, lg, audio, cost in pool.map(make, todo):
+                mp3, wav = work / f"{ln.id}_{lg}.mp3", work / f"{ln.id}_{lg}.wav"
+                mp3.write_bytes(audio)
+                _ffmpeg("-i", str(mp3), "-ar", "48000", "-ac", "1", "-af",
+                        "silenceremove=start_periods=1:start_threshold=-50dB,areverse,"
+                        "silenceremove=start_periods=1:start_threshold=-50dB,areverse", str(wav))  # fmt: skip
+                ms = int(_duration(wav) * 1000)
+                key = _put(_key(cx.ep, "voice", f"{ln.id}-{lg}-{X.new_id()}.wav"), wav)
+                ln.audio = {**(ln.audio or {}), lg: {"key": key, "ms": ms}}
+                ln.needs_sync = None
+                cx.record("voice", "tts", X.VOICE, cost, line=str(ln.id), lang=lg)
+                cx.db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    _fit_timings(cx)
+
+
+def _fit_timings(cx: Ctx) -> None:
+    """Each shot lasts as long as its lines in the LONGER language; both languages place lines at the same starts."""
+    by_shot: dict[uuid.UUID, list[KidsLine]] = {}
+    for ln in cx.lines():
+        if ln.shot_id:
+            by_shot.setdefault(ln.shot_id, []).append(ln)
+    for s in cx.shots():
+        t, starts = LEAD_MS, []
+        for ln in by_shot.get(s.id, []):
+            starts.append([str(ln.id), t])
+            t += max((ln.audio or {}).get(lg, {}).get("ms", 0) for lg in LANGS) + GAP_MS
+        s.duration_ms = (t - GAP_MS + TAIL_MS) if starts else EMPTY_MS
+        s.meta = {**s.meta, "starts": starts}
+    cx.db.commit()
+
+
+# ---------------------------------------------------------------- stage 7: motion
+def run_motion(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
+    todo = [s for s in cx.shots() if s.shot_type == "motion" and s.media.get("picture")
+            and (redo or not s.media.get("clip")) and (not only or str(s.id) in only)]  # fmt: skip
+    jobs = []
+    for s in todo:
+        secs = 5 if s.duration_ms <= 5200 else 10
+        prompt = (f"3D animated family film. {s.meta.get('motion') or s.action} Keep every character's face, hair and "
+                  "clothes exactly the same. Smooth natural motion, gentle camera.")  # fmt: skip
+        jobs.append((s, secs, X.kling_submit(_path(s.media["picture"]).read_bytes(), prompt, secs)))
+    work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+    try:
+        with ThreadPoolExecutor(6) as pool:
+
+            def wait(j):
+                try:
+                    return j[0], j[1], X.kling_wait(j[2]), None
+                except Exception as e:  # noqa: BLE001
+                    return j[0], j[1], None, e
+
+            failed = []
+            for s, secs, data, err in pool.map(wait, jobs):
+                if err is not None:
+                    s.status, s.error = "failed", f"clip: {err}"[:500]
+                    failed.append(s.order)
+                    cx.db.commit()
+                    continue
+                f = work / f"{s.id}.mp4"
+                f.write_bytes(data)
+                key = _put(_key(cx.ep, "clip", f"{s.id}-{X.new_id()}.mp4"), f)
+                cost = X.KLING_USD[secs]
+                s.media = {**s.media, "clip": key, "seg": None}
+                s.cost_usd = round(s.cost_usd + cost, 4)
+                if redo or only:
+                    s.regen_count += 1
+                cx.record("motion", "video", "fal/kling-2.5-turbo", cost, shot=str(s.id), seconds=secs)
+                s.error = None
+                cx.db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if failed:
+        raise RuntimeError(f"no clip for shots {failed} — Redo them or switch them to still")
+
+
+# ---------------------------------------------------------------- stage 8: music & SFX
+def run_audio(cx: Ctx, redo: bool) -> None:
+    cx.set_output(
+        "audio", {"note": "Music bed and sound effects are not generated yet — voices only for now."}
+    )
+
+
+# ---------------------------------------------------------------- stage 9: assembly (per language)
+def _card(bg: Path, title: str, sub: str, out: Path, seconds: float) -> None:
+    from app.services.generation import renderer as R
+
+    b64 = base64.b64encode(bg.read_bytes()).decode()
+    html = f"""<div style="position:absolute;inset:0;background:url(data:image/jpeg;base64,{b64}) center/cover;filter:blur(14px);transform:scale(1.08)"></div>
+<div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 45%,rgba(255,248,235,.45),rgba(40,20,40,.45))"></div>
+<div id="t" style="position:absolute;left:80px;right:80px;top:330px;text-align:center;font:900 132px/1.1 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;text-shadow:0 8px 0 #e0567a,0 16px 34px rgba(0,0,0,.4)">{title}</div>
+<div id="s" style="position:absolute;left:80px;right:80px;top:640px;text-align:center;font:800 70px/1.2 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff8e8;text-shadow:0 5px 0 #4a7fd1,0 10px 24px rgba(0,0,0,.4)">{sub}</div>"""
+    js = (
+        f"const tl=gsap.timeline();tl.from('#t',{{scale:.5,opacity:0,duration:.6,ease:'back.out(1.8)'}})"
+        f".from('#s',{{y:40,opacity:0,duration:.45}},.4).to({{}},{{duration:{seconds - 1.0:.2f}}});window.__scene=tl;"
+    )
+    res = R.render(html=html, css="", js=js, theme_css="", width=1920, height=1080, fps=FPS,
+                   duration_ms=int(seconds * 1000), scale=2.0)  # fmt: skip
+    shutil.move(str(res.video), out)
+
+
+def _segment(s: KidsShot, work: Path) -> Path:
+    """The shot's 4K picture track for exactly its duration (cached in storage)."""
+    if s.media.get("seg") and get_storage().exists(s.media["seg"]):
+        return _path(s.media["seg"])
+    d = s.duration_ms / 1000
+    out = work / f"seg-{s.id}.mp4"
+    enc = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+    if s.shot_type == "motion" and s.media.get("clip"):
+        clip = _path(s.media["clip"])
+        pad = max(0.0, d - _duration(clip))
+        _ffmpeg("-i", str(clip), "-vf",
+                f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},unsharp=5:5:0.5,"
+                f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.3f}", "-t", f"{d:.3f}", *enc, str(out))  # fmt: skip
+    else:  # still: slow push-in on the picture (free)
+        frames = max(1, round(d * FPS))
+        _ffmpeg("-loop", "1", "-i", str(_path(s.media["picture"])), "-vf",
+                f"scale={int(W * 1.1)}:{int(H * 1.1)}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={int(W * 1.1)}:{int(H * 1.1)},zoompan=z='min(zoom+0.0005,1.08)':d={frames}"
+                f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={FPS},unsharp=5:5:0.4",
+                "-frames:v", str(frames), *enc, str(out))  # fmt: skip
+    return out
+
+
+def _srt(entries: list[tuple[float, float, str]]) -> str:
+    def ts(t: float) -> str:
+        ms = int(round(t * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+    return "\n".join(f"{i}\n{ts(a)} --> {ts(b)}\n{t}\n" for i, (a, b, t) in enumerate(entries, 1))
+
+
+def run_assembly(cx: Ctx, redo: bool) -> None:
+    ep, shots, lines = cx.ep, cx.shots(), {str(ln.id): ln for ln in cx.lines()}
+    missing = [
+        s.order
+        for s in shots
+        if not s.media.get("picture") or (s.shot_type == "motion" and not s.media.get("clip"))
+    ]
+    if missing:
+        raise RuntimeError(f"shots without a picture/clip: {missing[:10]}")
+    work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+    try:
+        segs = []
+        for s in shots:
+            seg = _segment(s, work)
+            if not s.media.get("seg"):
+                s.media = {**s.media, "seg": _put(_key(ep, "seg", f"{s.id}-{X.new_id()}.mp4"), seg)}
+                cx.db.commit()
+            segs.append(_path(s.media["seg"]))
+        cover = _path(shots[0].media["picture"])
+        series_hi = cx.series.meta.get("name_hi", "") if cx.series.meta else ""
+        _card(cover, cx.series.name, series_hi or "", work / "end.mp4", END_S)
+        cx.db.execute(delete(KidsRender).where(KidsRender.episode_id == ep.id))
+        chapters, t = [], TITLE_S
+        scene_of = {s.id: s.scene_id for s in shots}
+        seen = set()
+        for s in shots:
+            if scene_of[s.id] not in seen:
+                seen.add(scene_of[s.id])
+                chapters.append({"t": round(t, 1), "scene_id": str(scene_of[s.id])})
+            t += s.duration_ms / 1000
+        for lg in LANGS:
+            title = ep.title_en if lg == "en" else (ep.title_hi or ep.title_en)
+            _card(cover, title, cx.series.name if lg == "en" else (series_hi or cx.series.name), work / f"title-{lg}.mp4",
+                  TITLE_S)  # fmt: skip
+            (work / f"list-{lg}.txt").write_text("\n".join(f"file '{p}'" for p in
+                                                           [work / f"title-{lg}.mp4", *segs, work / "end.mp4"]))  # fmt: skip
+            pic = work / f"picture-{lg}.mp4"
+            _ffmpeg("-f", "concat", "-safe", "0", "-i", str(work / f"list-{lg}.txt"), "-c", "copy", str(pic))
+            total = _duration(pic)
+            ins, flt, subs, t0 = [], [], [], TITLE_S
+            for s in shots:
+                for lid, start_ms in s.meta.get("starts", []):
+                    ln = lines.get(lid)
+                    a = (ln.audio or {}).get(lg) if ln else None
+                    if not a:
+                        continue
+                    at = t0 + start_ms / 1000
+                    ins += ["-i", str(_path(a["key"]))]
+                    ms = int(at * 1000)
+                    flt.append(f"[{len(flt) + 1}:a]adelay={ms}|{ms}[a{len(flt)}]")
+                    subs.append((at, at + a["ms"] / 1000, getattr(ln, f"text_{lg}")))
+                t0 += s.duration_ms / 1000
+            mix = (";".join(flt) + ";" + "".join(f"[a{i}]" for i in range(len(flt))) +
+                   f"amix=inputs={len(flt)}:normalize=0,apad,atrim=0:{total:.3f},loudnorm=I=-14:TP=-1.5:LRA=11[aout]")  # fmt: skip
+            script = work / f"mix-{lg}.txt"
+            script.write_text(mix)
+            out = work / f"episode-{lg}.mp4"
+            _ffmpeg("-i", str(pic), *ins, "-filter_complex_script", str(script), "-map", "0:v", "-map", "[aout]",
+                    "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", str(out))  # fmt: skip
+            srt = work / f"episode-{lg}.srt"
+            srt.write_text(_srt(subs), "utf-8")
+            audio_key = None
+            if lg == "hi":  # standalone Hindi track for YouTube multi-language audio
+                m4a = work / "hindi-audio.m4a"
+                _ffmpeg("-i", str(out), "-vn", "-c:a", "copy", str(m4a))
+                audio_key = _put(_key(ep, "render", f"hi-audio-{X.new_id()}.m4a"), m4a)
+            cx.db.add(KidsRender(episode_id=ep.id, language=lg, duration_ms=int(total * 1000),
+                                 video_key=_put(_key(ep, "render", f"episode-{lg}-{X.new_id()}.mp4"), out),
+                                 srt_key=_put(_key(ep, "render", f"episode-{lg}-{X.new_id()}.srt"), srt),
+                                 audio_key=audio_key, titles=[], tags=[], chapters=chapters, status="done"))  # fmt: skip
+            cx.db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- stage 10: packaging
+def _thumb(bg: Path, text: str, out: Path) -> None:
+    from app.services.generation import renderer as R
+
+    b64 = base64.b64encode(bg.read_bytes()).decode()
+    html = f"""<div style="position:absolute;inset:0;background:url(data:image/jpeg;base64,{b64}) center/cover"></div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:300px;background:linear-gradient(transparent,rgba(30,10,40,.55))"></div>
+<div style="position:absolute;left:50px;right:50px;bottom:46px;text-align:center;font:900 108px/1.05 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;-webkit-text-stroke:3px #3b1f4a;text-shadow:0 8px 0 #f2a03d,0 14px 30px rgba(0,0,0,.45)">{text}</div>"""
+    png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});", theme_css="",
+                         width=1280, height=720, scale=1.0)  # fmt: skip
+    shutil.move(str(png), out)
+
+
+def run_packaging(cx: Ctx, redo: bool) -> None:
+    ep, shots = cx.ep, cx.shots()
+    renders = {r.language: r for r in cx.db.scalars(select(KidsRender).where(KidsRender.episode_id == ep.id))}
+    scenes = {s.id: s for s in cx.scenes()}
+    chap = renders["en"].chapters if "en" in renders else []
+    chapters = "; ".join(f"{c['t']}s {scenes[uuid.UUID(c['scene_id'])].summary[:60]}" for c in chap
+                         if uuid.UUID(c["scene_id"]) in scenes)  # fmt: skip
+    data, cost, alias = X.chat_json(P.SERIES_RULES, P.PACKAGING_USER.format(
+        title=ep.title_en, lesson=ep.objective, chapters=chapters,
+        summary=" ".join(s.summary for s in scenes.values())[:3000]))  # fmt: skip
+    cx.record("packaging", "llm", alias, cost)
+    pick = next((s for s in shots if len(s.characters) >= 2 and s.camera in ("medium", "close")), shots[0])
+    work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+    try:
+        for lg, r in renders.items():
+            d = data.get(lg) or {}
+            r.titles = list(d.get("titles") or [])[:3]
+            r.title = (r.titles or [ep.title_en])[0][:160]
+            r.description, r.tags, r.made_for_kids = (
+                d.get("description", ""),
+                list(d.get("tags") or [])[:20],
+                True,
+            )
+            png = work / f"thumb-{lg}.png"
+            _thumb(_path(pick.media["picture"]), d.get("thumbnail_text") or r.title, png)
+            r.thumb_key = _put(_key(ep, "render", f"thumb-{lg}-{X.new_id()}.png"), png)
+        cx.db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- shorts / reels (after assembly, ~free)
+SW, SH = 1080, 1920
+
+
+def _band(text: str, out: Path) -> None:
+    from app.services.generation import renderer as R
+
+    html = f"""<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:0 60px;
+text-align:center;font:900 76px/1.1 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;
+text-shadow:0 6px 0 #e0567a,0 10px 26px rgba(0,0,0,.5)">{text}</div>"""
+    png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});",
+                         theme_css="html,body,#stage{background:transparent!important}", width=SW, height=420)  # fmt: skip
+    shutil.move(str(png), out)
+
+
+def make_shorts(episode_id: str) -> None:
+    with get_sessionmaker()() as db:
+        ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+        cx = Ctx(db, ep)
+        try:
+            shots = cx.shots()
+            lines = {str(ln.id): ln for ln in cx.lines()}
+            starts, t = [], TITLE_S
+            for s in shots:
+                starts.append(t)
+                t += s.duration_ms / 1000
+            timeline = "\n".join(
+                f"shot {i} ({starts[i - 1]:.1f}-{starts[i - 1] + s.duration_ms / 1000:.1f}s): " +
+                " / ".join(f"{lines[lid].speaker}: {lines[lid].text_en}" for lid, _ in s.meta.get("starts", []) if lid in lines)
+                for i, s in enumerate(shots, 1))  # fmt: skip
+            data, cost, alias = X.chat_json(P.SERIES_RULES, P.SHORTS_USER.format(
+                title=ep.title_en, lesson=ep.objective, timeline=timeline))  # fmt: skip
+            X.record(db, ep, "shorts", "llm", alias, cost)
+            renders = {
+                r.language: r for r in db.scalars(select(KidsRender).where(KidsRender.episode_id == ep.id))
+            }
+            made = []
+            work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+            try:
+                for n, sh in enumerate(data.get("shorts", [])[:4], 1):
+                    a = max(1, min(int(sh["from_shot"]), len(shots)))
+                    b = max(a, min(int(sh["to_shot"]), len(shots)))
+                    t0, t1 = starts[a - 1], starts[b - 1] + shots[b - 1].duration_ms / 1000
+                    item = {"n": n, "title_en": sh.get("title_en", ""), "title_hi": sh.get("title_hi", ""),
+                            "start": round(t0, 2), "end": round(t1, 2), "files": {}}  # fmt: skip
+                    for lg, r in renders.items():
+                        band = work / f"band-{n}-{lg}.png"
+                        _band(sh.get(f"hook_{lg}") or sh.get(f"title_{lg}") or ep.title_en, band)
+                        out = work / f"short-{n}-{lg}.mp4"
+                        fc = (
+                            f"[0:v]split[a][b];[a]scale={SW}:{SH}:force_original_aspect_ratio=increase,crop={SW}:{SH},"
+                            f"gblur=sigma=40,eq=brightness=-0.08[bg];[b]scale={SW}:-2:flags=lanczos[fg];"
+                            f"[bg][fg]overlay=0:(H-h)/2+80[v1];[v1][1:v]overlay=0:150,fps=30,format=yuv420p[v]"
+                        )
+                        _ffmpeg("-ss", f"{t0:.3f}", "-to", f"{t1:.3f}", "-i", str(_path(r.video_key)), "-i", str(band),
+                                "-filter_complex", fc, "-map", "[v]", "-map", "0:a", "-c:v", "libx264", "-preset",
+                                "medium", "-crf", "19", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                                str(out))  # fmt: skip
+                        item["files"][lg] = _put(_key(ep, "shorts", f"short-{n}-{lg}-{X.new_id()}.mp4"), out)
+                    made.append(item)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            st = dict(ep.stages or {})
+            st["_shorts"] = {"status": "done", "items": made}
+            ep.stages = st
+            db.commit()
+        except Exception as e:  # noqa: BLE001
+            log.exception("kids shorts failed")
+            db.rollback()
+            ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+            st = dict(ep.stages or {})
+            st["_shorts"] = {
+                **st.get("_shorts", {}),
+                "status": "failed",
+                "error": f"{type(e).__name__}: {e}"[:1000],
+            }
+            ep.stages = st
+            db.commit()
+
+
+# ---------------------------------------------------------------- dispatcher
+RUNNERS = {"idea": run_idea, "outline": run_outline, "script": run_script, "shots": run_shots, "scenes": run_scenes,
+           "voice": run_voice, "motion": run_motion, "audio": run_audio, "assembly": run_assembly,
+           "packaging": run_packaging}  # fmt: skip
+ITEM_STAGES = {"scenes", "voice", "motion"}
+
+
+def run_stage(episode_id: str, stage: str, redo: bool = False, only: list[str] | None = None) -> None:
+    with get_sessionmaker()() as db:
+        ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+        if ep is None:
+            return
+        try:
+            cx = Ctx(db, ep)
+            runner = RUNNERS[stage]
+            if stage in ITEM_STAGES:
+                runner(cx, redo, only)
+            else:
+                runner(cx, redo)
+            G.mark(ep, stage, "review", error=None)
+            ep.paused = None
+            db.commit()
+        except X.ProviderPaused as e:
+            db.rollback()
+            ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+            G.mark(ep, stage, "paused", error=str(e)[:1000])
+            ep.paused = (
+                f"{stage}: {str(e)[:300]} — add credit, then press Run again (it resumes where it stopped)."
+            )
+            db.commit()
+        except Exception as e:  # noqa: BLE001
+            log.exception("kids stage %s failed", stage)
+            db.rollback()
+            ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+            G.mark(ep, stage, "failed", error=f"{type(e).__name__}: {e}"[:2000])
+            db.commit()
+
+
+def estimate(db: Session, ep: KidsEpisode, stage: str) -> float:
+    """Rough cost of running a stage now (only what is missing)."""
+    shots = db.scalars(select(KidsShot).where(KidsShot.episode_id == ep.id)).all()
+    if stage == "scenes":
+        return round(sum(1 for s in shots if not s.media.get("picture")) * X.PICTURE_USD, 2)
+    if stage == "motion":
+        return round(sum(X.KLING_USD[5 if s.duration_ms <= 5200 else 10] for s in shots
+                         if s.shot_type == "motion" and not s.media.get("clip")), 2)  # fmt: skip
+    if stage == "voice":
+        return 0.0  # ElevenLabs plan credits
+    return {"idea": 0.15, "outline": 0.2, "script": 0.6, "shots": 0.6, "packaging": 0.2}.get(stage, 0.0)

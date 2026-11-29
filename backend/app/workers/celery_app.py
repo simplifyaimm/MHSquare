@@ -4,7 +4,12 @@ from app.core.config import get_settings
 
 _s = get_settings()
 
-celery_app = Celery("mhsquare", broker=_s.redis_url, backend=_s.redis_url, include=["app.workers.tasks"])
+celery_app = Celery(
+    "mhsquare",
+    broker=_s.redis_url,
+    backend=_s.redis_url,
+    include=["app.workers.tasks", "app.kidsniche.tasks"],
+)
 celery_app.conf.update(
     task_acks_late=True,  # a crashed worker's task is redelivered
     task_reject_on_worker_lost=True,
