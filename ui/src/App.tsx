@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { RequireAuth } from "./lib/auth";
 import { LoginPage } from "./pages/Login";
@@ -11,6 +11,8 @@ import { ProjectSetupPage } from "./pages/ProjectSetup";
 import { ProjectsPage } from "./pages/Projects";
 import { SettingsPage } from "./pages/Settings";
 import { TopicsPage } from "./pages/Topics";
+import { KidsBiblePage, KidsHomePage, KidsWorkspacePage } from "./kidsniche/pages";
+import { HomeRedirect } from "./kidsniche/section";
 
 export function App() {
   return (
@@ -32,8 +34,12 @@ export function App() {
         <Route path="/brand" element={<BrandPage />} />
         <Route path="/usage" element={<PlaceholderPage title="Usage" phase="phase 8" />} />
         <Route path="/settings" element={<SettingsPage />} />
+        {/* Kids Studio (separate module: src/kidsniche) */}
+        <Route path="/kids" element={<KidsHomePage />} />
+        <Route path="/kids/bible" element={<KidsBiblePage />} />
+        <Route path="/kids/episodes/:id" element={<KidsWorkspacePage />} />
       </Route>
-      <Route path="*" element={<Navigate to="/projects" replace />} />
+      <Route path="*" element={<HomeRedirect />} />
     </Routes>
   );
 }

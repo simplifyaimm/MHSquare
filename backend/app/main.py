@@ -9,6 +9,7 @@ from app.core.bootstrap import ensure_admin_user
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
 from app.core.logging import setup_logging
+from app.kidsniche import api as kids_api
 
 
 @asynccontextmanager
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
     api.include_router(style.router)
     api.include_router(covers.router)
     api.include_router(shorts.router)
+    api.include_router(kids_api.router)  # Kids Studio (separate module)
     app.include_router(api)
     return app
 

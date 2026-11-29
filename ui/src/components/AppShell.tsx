@@ -5,8 +5,9 @@ import { Logo, LogoMark } from "./Logo";
 import { Button } from "./ui/button";
 import { useLogout, useMe } from "@/lib/auth";
 import { cn } from "@/lib/utils";
+import { KIDS_NAV, rememberSection, useSection, type Section } from "@/kidsniche/section";
 
-const nav = [
+const TECH_NAV = [
   { to: "/projects", label: "Projects", icon: FolderKanban },
   { to: "/topics", label: "Topics", icon: ListChecks },
   { to: "/brand", label: "Brand", icon: Palette },
@@ -34,6 +35,34 @@ export function AppShell() {
   const logout = useLogout();
   const navigate = useNavigate();
   const online = useOnline();
+  const section = useSection();
+  const nav = section === "kids" ? KIDS_NAV : TECH_NAV;
+  const switchTo = (s: Section) => {
+    rememberSection(me?.user.id, s);
+    navigate(s === "kids" ? "/kids" : "/projects");
+  };
+  const switcher = (
+    <div
+      className="inline-flex w-full rounded-lg border border-border p-0.5 text-sm"
+      role="tablist"
+      aria-label="Section"
+    >
+      {(["tech", "kids"] as const).map((s) => (
+        <button
+          key={s}
+          role="tab"
+          aria-selected={section === s}
+          onClick={() => switchTo(s)}
+          className={cn(
+            "flex-1 rounded-md px-3 py-1.5 text-muted",
+            section === s && "bg-surface-2 text-text",
+          )}
+        >
+          {s === "tech" ? "Tech" : "Kids"}
+        </button>
+      ))}
+    </div>
+  );
 
   const doLogout = () => logout.mutate(undefined, { onSettled: () => navigate("/login") });
 
@@ -44,11 +73,13 @@ export function AppShell() {
         <div className="p-5">
           <Logo />
         </div>
+        <div className="px-3 pb-3">{switcher}</div>
         <nav className="flex flex-1 flex-col gap-1 px-3">
           {nav.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
+              end={to === "/kids"}
               className={({ isActive }) =>
                 cn(
                   "flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface-2 hover:text-text",
@@ -76,6 +107,7 @@ export function AppShell() {
             <LogoMark size={28} />
             <span className="font-semibold">mhsquare</span>
           </span>
+          <div className="w-36">{switcher}</div>
           <Button variant="ghost" size="icon" onClick={doLogout} aria-label="Log out">
             <LogOut size={18} />
           </Button>
@@ -100,6 +132,7 @@ export function AppShell() {
             <NavLink
               key={to}
               to={to}
+              end={to === "/kids"}
               className={({ isActive }) =>
                 cn(
                   "flex flex-1 flex-col items-center gap-1 py-2.5 text-xs text-muted",
