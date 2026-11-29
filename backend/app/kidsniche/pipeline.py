@@ -304,7 +304,9 @@ def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
     look = (cx.output("outline").get("looks") or {}).get(str(shot.meta.get("scene_order", "")), {})
     outfits = look.get("outfits") or {}
     who = "; ".join(
-        f"{cx.chars[s].name_en} = reference {idx[s]} (keep EXACTLY that face, hair and body proportions)"
+        f"{cx.chars[s].name_en} = reference {idx[s]} ("
+        + (f"{cx.chars[s].visual_descriptor}; " if cx.chars[s].visual_descriptor else "")
+        + "keep EXACTLY that face, hair colour and style, skin tone and body proportions)"
         + (f", wearing {outfits[s]}" if outfits.get(s) else ", wearing the outfit from the reference")
         for s in idx
         if s in cx.chars
@@ -315,7 +317,8 @@ def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
     sets = f" Setting: {look['set']}." if look.get("set") else ""
     return (
         f"{cx.series.style_prompt} {shot.camera.capitalize()} shot. {shot.meta.get('picture', '')}{sets} "
-        f"Characters: {who}.{loc} Modest, full-coverage clothing. 16:9 composition with the characters in the "
+        f"Characters: {who}. Exactly {sum(1 for k in idx if k in cx.chars)} people in the picture — these characters "
+        f"only, each appearing once, nobody else.{loc} Modest, full-coverage clothing. 16:9 composition with the characters in the "
         f"middle band. No text, no letters, no logos."
     )
 
@@ -527,14 +530,26 @@ def run_audio(cx: Ctx, redo: bool) -> None:
 
 
 # ---------------------------------------------------------------- stage 9: assembly (per language)
+def card_title(title: str, *series: str) -> str:
+    """On-screen title: drop the search tag after "|" and a leading series name ("Pahi & Prish: …")."""
+    t = title.split("|")[0].strip()
+    for name in series:
+        if name and t.lower().startswith(name.lower()):
+            t = t[len(name) :].lstrip(" :—-").strip() or t
+    return t
+
+
 def _card(bg: Path, title: str, sub: str, out: Path, seconds: float) -> None:
     from app.services.generation import renderer as R
 
     b64 = base64.b64encode(bg.read_bytes()).decode()
+    size = 132 if len(title) <= 22 else 112 if len(title) <= 34 else 92
     html = f"""<div style="position:absolute;inset:0;background:url(data:image/jpeg;base64,{b64}) center/cover;filter:blur(14px);transform:scale(1.08)"></div>
 <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 45%,rgba(255,248,235,.45),rgba(40,20,40,.45))"></div>
-<div id="t" style="position:absolute;left:80px;right:80px;top:330px;text-align:center;font:900 132px/1.1 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;text-shadow:0 8px 0 #e0567a,0 16px 34px rgba(0,0,0,.4)">{title}</div>
-<div id="s" style="position:absolute;left:80px;right:80px;top:640px;text-align:center;font:800 70px/1.2 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff8e8;text-shadow:0 5px 0 #4a7fd1,0 10px 24px rgba(0,0,0,.4)">{sub}</div>"""
+<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;padding:0 120px;text-align:center">
+<div id="s" style="font:800 64px/1.2 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff8e8;text-shadow:0 5px 0 #4a7fd1,0 10px 24px rgba(0,0,0,.4)">{sub}</div>
+<div id="t" style="font:900 {size}px/1.12 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;text-shadow:0 8px 0 #e0567a,0 16px 34px rgba(0,0,0,.4)">{title}</div>
+</div>"""
     js = (
         f"const tl=gsap.timeline();tl.from('#t',{{scale:.5,opacity:0,duration:.6,ease:'back.out(1.8)'}})"
         f".from('#s',{{y:40,opacity:0,duration:.45}},.4).to({{}},{{duration:{seconds - 1.0:.2f}}});window.__scene=tl;"
@@ -608,7 +623,7 @@ def run_assembly(cx: Ctx, redo: bool) -> None:
             t += s.duration_ms / 1000
         for lg in LANGS:
             title = ep.title_en if lg == "en" else (ep.title_hi or ep.title_en)
-            _card(cover, title, cx.series.name if lg == "en" else (series_hi or cx.series.name), work / f"title-{lg}.mp4",
+            _card(cover, card_title(title, cx.series.name, series_hi), cx.series.name if lg == "en" else (series_hi or cx.series.name), work / f"title-{lg}.mp4",
                   TITLE_S)  # fmt: skip
             (work / f"list-{lg}.txt").write_text("\n".join(f"file '{p}'" for p in
                                                            [work / f"title-{lg}.mp4", *segs, work / "end.mp4"]))  # fmt: skip
@@ -657,8 +672,8 @@ def _thumb(bg: Path, text: str, out: Path) -> None:
 
     b64 = base64.b64encode(bg.read_bytes()).decode()
     html = f"""<div style="position:absolute;inset:0;background:url(data:image/jpeg;base64,{b64}) center/cover"></div>
-<div style="position:absolute;left:0;right:0;bottom:0;height:300px;background:linear-gradient(transparent,rgba(30,10,40,.55))"></div>
-<div style="position:absolute;left:50px;right:50px;bottom:46px;text-align:center;font:900 108px/1.05 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;-webkit-text-stroke:3px #3b1f4a;text-shadow:0 8px 0 #f2a03d,0 14px 30px rgba(0,0,0,.45)">{text}</div>"""
+<div style="position:absolute;left:0;right:0;top:0;height:300px;background:linear-gradient(rgba(30,10,40,.6),transparent)"></div>
+<div style="position:absolute;left:50px;right:50px;top:30px;text-align:center;font:900 108px/1.05 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;-webkit-text-stroke:3px #3b1f4a;text-shadow:0 8px 0 #f2a03d,0 14px 30px rgba(0,0,0,.45)">{text}</div>"""
     png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});", theme_css="",
                          width=1280, height=720, scale=1.0)  # fmt: skip
     shutil.move(str(png), out)
@@ -702,11 +717,11 @@ SW, SH = 1080, 1920
 def _band(text: str, out: Path) -> None:
     from app.services.generation import renderer as R
 
-    html = f"""<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:0 60px;
-text-align:center;font:900 76px/1.1 'Inter Variable','Noto Sans Devanagari',sans-serif;color:#fff;
-text-shadow:0 6px 0 #e0567a,0 10px 26px rgba(0,0,0,.5)">{text}</div>"""
+    html = f"""<div style="position:absolute;inset:0;background:linear-gradient(180deg,#3b1d55,#6a2c6e);display:flex;
+align-items:center;justify-content:center;padding:0 60px;text-align:center;font:900 76px/1.12 'Inter Variable',
+'Noto Sans Devanagari',sans-serif;color:#fff;text-shadow:0 6px 0 #e0567a,0 10px 26px rgba(0,0,0,.4)">{text}</div>"""
     png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});",
-                         theme_css="html,body,#stage{background:transparent!important}", width=SW, height=420)  # fmt: skip
+                         theme_css="", width=SW, height=420)  # fmt: skip
     shutil.move(str(png), out)
 
 

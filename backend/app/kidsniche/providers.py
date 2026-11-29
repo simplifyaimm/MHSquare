@@ -24,7 +24,9 @@ PICTURE = "kids-image"
 VOICE = "kids-tts"
 KLING = "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
 KLING_USD = {5: 0.35, 10: 0.70}  # fal list price per clip (approx.)
-PICTURE_USD = 0.04  # estimate (Gemini 2.5 Flash Image; Pro is ~0.14) for budgeting (actual cost comes from LiteLLM)
+PICTURE_USD = (
+    0.04  # estimate (Gemini 2.5 Flash Image; Pro is ~0.14) for budgeting (actual cost comes from LiteLLM)
+)
 OUT_OF_CREDIT = ("exceed your available credits", "requires more credits", "insufficient credits", "no credits",
                  "credit balance")  # fmt: skip
 BACKOFF_S = (15, 30, 60, 90, 120)

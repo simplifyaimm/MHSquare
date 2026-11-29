@@ -274,3 +274,9 @@ def test_calm_shots_reuse_the_previous_picture():
     assert reuse == {
         s[1].id: s[0].id
     }  # 3 starts a new chain? no: max two in a row share; 5 is close; 6 differs
+
+
+def test_title_card_text_drops_series_name_and_search_tag():
+    t = "Pahi & Prish: My Turn, Your Turn! | Sharing Is Caring Story"
+    assert KP.card_title(t, "Pahi & Prish") == "My Turn, Your Turn!"
+    assert KP.card_title("पाही और प्रिश: मेरी बारी! | कहानी", "Pahi & Prish", "पाही और प्रिश") == "मेरी बारी!"
