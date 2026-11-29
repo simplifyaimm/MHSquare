@@ -127,7 +127,25 @@ def run_idea(cx: Ctx, redo: bool) -> None:
         series=cx.series.name, cast=P.cast_text(cx.cast()), history=history, topic=cx.ep.topic or "(none)",
         themes=", ".join(THEMES)))  # fmt: skip
     cx.record("idea", "llm", alias, cost)
-    cx.set_output("idea", {"ideas": data.get("ideas", [])[:5], "chosen": None})
+    ideas = data.get("ideas", [])[:5]
+    cx.set_output("idea", {"ideas": ideas, "chosen": None})
+    # a senior-strategist pass picks the idea to produce (the creator can still click another one before approving)
+    listing = "\n".join(f"{i}. {d.get('title_en')} — lesson: {d.get('lesson')} — theme: {d.get('theme')} — "
+                        f"setting: {d.get('setting')} — hook: {d.get('hook')} — why: {d.get('why_views')}"
+                        for i, d in enumerate(ideas))  # fmt: skip
+    pick, c2, a2 = X.chat_json(P.PICK_SYSTEM, P.PICK_USER.format(series=cx.series.name, number=cx.ep.number,
+                                                                  history=history, ideas=listing), max_tokens=3000)  # fmt: skip
+    cx.record("idea", "llm", a2, c2, what="pick")
+    idx = int(pick.get("index", 0)) if str(pick.get("index", 0)).isdigit() else 0
+    choose_idea(cx.db, cx.ep, min(max(idx, 0), len(ideas) - 1))
+    out = cx.output("idea")
+    out["pick"] = {
+        "index": out["chosen"],
+        "reason": pick.get("reason", ""),
+        "improve": pick.get("improve", ""),
+        "model": a2,
+    }
+    cx.set_output("idea", out)
 
 
 def choose_idea(db: Session, ep: KidsEpisode, index: int) -> None:
@@ -148,7 +166,8 @@ def run_outline(cx: Ctx, redo: bool) -> None:
     ep = cx.ep
     data, cost, alias = X.chat_json(P.SERIES_RULES, P.OUTLINE_USER.format(
         series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective,
-        theme=ep.theme, setting=", ".join(ep.settings or []), minutes=MINUTES, scenes="7-9"))  # fmt: skip
+        theme=ep.theme, setting=", ".join(ep.settings or []), minutes=MINUTES, scenes="7-9",
+        note=(cx.output("idea").get("pick") or {}).get("improve") or "(none)"))  # fmt: skip
     cx.record("outline", "llm", alias, cost)
     cx.db.execute(delete(KidsScene).where(KidsScene.episode_id == ep.id))
     looks = {}
@@ -183,21 +202,54 @@ def run_script(cx: Ctx, redo: bool) -> None:
                                text_en=ln.get("en", ""), text_hi=ln.get("hi", ""),
                                delivery=str(ln.get("delivery", ""))[:40], audio={}))  # fmt: skip
     cx.db.flush()
-    script = "\n".join(
-        f"{i}. {ln.speaker}: {ln.text_en} | {ln.text_hi}" for i, ln in enumerate(cx.lines(), 1)
-    )
-    try:
-        verdict, c2, a2 = X.chat_json(P.SAFETY_SYSTEM, f"Episode: {ep.title_en}\n{script}", alias=X.CHECKER,
-                                      max_tokens=4000)  # fmt: skip
-        cx.record("script", "llm", a2, c2, what="safety")
-    except Exception as e:  # noqa: BLE001 — the safety pass must not lose the script; flag it instead
-        verdict = {
-            "ok": False,
-            "flags": [{"line": None, "issue": f"safety check failed to run: {e}", "fix": "re-run"}],
-        }
+    verdict = _safety(cx)
+    if not verdict.get("ok") and verdict.get("flags"):  # one revision round by the writer, then check again
+        revise(cx, verdict)
+        first = verdict
+        verdict = _safety(cx)
+        verdict["revised"] = {"flags_before": first.get("flags", [])}
     cx.set_output(
         "script", {"safety": verdict, "words_en": sum(len(ln.text_en.split()) for ln in cx.lines())}
     )
+
+
+def _numbered(lines: list[KidsLine]) -> str:
+    return "\n".join(f"{i}. {ln.speaker}: {ln.text_en} | {ln.text_hi}" for i, ln in enumerate(lines, 1))
+
+
+def _safety(cx: Ctx) -> dict:
+    try:
+        verdict, cost, alias = X.chat_json(P.SAFETY_SYSTEM, f"Episode: {cx.ep.title_en}\n{_numbered(cx.lines())}",
+                                           alias=X.CHECKER, max_tokens=8000)  # fmt: skip
+        cx.record("script", "llm", alias, cost, what="safety")
+        return verdict
+    except X.ProviderPaused:
+        raise
+    except Exception as e:  # noqa: BLE001 — the safety pass must not lose the script; flag it instead
+        return {
+            "ok": False,
+            "flags": [{"line": None, "issue": f"safety check failed to run: {e}", "fix": "re-run"}],
+        }
+
+
+def revise(cx: Ctx, verdict: dict) -> int:
+    """The writer applies the reviewer's fixes to the flagged lines (voices of changed lines are dropped)."""
+    lines = cx.lines()
+    flags = "\n".join(
+        f"- line {f.get('line')}: {f.get('issue')} → {f.get('fix')}" for f in verdict.get("flags", [])
+    )
+    fix, cost, alias = X.chat_json(P.SERIES_RULES, P.REVISE_USER.format(flags=flags, lines=_numbered(lines)),
+                                   max_tokens=8000)  # fmt: skip
+    cx.record("script", "llm", alias, cost, what="revise")
+    changed = 0
+    for f in fix.get("lines", []):
+        n = int(f.get("line") or 0) if str(f.get("line") or "").isdigit() else 0
+        if 1 <= n <= len(lines):
+            ln = lines[n - 1]
+            ln.text_en, ln.text_hi = f.get("en") or ln.text_en, f.get("hi") or ln.text_hi
+            ln.audio, changed = {}, changed + 1
+    cx.db.flush()
+    return changed
 
 
 # ---------------------------------------------------------------- stage 4: shot list

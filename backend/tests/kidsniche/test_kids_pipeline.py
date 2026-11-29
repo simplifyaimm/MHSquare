@@ -94,6 +94,8 @@ def _fake_chat(monkeypatch):
             return SCRIPT, 0.2, alias
         if "Break the episode into shots" in user:
             return SHOTS, 0.2, alias
+        if "Pick the ONE idea" in user:
+            return {"index": 0, "reason": "best search demand", "improve": "add a song"}, 0.05, alias
         return {"ok": True, "flags": []}, 0.01, alias
 
     monkeypatch.setattr(X, "chat_json", fake)
@@ -106,9 +108,8 @@ def test_text_stages_end_to_end(episode, monkeypatch):
     KP.run_stage(eid, "idea")
     d = client.get(f"/api/kids/episodes/{eid}/detail").json()
     assert d["stages"]["idea"]["status"] == "review" and len(d["outputs"]["idea"]["ideas"]) == 1
-    assert (
-        client.post(f"/api/kids/episodes/{eid}/stages/idea/approve", headers=h).status_code == 409
-    )  # not chosen
+    assert d["outputs"]["idea"]["chosen"] == 0 and d["outputs"]["idea"]["pick"]["reason"]  # strategist picked
+    assert d["title_en"] == "Pree Won't Brush!"
     assert client.post(f"/api/kids/episodes/{eid}/idea/choose", json={"index": 0}, headers=h).json()[
         "title_en"
     ]
@@ -128,7 +129,9 @@ def test_text_stages_end_to_end(episode, monkeypatch):
     assert all(ln["shot_id"] for ln in d["lines"])  # the skipped line 3 joins the shot before it
     assert [s["type"] for s in d["shots"]] == ["still_pan", "motion"]
     assert d["outputs"]["script"]["safety"]["ok"] is True
-    assert d["cost_usd"] == pytest.approx(0.61)  # 0.1 + 0.1 + 0.2 + 0.01 + 0.2
+    assert d["cost_usd"] == pytest.approx(
+        0.66
+    )  # ideas .1 + pick .05 + outline .1 + script .2 + safety .01 + shots .2
 
 
 def test_voice_timings_use_the_longer_language(episode, monkeypatch):
@@ -196,3 +199,31 @@ def test_editing_a_line_flags_the_other_language(episode, monkeypatch):
 def test_shorts_need_an_assembled_episode(episode):
     client, h, eid = episode
     assert client.post(f"/api/kids/episodes/{eid}/shorts", headers=h).status_code == 409
+
+
+def test_flagged_script_gets_one_revision_round(episode, monkeypatch):
+    client, _, eid = episode
+    _fake_chat(monkeypatch)
+    for st in ("idea", "outline"):
+        KP.run_stage(eid, st)
+    verdicts = iter(
+        [
+            {"ok": False, "flags": [{"line": 2, "issue": "too harsh", "fix": "softer"}]},
+            {"ok": True, "flags": []},
+        ]
+    )
+    base = X.chat_json
+
+    def fake(system, user, *, alias=X.PLANNER, max_tokens=16000):
+        if system == KP.P.SAFETY_SYSTEM:
+            return next(verdicts), 0.01, alias
+        if "reviewer flagged" in user:
+            return {"lines": [{"line": 2, "en": "Not now, please!", "hi": "अभी नहीं, प्लीज़!"}]}, 0.02, alias
+        return base(system, user, alias=alias, max_tokens=max_tokens)
+
+    monkeypatch.setattr(X, "chat_json", fake)
+    KP.run_stage(eid, "script")
+    d = client.get(f"/api/kids/episodes/{eid}/detail").json()
+    assert d["lines"][1]["en"] == "Not now, please!"
+    assert d["outputs"]["script"]["safety"]["ok"] is True
+    assert d["outputs"]["script"]["safety"]["revised"]["flags_before"][0]["issue"] == "too harsh"

@@ -221,38 +221,51 @@ function StageBody({ ep, stage }: { ep: EpisodeDetail; stage: Stage }) {
 
 function Ideas({ ep }: { ep: EpisodeDetail }) {
   const m = usePipelineMutations(ep.id);
-  const out = ep.outputs.idea as { ideas?: Idea[]; chosen?: number | null } | null;
+  const out = ep.outputs.idea as {
+    ideas?: Idea[];
+    chosen?: number | null;
+    pick?: { index: number; reason: string; improve: string };
+  } | null;
   if (!out?.ideas?.length)
     return <p className="text-muted">Opus 5.5 suggests 5 ideas; each teaches one lesson.</p>;
   const locked = ep.stages.idea.status === "approved";
   return (
-    <div className="grid gap-3 md:grid-cols-2">
-      {out.ideas.map((idea, i) => (
-        <button
-          key={i}
-          disabled={locked}
-          onClick={() => m.choose.mutate(i)}
-          className={cn(
-            "flex flex-col gap-1.5 rounded-xl border border-border p-4 text-left hover:border-accent/60",
-            out.chosen === i && "border-accent bg-accent/5",
-          )}
-        >
-          <span className="flex items-start justify-between gap-2 font-medium">
-            {idea.title_en} {out.chosen === i && <Check size={16} className="text-accent" />}
-          </span>
-          <span className="text-muted">{idea.title_hi}</span>
-          <span>
-            <b>Lesson:</b> {idea.lesson}
-          </span>
-          <span className="text-muted">{idea.hook}</span>
-          {idea.why_views && <span className="text-xs text-muted">Why views: {idea.why_views}</span>}
-          <span className="text-xs text-muted">
-            {idea.theme} · {idea.setting}
-            {typeof idea.similarity === "number" &&
-              ` · similarity to past episodes ${Math.round(idea.similarity * 100)}%`}
-          </span>
-        </button>
-      ))}
+    <div className="flex flex-col gap-3">
+      {out.pick && (
+        <div className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+          <b>Opus 5.5 (senior YouTube strategist) picked #{out.pick.index + 1}</b>
+          <p className="mt-1">{out.pick.reason}</p>
+          {out.pick.improve && <p className="mt-1 text-muted">Tweak for the story: {out.pick.improve}</p>}
+        </div>
+      )}
+      <div className="grid gap-3 md:grid-cols-2">
+        {out.ideas.map((idea, i) => (
+          <button
+            key={i}
+            disabled={locked}
+            onClick={() => m.choose.mutate(i)}
+            className={cn(
+              "flex flex-col gap-1.5 rounded-xl border border-border p-4 text-left hover:border-accent/60",
+              out.chosen === i && "border-accent bg-accent/5",
+            )}
+          >
+            <span className="flex items-start justify-between gap-2 font-medium">
+              {idea.title_en} {out.chosen === i && <Check size={16} className="text-accent" />}
+            </span>
+            <span className="text-muted">{idea.title_hi}</span>
+            <span>
+              <b>Lesson:</b> {idea.lesson}
+            </span>
+            <span className="text-muted">{idea.hook}</span>
+            {idea.why_views && <span className="text-xs text-muted">Why views: {idea.why_views}</span>}
+            <span className="text-xs text-muted">
+              {idea.theme} · {idea.setting}
+              {typeof idea.similarity === "number" &&
+                ` · similarity to past episodes ${Math.round(idea.similarity * 100)}%`}
+            </span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

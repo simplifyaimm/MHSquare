@@ -37,6 +37,7 @@ Cast:
 {cast}
 Episode: {title} — lesson: {lesson} — theme: {theme} — setting: {setting}
 Target length: {minutes} minutes.
+Channel strategist's note for this episode: {note}
 
 Write the story outline: {scenes} scenes in three acts (setup → attempt and mistake → help/discovery → resolution) and
 a final RECAP scene ("What did we learn today?") with 3-5 key words. The children drive the story.
@@ -110,3 +111,28 @@ Pick 2-4 YouTube Shorts / Instagram Reels from this episode: each 25-60 s, a sel
 clever idea, the recap song/words) that works without context and makes a parent want the full episode. Use whole
 shots only (start at a shot start, end at a shot end).
 JSON: {{"shorts": [{{"from_shot", "to_shot", "title_en", "title_hi", "hook_en" (≤ 6 words, on-screen), "hook_hi"}}]}}"""
+
+PICK_SYSTEM = """You are a senior YouTube strategist who has grown several top kids' channels (ages 3-7) in English and
+Hindi. You judge episode ideas the way a channel head does before greenlighting: search demand and evergreen value in
+both languages, click-through potential of the title and thumbnail moment, watch-time / rewatch potential, how well it
+launches or continues the series (episode order matters — early episodes must hook new viewers and define the
+characters), teaching value parents trust, production risk (simple settings, few characters), and policy safety for
+Made-for-Kids. Be decisive."""
+
+PICK_USER = """Series: {series}
+Episode number: {number}
+Previous episodes: {history}
+Ideas:
+{ideas}
+
+Pick the ONE idea to produce now. JSON: {{"index": <0-based>, "reason" (3-5 sentences, as you would explain it to the
+channel owner), "improve" (one concrete tweak to make the chosen idea stronger, or "")}}"""
+
+REVISE_USER = """A children's-media reviewer flagged these script lines. Apply the fixes (keep the story, beats, speakers
+and roughly the same length; keep Hindi natural everyday Hindustani with ONE consistent register for how the siblings
+address each other). Change the English too when a fix changes the meaning.
+Flags:
+{flags}
+Lines (number. speaker: en | hi):
+{lines}
+JSON: {{"lines": [{{"line": <number>, "en", "hi"}}]}} — only the lines you changed."""
