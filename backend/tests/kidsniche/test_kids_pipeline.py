@@ -258,3 +258,19 @@ def test_picture_waits_out_rate_limits_and_pauses_when_out_of_credit(monkeypatch
     monkeypatch.setattr(X.llm, "edit_image", broke)
     with pytest.raises(X.ProviderPaused):
         X.picture("p", [ref])
+
+
+def test_calm_shots_reuse_the_previous_picture():
+    sc1, sc2 = uuid.uuid4(), uuid.uuid4()
+
+    def shot(n, scene, kind, chars=("sister", "brother"), cam="medium"):
+        return KidsShot(
+            id=uuid.uuid4(), order=n, scene_id=scene, shot_type=kind, characters=list(chars), camera=cam
+        )
+
+    s = [shot(1, sc1, "motion"), shot(2, sc1, "still_pan"), shot(3, sc1, "still_pan"), shot(4, sc2, "still_pan"),
+         shot(5, sc2, "still_pan", cam="close"), shot(6, sc2, "still_pan", chars=("sister",))]  # fmt: skip
+    reuse = KP._plan_reuse(s, s)
+    assert reuse == {
+        s[1].id: s[0].id
+    }  # 3 starts a new chain? no: max two in a row share; 5 is close; 6 differs

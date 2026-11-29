@@ -265,7 +265,7 @@ def run_shots(cx: Ctx, redo: bool) -> None:
             f"[scene {ln.scene_order}: {sc.location if sc else ''}] {i}. {ln.speaker} ({ln.delivery}): {ln.text_en}"
         )
     data, cost, alias = X.chat_json(P.SERIES_RULES, P.SHOTS_USER.format(
-        title=ep.title_en, slugs=", ".join(cx.chars), script="\n".join(script), motion_pct=45), max_tokens=24000)  # fmt: skip
+        title=ep.title_en, slugs=", ".join(cx.chars), script="\n".join(script), motion_pct=30), max_tokens=24000)  # fmt: skip
     cx.record("shots", "llm", alias, cost)
     for ln in lines:
         ln.shot_id = None
@@ -338,8 +338,25 @@ def _refs_for(cx: Ctx, shot: KidsShot, both_kids: bool) -> tuple[list[Path], dic
     return refs, idx
 
 
+def _plan_reuse(shots: list[KidsShot], todo: list[KidsShot]) -> dict:
+    """A calm (still) shot right after a shot of the same scene with the same characters reuses that picture with a
+    different camera move — no new picture. At most two shots in a row share one picture."""
+    reuse, chain, ids = {}, 0, {s.id for s in todo}
+    for prev, s in zip(shots, shots[1:], strict=False):
+        if (s.id in ids and s.shot_type == "still_pan" and prev.scene_id == s.scene_id and chain < 1
+                and set(prev.characters) == set(s.characters) and s.camera != "close"):  # fmt: skip
+            reuse[s.id] = prev.id
+            chain += 1
+        else:
+            chain = 0
+    return reuse
+
+
 def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
-    todo = [s for s in cx.shots() if (redo or not s.media.get("picture")) and (not only or str(s.id) in only)]
+    shots = cx.shots()
+    todo = [s for s in shots if (redo or not s.media.get("picture")) and (not only or str(s.id) in only)]
+    reuse = {} if only else _plan_reuse(shots, todo)
+    todo = [s for s in todo if s.id not in reuse]
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
     try:
         # first picture of each new location goes alone, so later shots can use it as the location reference
@@ -389,6 +406,14 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
                     cx.db.commit()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    by_id = {s.id: s for s in shots}
+    for sid, src in reuse.items():  # in shot order, so a source made just now is already set
+        s, p = by_id[sid], by_id[src]
+        if p.media.get("picture"):
+            s.media = {**s.media, "picture": p.media["picture"], "clip": None, "seg": None}
+            s.meta = {**s.meta, "reused_from": p.order}
+            s.status, s.error = "review", None
+    cx.db.commit()
     if failed:
         raise RuntimeError(
             f"no picture for shots {failed} (the image model filtered them) — edit their picture "
@@ -532,11 +557,12 @@ def _segment(s: KidsShot, work: Path) -> Path:
         _ffmpeg("-i", str(clip), "-vf",
                 f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},unsharp=5:5:0.5,"
                 f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.3f}", "-t", f"{d:.3f}", *enc, str(out))  # fmt: skip
-    else:  # still: slow push-in on the picture (free)
+    else:  # still: slow push-in on the picture (free); a reused picture pulls back instead, so it reads as a new shot
         frames = max(1, round(d * FPS))
+        zoom = "max(1.08-0.0005*on,1.0)" if s.meta.get("reused_from") else "min(zoom+0.0005,1.08)"
         _ffmpeg("-loop", "1", "-i", str(_path(s.media["picture"])), "-vf",
                 f"scale={int(W * 1.1)}:{int(H * 1.1)}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={int(W * 1.1)}:{int(H * 1.1)},zoompan=z='min(zoom+0.0005,1.08)':d={frames}"
+                f"crop={int(W * 1.1)}:{int(H * 1.1)},zoompan=z='{zoom}':d={frames}"
                 f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={FPS},unsharp=5:5:0.4",
                 "-frames:v", str(frames), *enc, str(out))  # fmt: skip
     return out
