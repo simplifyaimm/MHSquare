@@ -294,6 +294,30 @@ def generate_image(alias: str, prompt: str, *, size: str = "1536x1024", fallback
     return img, CallResult(alias=used, cost_usd=_cost(resp))
 
 
+def edit_image(alias: str, prompt: str, images: list[tuple[str, bytes, str]], *, size: str = "1536x1024",
+               timeout: float = 300) -> tuple[bytes, CallResult]:  # fmt: skip
+    """Image from a prompt plus reference images [(filename, bytes, mime)] (character sheets, keyframes)."""
+    if not settings_store.virtual_key():
+        raise LLMError(ErrorKind.invalid, "No mhsquare LiteLLM key: set a daily budget in Settings first")
+    files = [("image[]", img) for img in images]
+    try:
+        resp = httpx.post(_url("/images/edits"), headers=_virtual_headers(), timeout=timeout, files=files,
+                          data={"model": alias, "prompt": prompt, "size": size, "n": "1"})  # fmt: skip
+    except httpx.HTTPError as e:
+        raise LLMError(ErrorKind.transient, f"LiteLLM unreachable: {e}") from e
+    if resp.status_code >= 400:
+        msg = _error_message(resp)
+        raise LLMError(classify(resp.status_code, msg), msg[:2000], resp.status_code)
+    item = (resp.json().get("data") or [{}])[0]
+    if item.get("b64_json"):
+        img = _b64.b64decode(item["b64_json"])
+    elif item.get("url"):
+        img = httpx.get(item["url"], timeout=120).content
+    else:
+        raise LLMError(ErrorKind.invalid, "image edit response had no image")
+    return img, CallResult(alias=alias, cost_usd=_cost(resp))
+
+
 def speech(
     alias: str, text: str, voice: str, timeout: float = 600, extra: dict | None = None
 ) -> tuple[bytes, CallResult]:

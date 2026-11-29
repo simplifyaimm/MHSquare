@@ -160,6 +160,17 @@ MODEL_SLOTS: tuple[ModelSlot, ...] = (
         ("gemini/gemini-2.5-flash-preview-tts", "openai/gpt-4o-mini-tts"),
     ),
     ModelSlot(
+        "kids-image",
+        "MH_MODEL_KIDS_IMAGE",
+        "Kids pictures (character sheets, backgrounds, keyframes; uses reference images)",
+        "image",
+        (
+            "openrouter/google/gemini-3-pro-image-preview",
+            "openrouter/google/gemini-2.5-flash-image",
+            "gemini/gemini-2.5-flash-image",
+        ),
+    ),
+    ModelSlot(
         "kids-tts",
         "MH_MODEL_KIDS_TTS",
         "Kids voices (character voices, English + Hindi)",
