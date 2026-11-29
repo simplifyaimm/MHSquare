@@ -28,6 +28,9 @@ model_list:
   # Kids Studio pictures (reference-image editing: character sheets, backgrounds, keyframes)
   - model_name: kids-image
     litellm_params: { model: os.environ/MH_MODEL_KIDS_IMAGE }
+  # Kids Studio motion clips (image-to-video; Kling/Seedance via fal.ai run outside LiteLLM, decision 133)
+  - model_name: kids-video
+    litellm_params: { model: os.environ/MH_MODEL_KIDS_VIDEO }
   # Kids Studio character voices (ElevenLabs library voices by voice_id; Gemini as an alternative)
   - model_name: kids-tts
     litellm_params: { model: os.environ/MH_MODEL_KIDS_TTS }

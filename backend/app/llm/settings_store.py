@@ -76,6 +76,13 @@ PROVIDERS: tuple[Provider, ...] = (
         "https://fal.ai/dashboard/keys",
     ),
     Provider(
+        "runwayml",
+        "Runway (image-to-video)",
+        "RUNWAYML_API_SECRET",
+        "runwayml/",
+        "https://dev.runwayml.com/",
+    ),
+    Provider(
         "elevenlabs",
         "ElevenLabs (voices)",
         "ELEVENLABS_API_KEY",
@@ -169,6 +176,13 @@ MODEL_SLOTS: tuple[ModelSlot, ...] = (
             "openrouter/google/gemini-2.5-flash-image",
             "gemini/gemini-2.5-flash-image",
         ),
+    ),
+    ModelSlot(
+        "kids-video",
+        "MH_MODEL_KIDS_VIDEO",
+        "Kids motion clips (image-to-video)",
+        "video",
+        ("runwayml/gen4_turbo", "gemini/veo-3.1-fast-generate-preview", "gemini/veo-3.1-generate-preview"),
     ),
     ModelSlot(
         "kids-tts",
