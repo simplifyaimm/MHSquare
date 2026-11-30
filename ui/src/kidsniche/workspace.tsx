@@ -505,55 +505,119 @@ function ShotCard({
   );
 }
 
+function Thumbs({ ep }: { ep: EpisodeDetail }) {
+  const m = usePipelineMutations(ep.id);
+  const t = ep.thumbs;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <b>Thumbnails</b>
+        <span className="text-xs text-muted">
+          designed by Opus, drawn from the character sheets (~$0.15 for 3)
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="ml-auto"
+          onClick={() => m.remakeThumbs.mutate()}
+          disabled={t.status === "running" || m.remakeThumbs.isPending}
+        >
+          <RefreshCw size={14} /> {t.status === "running" ? "Designing…" : "New ideas"}
+        </Button>
+      </div>
+      {t.error && <p className="text-xs text-danger">{t.error}</p>}
+      <div className="grid gap-3 md:grid-cols-3">
+        {t.options.map((o, i) => (
+          <div
+            key={i}
+            className={cn(
+              "flex flex-col gap-1.5 rounded-xl border border-border p-2",
+              t.chosen === i && "border-accent bg-accent/5",
+            )}
+          >
+            {o.en && <img src={o.en} alt={o.text_en} className="w-full rounded" />}
+            {o.hi && <img src={o.hi} alt={o.text_hi} className="w-full rounded" />}
+            <p className="text-xs text-muted">{o.idea}</p>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {t.chosen === i ? (
+                <span className="inline-flex items-center gap-1 text-accent">
+                  <Check size={14} /> In use
+                </span>
+              ) : (
+                <Button variant="ghost" size="sm" onClick={() => m.chooseThumb.mutate(i)}>
+                  Use this
+                </Button>
+              )}
+              {o.en_download && (
+                <a className="text-accent" href={o.en_download}>
+                  EN
+                </a>
+              )}
+              {o.hi_download && (
+                <a className="text-accent" href={o.hi_download}>
+                  HI
+                </a>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Renders({ ep, packaging }: { ep: EpisodeDetail; packaging: boolean }) {
   if (!ep.renders.length) return <p className="text-muted">English and Hindi cuts in 4K with subtitles.</p>;
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      {ep.renders.map((r) => (
-        <div key={r.language} className="flex flex-col gap-2">
-          <b>
-            {r.language === "en" ? "English" : "Hindi"} · {secs(r.duration_ms)}
-          </b>
-          {r.video && (
-            <video src={r.video} controls playsInline preload="metadata" className="w-full rounded-lg" />
-          )}
-          <div className="flex flex-wrap gap-2 text-xs">
-            {r.download && (
-              <a className="inline-flex items-center gap-1 text-accent" href={r.download}>
-                <Download size={14} /> MP4
-              </a>
+    <div className="flex flex-col gap-4">
+      {packaging && <Thumbs ep={ep} />}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {ep.renders.map((r) => (
+          <div key={r.language} className="flex flex-col gap-2">
+            <b>
+              {r.language === "en" ? "English" : "Hindi"} · {secs(r.duration_ms)}
+            </b>
+            {r.video && (
+              <video src={r.video} controls playsInline preload="metadata" className="w-full rounded-lg" />
             )}
-            {r.srt && (
-              <a className="text-accent" href={r.srt}>
-                SRT
-              </a>
-            )}
-            {r.audio && (
-              <a className="text-accent" href={r.audio}>
-                Hindi audio track
-              </a>
-            )}
-            {r.thumb_download && (
-              <a className="text-accent" href={r.thumb_download}>
-                Thumbnail
-              </a>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {r.download && (
+                <a className="inline-flex items-center gap-1 text-accent" href={r.download}>
+                  <Download size={14} /> MP4
+                </a>
+              )}
+              {r.srt && (
+                <a className="text-accent" href={r.srt}>
+                  SRT
+                </a>
+              )}
+              {r.audio && (
+                <a className="text-accent" href={r.audio}>
+                  Hindi audio track
+                </a>
+              )}
+              {r.thumb_download && (
+                <a className="text-accent" href={r.thumb_download}>
+                  Thumbnail
+                </a>
+              )}
+            </div>
+            {packaging && (
+              <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3">
+                {r.thumb && <img src={r.thumb} alt="thumbnail" className="w-full rounded" />}
+                {r.titles.map((t, i) => (
+                  <p key={i} className={cn(i === 0 && "font-medium")}>
+                    {i + 1}. {t}
+                  </p>
+                ))}
+                <p className="whitespace-pre-wrap text-xs text-muted">{r.description}</p>
+                <p className="text-xs text-muted">{r.tags.join(", ")}</p>
+                <p className="text-xs">Made for Kids: {r.made_for_kids ? "yes" : "no"}</p>
+              </div>
             )}
           </div>
-          {packaging && (
-            <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3">
-              {r.thumb && <img src={r.thumb} alt="thumbnail" className="w-full rounded" />}
-              {r.titles.map((t, i) => (
-                <p key={i} className={cn(i === 0 && "font-medium")}>
-                  {i + 1}. {t}
-                </p>
-              ))}
-              <p className="whitespace-pre-wrap text-xs text-muted">{r.description}</p>
-              <p className="text-xs text-muted">{r.tags.join(", ")}</p>
-              <p className="text-xs">Made for Kids: {r.made_for_kids ? "yes" : "no"}</p>
-            </div>
-          )}
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   );
 }

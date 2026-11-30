@@ -144,3 +144,18 @@ Flags:
 Lines (number. speaker: en | hi):
 {lines}
 JSON: {{"lines": [{{"line": <number>, "en", "hi"}}]}} — only the lines you changed."""
+
+THUMB_USER = """You design YouTube thumbnails for a top kids' channel (ages 3-7; parents choose the video).
+Episode: {title} — lesson: {lesson}
+Cast (slug: name): {cast}
+Story moments:
+{moments}
+
+Give 3 DIFFERENT thumbnail ideas. What works for kids' thumbnails: one instantly readable funny or emotional moment
+from the story, the characters BIG (faces fill much of the frame) with exaggerated, clear expressions (shock, giggles,
+pout, joy), one hero prop, bright saturated colours, cosy magical lighting, and a short title banner of 2-5 words
+(the episode's short title often works best, e.g. "My Turn, Your Turn!"). Never scary, never distressing, no fake urgency, no bait.
+JSON: {{"options": [{{"idea" (one line), "characters" (slugs in the picture), "composition" (who is where, poses,
+prop, background — for an illustrator; keep the "side" half free for the words), "expressions",
+"side": "left|right" (where the WORDS go; characters on the other side), "text_en" (2-5 words, may use ! or ?),
+"text_hi" (natural Hindi, Devanagari, 2-5 words), "accent" (one bright hex colour for the word outline)}}]}}"""

@@ -122,6 +122,7 @@ def episode_detail(episode_id: uuid.UUID, db: Session = Depends(get_db)):
                      "thumb": KM.url(r.thumb_key), "thumb_download": KM.url(r.thumb_key, download=f"episode-{n}-{r.language}-thumb.png"),
                      "audio": KM.url(r.audio_key, download=f"episode-{n}-hindi-audio.m4a")} for r in renders],
         "shorts": _shorts_out(ep),
+        "thumbs": thumbs_out(ep),
     }  # fmt: skip
 
 
@@ -183,3 +184,45 @@ def make_shorts(episode_id: uuid.UUID, db: Session = Depends(get_db)):
     db.commit()
     tasks.kids_shorts.delay(str(ep.id))
     return {"status": "running"}
+
+
+@router.post("/episodes/{episode_id}/thumbnails", status_code=status.HTTP_202_ACCEPTED)
+def remake_thumbnails(episode_id: uuid.UUID, db: Session = Depends(get_db)):
+    """3 new designed thumbnail ideas (about $0.15)."""
+    from app.kidsniche import tasks
+
+    ep = _get(db, KidsEpisode, episode_id, "Episode")
+    if not db.scalar(select(func.count()).select_from(KidsRender).where(KidsRender.episode_id == ep.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Assemble the episode first")
+    out = dict((ep.stages or {}).get("packaging", {}).get("output") or {})
+    G.mark(
+        ep,
+        "packaging",
+        G.status(ep, "packaging"),
+        output={**out, "thumbs_status": "running", "thumbs_error": None},
+    )
+    db.commit()
+    tasks.kids_thumbs.delay(str(ep.id))
+    return {"status": "running"}
+
+
+@router.post("/episodes/{episode_id}/thumbnails/choose")
+def choose_thumbnail(episode_id: uuid.UUID, body: ChooseBody, db: Session = Depends(get_db)):
+    ep = _get(db, KidsEpisode, episode_id, "Episode")
+    thumbs = ((ep.stages or {}).get("packaging", {}).get("output") or {}).get("thumbs") or []
+    if body.index >= len(thumbs):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such thumbnail")
+    KP.choose_thumbnail(db, ep, body.index)
+    db.commit()
+    return {"ok": True}
+
+
+def thumbs_out(ep: KidsEpisode) -> dict:
+    out = (ep.stages or {}).get("packaging", {}).get("output") or {}
+    n = ep.number
+    return {"status": out.get("thumbs_status"), "error": out.get("thumbs_error"), "chosen": out.get("thumb_chosen"),
+            "options": [{"idea": t.get("idea"), "text_en": t.get("text_en"), "text_hi": t.get("text_hi"),
+                         "en": KM.url(t.get("en")), "hi": KM.url(t.get("hi")),
+                         "en_download": KM.url(t.get("en"), download=f"episode-{n}-thumb{i + 1}-en.png"),
+                         "hi_download": KM.url(t.get("hi"), download=f"episode-{n}-thumb{i + 1}-hi.png")}
+                        for i, t in enumerate(out.get("thumbs") or [])]}  # fmt: skip

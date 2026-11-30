@@ -307,3 +307,40 @@ def test_names_map_to_slugs_and_mentioned_cast_gets_sheets(episode):
             "sister",
             "mumma",
         ]
+
+
+def test_choosing_a_thumbnail_sets_it_for_both_languages(episode):
+    from app.kidsniche import stages as G
+    from app.kidsniche.models import KidsRender
+
+    client, h, eid = episode
+    with get_sessionmaker()() as db:
+        ep = db.get(KidsEpisode, uuid.UUID(eid))
+        for lg in ("en", "hi"):
+            db.add(
+                KidsRender(episode_id=ep.id, language=lg, titles=[], tags=[], chapters=[], thumb_key="old")
+            )
+        G.mark(ep, "packaging", "review", output={"thumbs": [
+            {"idea": "a", "text_en": "MINE!", "text_hi": "मेरा!", "en": "kidsniche/x/a-en.png", "hi": "kidsniche/x/a-hi.png"},
+            {"idea": "b", "text_en": "OOPS!", "text_hi": "उफ़!", "en": "kidsniche/x/b-en.png", "hi": "kidsniche/x/b-hi.png"}]})  # fmt: skip
+        db.commit()
+    assert (
+        client.post(f"/api/kids/episodes/{eid}/thumbnails/choose", json={"index": 1}, headers=h).status_code
+        == 200
+    )
+    d = client.get(f"/api/kids/episodes/{eid}/detail").json()
+    assert d["thumbs"]["chosen"] == 1 and len(d["thumbs"]["options"]) == 2
+    with get_sessionmaker()() as db:
+        keys = {r.language: r.thumb_key for r in db.scalars(select(KidsRender))}
+    assert keys == {"en": "kidsniche/x/b-en.png", "hi": "kidsniche/x/b-hi.png"}
+    assert (
+        client.post(f"/api/kids/episodes/{eid}/thumbnails/choose", json={"index": 5}, headers=h).status_code
+        == 404
+    )
+
+
+def test_thumbnail_title_splits_into_two_banner_lines():
+    assert KP._two_lines("My Turn, Your Turn!") == ("My Turn,", "Your Turn!")
+    assert KP._two_lines("अब मेरी बारी, तुम्हारी बारी!") == ("अब मेरी बारी,", "तुम्हारी बारी!")
+    assert KP._two_lines("Whose Turn Is It?") == ("Whose Turn", "Is It?")
+    assert KP._two_lines("MINE!") == ("", "MINE!")

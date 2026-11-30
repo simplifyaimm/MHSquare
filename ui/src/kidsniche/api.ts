@@ -266,6 +266,20 @@ export type EpisodeDetail = Episode & {
   shots: Shot[];
   renders: Render[];
   shorts: { status: string | null; error: string | null; items: ShortItem[] };
+  thumbs: {
+    status: string | null;
+    error: string | null;
+    chosen: number | null;
+    options: {
+      idea: string;
+      text_en: string;
+      text_hi: string;
+      en: string | null;
+      hi: string | null;
+      en_download: string | null;
+      hi_download: string | null;
+    }[];
+  };
 };
 
 export function useEpisodeDetail(id: string | undefined) {
@@ -276,7 +290,9 @@ export function useEpisodeDetail(id: string | undefined) {
     refetchInterval: (q) => {
       const d = q.state.data;
       return d &&
-        (Object.values(d.stages).some((s) => s.status === "running") || d.shorts.status === "running")
+        (Object.values(d.stages).some((s) => s.status === "running") ||
+          d.shorts.status === "running" ||
+          d.thumbs?.status === "running")
         ? 4000
         : false;
     },
@@ -312,6 +328,18 @@ export function usePipelineMutations(episodeId: string) {
     patchShot: useMutation({
       mutationFn: ({ id, ...b }: { id: string; type?: string; picture_prompt?: string; motion?: string }) =>
         api(`/kids/shots/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+      onSuccess: refresh,
+    }),
+    remakeThumbs: useMutation({
+      mutationFn: () => api(`/kids/episodes/${episodeId}/thumbnails`, { method: "POST" }),
+      onSuccess: refresh,
+    }),
+    chooseThumb: useMutation({
+      mutationFn: (index: number) =>
+        api(`/kids/episodes/${episodeId}/thumbnails/choose`, {
+          method: "POST",
+          body: JSON.stringify({ index }),
+        }),
       onSuccess: refresh,
     }),
     shorts: useMutation({

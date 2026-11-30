@@ -756,6 +756,122 @@ def _thumb(bg: Path, text: str, out: Path) -> None:
     shutil.move(str(png), out)
 
 
+def _two_lines(text: str) -> tuple[str, str]:
+    """Split a short title into two banner lines (at a comma, else near the middle word)."""
+    t = " ".join(text.split())
+    if "," in t:
+        a, b = t.split(",", 1)
+        return a.strip() + ",", b.strip()
+    words = t.split()
+    if len(words) < 2:
+        return "", t
+    cut = max(1, min(len(words) - 1, round(len(words) / 2)))
+    return " ".join(words[:cut]), " ".join(words[cut:])
+
+
+def _thumb_words(art: Path, text: str, side: str, accent: str, out: Path) -> None:
+    """Kids-channel title banner at the top: a white pill and a yellow pill with heavy navy words, a red swoosh under
+    the second line and yellow burst marks (rendered, so Hindi is spelled correctly)."""
+    from app.services.generation import renderer as R
+
+    b64 = base64.b64encode(art.read_bytes()).decode()
+    l1, l2 = _two_lines(text)
+    longest = max(len(l1), len(l2))
+    size = 74 if longest <= 12 else 64 if longest <= 16 else 54
+    font = "'Inter Variable','Noto Sans Devanagari',sans-serif"
+    pill = (f"display:inline-block;padding:4px 30px 10px;border-radius:999px;font:900 {size}px/1.05 {font};"
+            "color:#16245c;letter-spacing:-.01em;box-shadow:0 8px 18px rgba(0,0,0,.28)")  # fmt: skip
+    burst = ('<svg width="70" height="70" viewBox="0 0 90 90" style="position:absolute;top:0;{side}:-84px">'
+             '<g stroke="#ffd43b" stroke-width="9" stroke-linecap="round" transform="{flip}">'
+             '<line x1="20" y1="70" x2="6" y2="40"/><line x1="40" y1="62" x2="44" y2="22"/>'
+             '<line x1="60" y1="70" x2="82" y2="46"/></g></svg>')  # fmt: skip
+    line1 = f'<div style="{pill};background:#fff;transform:rotate(-2deg)">{l1}</div>' if l1 else ""
+    img = f"url(data:image/jpeg;base64,{b64})"
+    # the picture slides down so the banner sits above the faces; a blurred copy fills the strip it leaves at the top
+    html = f"""<div style="position:absolute;inset:-40px;background:{img} center top/cover;filter:blur(18px) brightness(.8)"></div>
+<div style="position:absolute;left:0;right:0;top:96px;height:720px;background:{img} center top/cover;
+  -webkit-mask-image:linear-gradient(transparent,#000 70px);mask-image:linear-gradient(transparent,#000 70px)"></div>
+<div style="position:absolute;left:0;right:0;top:0;height:260px;background:linear-gradient(rgba(10,10,40,.35),transparent)"></div>
+<div style="position:absolute;left:0;right:0;top:14px;display:flex;justify-content:center">
+<div style="position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center">
+{line1}
+<div style="position:relative;{pill};background:#ffd43b;transform:rotate(-2deg)">{l2}
+<svg viewBox="0 0 300 30" preserveAspectRatio="none" style="position:absolute;left:18%;width:64%;bottom:3px;height:18px">
+<path d="M5 22 Q150 4 295 18" fill="none" stroke="#e8262b" stroke-width="9" stroke-linecap="round"/></svg></div>
+{burst.format(side="left", flip="")}
+{burst.format(side="right", flip="translate(90,0) scale(-1,1)")}
+</div></div>"""
+    png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});", theme_css="",
+                         width=1280, height=720, scale=1.0)  # fmt: skip
+    shutil.move(str(png), out)
+
+
+def make_thumbnails(cx: Ctx) -> list[dict]:
+    """3 designed thumbnail options: Opus picks the moments and words, the image model draws the art from the
+    character sheets (big faces, strong expressions, space for words), the words are rendered per language."""
+    ep = cx.ep
+    moments = "\n".join(f"- {s.meta.get('picture', '')[:200]}" for s in cx.shots()[::3])
+    cast = ", ".join(f"{s}: {c.name_en}" for s, c in cx.chars.items() if c.role != Role.narrator)
+    data, cost, alias = X.chat_json(P.SERIES_RULES, P.THUMB_USER.format(title=ep.title_en, lesson=ep.objective,
+                                                                        cast=cast, moments=moments), max_tokens=4000)  # fmt: skip
+    cx.record("packaging", "llm", alias, cost, what="thumbnail ideas")
+    work = Path(tempfile.mkdtemp(dir=_tmp_root()))
+    options = []
+    try:
+        for n, o in enumerate(data.get("options", [])[:3], 1):
+            slugs = [c for c in (cx.slug_of(x) for x in o.get("characters") or []) if c in cx.chars] or \
+                [s for s, c in cx.chars.items() if c.role in (Role.lead_sister, Role.lead_brother)]  # fmt: skip
+            refs = [p for p in (cx.sheet(s) for s in slugs) if p]
+            who = "; ".join(f"{cx.chars[s].name_en} = reference {i} ({cx.chars[s].visual_descriptor or 'as in the sheet'})"
+                            for i, s in enumerate(slugs, 1) if cx.sheet(s))  # fmt: skip
+            side = "right" if o.get("side") == "right" else "left"
+            prompt = (
+                f"YouTube thumbnail art for a 3D animated kids' family film, 16:9. {o.get('composition', '')} "
+                f"Expressions: {o.get('expressions', '')}. Characters: {who}; keep EXACTLY their faces, hair, "
+                "proportions AND outfits from their own reference (never swap clothes between characters). "
+                "Layout: the characters are BIG, centred in the LOWER 62% of the frame, faces clearly visible; the "
+                "TOP 35% is simple background (window, wall, lamp) with no faces or important objects — a title "
+                "banner goes there later. Make it magical and cosy: warm fairy lights, a glowing lantern or lamp, "
+                "soft bokeh, vivid saturated colours, glossy 3D animated look, strong rim light, crisp faces. Every "
+                "body normal and intact. No text, no letters, no logos."
+            )
+            try:
+                img, c = X.picture(prompt, refs)
+            except X.ProviderPaused:
+                raise
+            except Exception as e:  # noqa: BLE001 — one idea failing still leaves the others
+                log.warning("thumbnail %d failed: %s", n, e)
+                continue
+            cx.record("packaging", "image", X.PICTURE, c, what="thumbnail art")
+            raw, art = work / f"t{n}-raw.jpg", work / f"t{n}.jpg"
+            raw.write_bytes(img)
+            _ffmpeg("-i", str(raw), "-vf", "crop=iw:min(ih\\,iw*9/16),scale=1280:720", "-q:v", "2", str(art))
+            item = {
+                "idea": o.get("idea", ""),
+                "text_en": o.get("text_en", ""),
+                "text_hi": o.get("text_hi", ""),
+            }
+            for lg in LANGS:
+                png = work / f"t{n}-{lg}.png"
+                _thumb_words(art, item[f"text_{lg}"] or ep.title_en, side, o.get("accent", ""), png)
+                item[lg] = _put(_key(ep, "thumb", f"thumb{n}-{lg}-{X.new_id()}.png"), png)
+            item["art"] = _put(_key(ep, "thumb", f"thumb{n}-art-{X.new_id()}.jpg"), art)
+            options.append(item)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return options
+
+
+def choose_thumbnail(db: Session, ep: KidsEpisode, index: int) -> None:
+    out = dict((ep.stages or {}).get("packaging", {}).get("output") or {})
+    opt = out["thumbs"][index]
+    for r in db.scalars(select(KidsRender).where(KidsRender.episode_id == ep.id)):
+        if opt.get(r.language):
+            r.thumb_key = opt[r.language]
+    out["thumb_chosen"] = index
+    G.mark(ep, "packaging", G.status(ep, "packaging"), output=out)
+
+
 def run_packaging(cx: Ctx, redo: bool) -> None:
     ep, shots = cx.ep, cx.shots()
     renders = {r.language: r for r in cx.db.scalars(select(KidsRender).where(KidsRender.episode_id == ep.id))}
@@ -779,12 +895,17 @@ def run_packaging(cx: Ctx, redo: bool) -> None:
                 list(d.get("tags") or [])[:20],
                 True,
             )
-            png = work / f"thumb-{lg}.png"
+            png = work / f"thumb-{lg}.png"  # simple fallback; replaced by the designed thumbnail below
             _thumb(_path(pick.media["picture"]), d.get("thumbnail_text") or r.title, png)
             r.thumb_key = _put(_key(ep, "render", f"thumb-{lg}-{X.new_id()}.png"), png)
         cx.db.commit()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    thumbs = make_thumbnails(cx)
+    if thumbs:
+        cx.set_output("packaging", {**cx.output("packaging"), "thumbs": thumbs})
+        choose_thumbnail(cx.db, ep, 0)
+        cx.db.commit()
 
 
 # ---------------------------------------------------------------- shorts / reels (after assembly, ~free)
@@ -916,3 +1037,26 @@ def estimate(db: Session, ep: KidsEpisode, stage: str) -> float:
     if stage == "voice":
         return 0.0  # ElevenLabs plan credits
     return {"idea": 0.15, "outline": 0.2, "script": 0.6, "shots": 0.6, "packaging": 0.2}.get(stage, 0.0)
+
+
+def remake_thumbnails(episode_id: str) -> None:
+    """New thumbnail ideas for a packaged episode (keeps titles and descriptions)."""
+    with get_sessionmaker()() as db:
+        ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+        cx = Ctx(db, ep)
+        out = cx.output("packaging")
+        try:
+            thumbs = make_thumbnails(cx)
+            cx.set_output(
+                "packaging", {**out, "thumbs": thumbs or out.get("thumbs", []), "thumbs_status": "done"}
+            )
+            if thumbs:
+                choose_thumbnail(db, ep, 0)
+            db.commit()
+        except Exception as e:  # noqa: BLE001
+            log.exception("kids thumbnails failed")
+            db.rollback()
+            ep = db.get(KidsEpisode, uuid.UUID(episode_id))
+            G.mark(ep, "packaging", G.status(ep, "packaging"),
+                   output={**out, "thumbs_status": "failed", "thumbs_error": f"{type(e).__name__}: {e}"[:500]})  # fmt: skip
+            db.commit()
