@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
-from app.models import Project
+from app.models import Asset, AssetKind, Project
 from app.models.style import CoveredTopic, StyleProfile
 from app.services.style import defaults as D
 
@@ -131,15 +131,27 @@ def is_short(content_type: str | None) -> bool:
     return (content_type or "long_form") != "long_form"
 
 
+def has_facecam(project: Project) -> bool:
+    """Whether the creator recorded a talking-head video for this project. Without one the video is faceless: no
+    circle is composited and no corner is kept clear for it. A project not bound to a session counts as having one
+    (the layout that keeps the corner clear is the safe default)."""
+    db = object_session(project)
+    if db is None or project.id is None:
+        return True
+    return db.scalar(select(func.count()).select_from(Asset).where(
+        Asset.project_id == project.id, Asset.kind.in_([AssetKind.facecam, AssetKind.facecam_final]))) > 0  # fmt: skip
+
+
 def canvas(profile: StyleProfile, project: Project) -> Canvas:
     lay = profile.layout or {}
+    face = has_facecam(project)
     footer = bool(lay.get("footer_on_animations", True)) and bool(
         (profile.animation_style or {}).get("footer", {}).get("enabled", True)
     )
     if is_short(project.content_type):
         ew, eh = lay.get("shorts_export", [1080, 1920])
         cam = lay.get("facecam_circle_shorts", "composite")
-        cam = None if cam == "off" else cam
+        cam = None if cam == "off" or not face else cam
         if lay.get("shorts_canvas_aspect", "3:4") == "9:16":
             # full-frame canvas: the face-cam circle sits over the animation → keep its corner clear
             zones = ([{"name": "face-cam circle (bottom-right)", "x": ew - 330, "y": eh - 420, "w": 330, "h": 420}]
@@ -151,6 +163,8 @@ def canvas(profile: StyleProfile, project: Project) -> Canvas:
     w, h = (1920, 1080)
     sa = lay.get("facecam_safe_area", {"w_pct": 22, "h_pct": 22})
     zw, zh = round(w * sa["w_pct"] / 100), round(h * sa["h_pct"] / 100)
+    if not face:  # faceless: the visuals use the whole frame
+        return Canvas(w, h, w, h, 0, False, [], footer, None)
     zones = [{"name": "face-cam circle (bottom-right)", "x": w - zw, "y": h - zh, "w": zw, "h": zh}]
     return Canvas(w, h, w, h, 0, False, zones, footer, lay.get("facecam_circle", "composite"))
 
@@ -217,14 +231,22 @@ def planner_brief(profile: StyleProfile, project: Project, has_facecam: bool) ->
         "Visual rules: " + " ".join((profile.animation_style or {}).get("rules", [])),
         _modes_brief(profile),
     ]
-    if cv.is_short:
+    if cv.is_short and has_facecam:
         lines.append(f"SHORTS layout: animation canvas {cv.label} fills the frame. The creator's face cam is a small"
                      " circle that stays on screen the whole time (composited separately) — never plan a_roll for"
                      " animation segments; a_roll only for genuine talking-to-camera moments.")  # fmt: skip
-    else:
+    elif cv.is_short:
+        lines.append(f"SHORTS layout: animation canvas {cv.label} fills the frame.")
+    elif has_facecam:
         lines.append("LONG-FORM layout: the full frame always shows visuals. NEVER plan a_roll shots — the face cam is a"
                      " persistent small circle bottom-right, not a shot. Keep the bottom-right 22%×22% free of"
                      " important content in every visual.")  # fmt: skip
+    else:
+        lines.append("LONG-FORM layout: the full frame always shows visuals.")
+    if not has_facecam:
+        lines.append("FACELESS video: there is no face cam and no talking head anywhere. Never plan a_roll shots. The"
+                     " visuals use the WHOLE frame (no corner to keep clear) and carry the video on their own, so keep"
+                     " every moment visually rich and changing with the narration.")  # fmt: skip
     return "\n".join(lines)
 
 

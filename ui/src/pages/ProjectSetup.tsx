@@ -131,8 +131,8 @@ function NarrationStep({ p }: { p: Project }) {
         projectId={p.id}
         kind="facecam"
         accept=".mp4,.mov,.webm,.mkv"
-        label="Talking-head video (optional)"
-        hint="You on camera. Long videos show it as the circle (bottom-right), Shorts below the animation. On its own it is enough: its sound becomes the narration. With separate audio, record both at the same time; the same cuts are applied to it."
+        label="Talking-head video (optional — skip it for a faceless video)"
+        hint="You on camera. Long videos show it as the circle (bottom-right), Shorts below the animation. On its own it is enough: its sound becomes the narration. With separate audio, record both at the same time; the same cuts are applied to it. Without it the video is faceless: the visuals use the whole frame and Shorts get more room for the animation."
         assets={p.assets.filter((a) => a.kind === "facecam")}
       />
       {hasCam && (

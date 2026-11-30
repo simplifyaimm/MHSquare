@@ -37,7 +37,7 @@ export type ShortsResponse = {
     cost_usd?: number;
     error?: string;
   };
-  layout: { width: number; height: number; stage: number[]; face_zone: number[] };
+  layout: { width: number; height: number; stage: number[]; face_zone: number[]; with_face?: boolean };
   shorts: Short[];
 };
 

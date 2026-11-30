@@ -107,10 +107,17 @@ export function ShortsPage() {
             The AI picks self-contained 25–60 s moments (whole shots, so your narration never starts or ends
             mid-sentence), groups multi-step ideas into a series (Part 1, Part 2…) and orders them for daily
             posting. Each vertical video has the hook at the top, your animation re-drawn as a tall 9:16 panel
-            with word-by-word captions, and{" "}
-            <b className="text-text">your talking head over its bottom-left corner</b> (the same moment of
-            your face-cam recording; the scenes keep that corner clear). Rendering is free; finding Shorts is
-            one small AI call. Already-rendered Shorts are kept when you find again.
+            with word-by-word captions
+            {data?.layout.with_face === false ? (
+              <> (faceless: no talking head, so the animation uses more of the panel)</>
+            ) : (
+              <>
+                , and <b className="text-text">your talking head over its bottom-left corner</b> (the same
+                moment of your face-cam recording; the scenes keep that corner clear)
+              </>
+            )}
+            . Rendering is free; finding Shorts is one small AI call. Already-rendered Shorts are kept when
+            you find again.
           </p>
           {data?.status.status === "done" && (
             <p>
@@ -128,14 +135,19 @@ export function ShortsPage() {
       {isLoading && <p className="text-muted">Loading…</p>}
       <div className="flex flex-col gap-4">
         {shorts.map((s) => (
-          <ShortCard key={`${s.id}|${s.title}|${s.hook}|${s.description}`} s={s} pid={id} />
+          <ShortCard
+            key={`${s.id}|${s.title}|${s.hook}|${s.description}`}
+            s={s}
+            pid={id}
+            withFace={data?.layout.with_face !== false}
+          />
         ))}
       </div>
     </div>
   );
 }
 
-function ShortCard({ s, pid }: { s: Short; pid: string }) {
+function ShortCard({ s, pid, withFace }: { s: Short; pid: string; withFace: boolean }) {
   const m = useShortMutations(pid);
   const [hook, setHook] = useState(s.hook);
   const [title, setTitle] = useState(s.title);
@@ -163,9 +175,11 @@ function ShortCard({ s, pid }: { s: Short; pid: string }) {
               <div className="absolute inset-x-0 top-[12.5%] h-[79.2%] bg-surface-2 p-2 text-center">
                 animation
               </div>
-              <div className="absolute left-[5.9%] top-[64.6%] flex h-[32.3%] w-[55.6%] items-center justify-center border-2 border-dashed border-accent/60 bg-surface">
-                your talking head
-              </div>
+              {withFace && (
+                <div className="absolute left-[5.9%] top-[64.6%] flex h-[32.3%] w-[55.6%] items-center justify-center border-2 border-dashed border-accent/60 bg-surface">
+                  your talking head
+                </div>
+              )}
               {isBusy(s) && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/50">
                   <Loader2 className="animate-spin text-text" />

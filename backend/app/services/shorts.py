@@ -11,7 +11,8 @@
                   keep their content above the talking-head corner; text cards and 16:9 renders fill the area
                   above it. Word-by-word captions sit just above the talking head.
      x 64, y 1240 the talking head, 600×620, over the panel's bottom-left (running past its bottom edge):
-                  the same moment of the cut face-cam; empty if there is none.
+                  the same moment of the cut face-cam. Faceless (no face-cam recording): no talking head; the
+                  content runs further down the panel and the captions sit near its bottom (FACELESS_Y).
 
    Audio is the creator's real narration for the clip's time range.
 """
@@ -44,16 +45,25 @@ log = logging.getLogger(__name__)
 W, H = 1080, 1920
 STAGE_W, STAGE_H, STAGE_Y = 1080, 1520, 240  # the animation panel
 FACE_X, FACE_Y, FACE_W, FACE_H = 64, 1240, 600, 620  # the talking head, over the panel's bottom-left
-CLEAR_H = FACE_Y - STAGE_Y - 120  # 880: scene content stays above this (captions + face below)
 CAPTION_BOTTOM = FACE_Y - 16  # captions right above the talking head
+FACELESS_Y = (
+    1640  # faceless: where the talking head would start — content and captions use the panel down to here
+)
 MIN_MS, MAX_MS = 40_000, 120_000  # 70–110 s is the target; a complete interview answer may be ~45 s
 STAGE_VERSION = "s4"  # bump when the template stage render changes: cached segments are then rebuilt
 FITTED_VERSION = "f3"  # the same for text cards and fitted 16:9 scenes
 # templates are authored on a slightly smaller CSS canvas and rendered at 1.11×: bigger text and cards on a phone
 AUTHOR_W, AUTHOR_H = 972, 1368
 AUTHOR_SCALE = STAGE_W / AUTHOR_W
-AUTHOR_CLEAR_H = round(CLEAR_H / AUTHOR_SCALE)  # 792
 _dispatch: dict = {}
+
+
+def geometry(with_face: bool = True) -> tuple[int, int, int]:
+    """(content height on the panel, caption bottom y, content height in authoring px). With a talking head the
+    content stays above it; faceless, it runs down to FACELESS_Y."""
+    fy = FACE_Y if with_face else FACELESS_Y
+    clear = fy - STAGE_Y - 120
+    return clear, fy - 16, round(clear / AUTHOR_SCALE)
 
 
 def register_dispatch(name: str, fn) -> None:
@@ -395,11 +405,6 @@ def _stage_canvas(h: int = AUTHOR_H) -> style.Canvas:
     return style.Canvas(AUTHOR_W, h, W, H, STAGE_Y, True, [], False, None)
 
 
-# where the captions and the talking head sit, in the templates' authoring coordinates: content stays above it
-FACE_ZONE = {"name": "talking head + captions", "x": 0, "y": AUTHOR_CLEAR_H, "w": AUTHOR_W,
-             "h": AUTHOR_H - AUTHOR_CLEAR_H}  # fmt: skip
-
-
 def _words(db: Session, project_id: uuid.UUID) -> list[dict]:
     t = db.scalar(select(Transcript).where(Transcript.project_id == project_id, Transcript.is_final.is_(True))
                   .order_by(Transcript.version.desc()))  # fmt: skip
@@ -410,7 +415,8 @@ def _bg(profile) -> str:
     return ((profile.animation_style or {}).get("background") or {}).get("to", "#060b14").lstrip("#")
 
 
-def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, words: list[dict]) -> Path:
+def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, words: list[dict],
+                  with_face: bool = True) -> Path:  # fmt: skip
     """One shot on the vertical panel (1080×1520), exactly as many frames as the shot lasts. Cached."""
     from app.services.generation import GP, _best_take, icon_runtime, renderer, text_card_scene
 
@@ -422,7 +428,11 @@ def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, wor
         parsed = None
     native = parsed is not None or shot.visual_type == "text_card"
     version = STAGE_VERSION if parsed else FITTED_VERSION
-    key = hashlib.blake2b(f"{version}|{shot.prompt}|{shot.theme}|{n}|{take.id if take else ''}|{p.pillar}"
+    clear_h, _, author_clear = geometry(with_face)
+    zone = {"name": "talking head + captions" if with_face else "captions", "x": 0, "y": author_clear, "w": AUTHOR_W,
+            "h": AUTHOR_H - author_clear}  # fmt: skip
+    face = "" if with_face else "|faceless"
+    key = hashlib.blake2b(f"{version}|{shot.prompt}|{shot.theme}|{n}|{take.id if take else ''}|{p.pillar}{face}"
                        .encode(), digest_size=10).hexdigest()  # fmt: skip
     out = cache / f"{shot.index:04d}_{key}.mp4"
     if out.exists():
@@ -435,13 +445,13 @@ def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, wor
                 ents = {e["id"]: e for e in (p.style_guide or {}).get("entities", [])}
                 from app.services.generation.icons import icons
 
-                ctx = T.Ctx(w=AUTHOR_W, h=AUTHOR_H, short=True, zones=[FACE_ZONE], duration=shot.duration_ms / 1000,
+                ctx = T.Ctx(w=AUTHOR_W, h=AUTHOR_H, short=True, zones=[zone], duration=shot.duration_ms / 1000,
                             words=[{"w": w["w"], "t": round((w["start_ms"] - shot.start_ms) / 1000, 2)}
                                    for w in words if shot.start_ms <= w["start_ms"] < shot.end_ms],
                             entities=ents, icons=frozenset(icons()))  # fmt: skip
                 sc, ah, mode = T.build(parsed[0], parsed[1], ctx), AUTHOR_H, "panel"
             else:  # a centred card: drawn on the area above the talking head only
-                sc, ah, mode = text_card_scene(shot), AUTHOR_CLEAR_H, "top"
+                sc, ah, mode = text_card_scene(shot), author_clear, "top"
             r = renderer.render(html=sc.html, css=sc.css, js=GP.RUNTIME_JS + "\n" + icon_runtime() + "\n" + sc.js,
                                 theme_css=style.theme_css(profile, p, shot.theme, _stage_canvas(ah)), width=AUTHOR_W,
                                 height=ah, fps=p.fps, duration_ms=shot.duration_ms, scale=AUTHOR_SCALE)  # fmt: skip
@@ -461,12 +471,12 @@ def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, wor
     else:
         fit = {
             "panel": f"scale={STAGE_W}:{STAGE_H},",
-            "top": f"scale={STAGE_W}:{CLEAR_H},pad={STAGE_W}:{STAGE_H}:0:0:color=0x{bg},",
+            "top": f"scale={STAGE_W}:{clear_h},pad={STAGE_W}:{STAGE_H}:0:0:color=0x{bg},",
             # a 16:9 scene: crop its empty margins and footer (content inside x 6–94 %, y 5–91 %), then fit it
             # into the area above the talking head
             "fit16x9": ("crop=iw*0.9:ih*0.86:iw*0.05:ih*0.05,"
-                        f"scale={STAGE_W}:{CLEAR_H}:force_original_aspect_ratio=decrease,"
-                        f"pad={STAGE_W}:{STAGE_H}:(ow-iw)/2:({CLEAR_H}-ih)/2:color=0x{bg},"),
+                        f"scale={STAGE_W}:{clear_h}:force_original_aspect_ratio=decrease,"
+                        f"pad={STAGE_W}:{STAGE_H}:(ow-iw)/2:({clear_h}-ih)/2:color=0x{bg},"),
         }[mode]  # fmt: skip
         _ffmpeg(
             "-i",
@@ -549,7 +559,7 @@ def _ass_time(ms: int) -> str:
     return f"{ms // 3600000}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000 // 10:02d}"
 
 
-def captions_ass(words: list[dict], start_ms: int, end_ms: int, accent: str) -> str:
+def captions_ass(words: list[dict], start_ms: int, end_ms: int, accent: str, with_face: bool = True) -> str:
     """Word-by-word captions: short groups (≤ 3 words), the spoken word in the accent colour."""
     ws = [w for w in words if start_ms <= w["start_ms"] < end_ms and str(w.get("w", "")).strip()]
     groups, cur = [], []
@@ -580,7 +590,7 @@ def captions_ass(words: list[dict], start_ms: int, end_ms: int, accent: str) -> 
             lines.append(
                 f"Dialogue: 0,{_ass_time(t0 - start_ms)},{_ass_time(max(t1, t0 + 80) - start_ms)},Cap,,0,0,0,,{text}"
             )
-    margin_v = H - CAPTION_BOTTOM
+    margin_v = H - geometry(with_face)[1]
     return ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
             "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
@@ -635,7 +645,6 @@ def chrome_png(p: Project, profile, clip: ShortClip) -> Path:
 
 
 END_S = 3.0  # the end card's length, over the last seconds of the panel (face and narration continue)
-END_AUTHOR_H = round((FACE_Y - STAGE_Y) / AUTHOR_SCALE)  # 900: covers the panel down to the talking head
 
 END_CSS = """
 .ec{position:absolute;left:56px;right:56px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;
@@ -683,21 +692,25 @@ def end_card(clip: ShortClip, next_clip: ShortClip | None, long_title: str) -> t
 
 
 def end_card_video(p: Project, profile, clip: ShortClip, next_clip: ShortClip | None, long_title: str,
-                   cache: Path) -> Path:  # fmt: skip
+                   cache: Path, with_face: bool = True) -> Path:  # fmt: skip
     """The end card, 1080×1000: the whole panel down to the talking head (captions stay on top). Cached."""
     from app.services.generation import GP, icon_runtime, renderer
 
     html, js = end_card(clip, next_clip, long_title)
-    key = hashlib.blake2b(f"e3|{html}|{p.pillar}".encode(), digest_size=10).hexdigest()
+    bottom = (
+        FACE_Y if with_face else FACELESS_Y
+    )  # the whole panel down to the talking head (or where it would be)
+    ah = round((bottom - STAGE_Y) / AUTHOR_SCALE)
+    key = hashlib.blake2b(f"e3|{html}|{p.pillar}|{bottom}".encode(), digest_size=10).hexdigest()
     out = cache / f"end_{key}.mp4"
     if out.exists():
         return out
     r = renderer.render(html=html, css=END_CSS, js=GP.RUNTIME_JS + "\n" + icon_runtime() + "\n" + js,
-                        theme_css=style.theme_css(profile, p, "tech", _stage_canvas(END_AUTHOR_H)),
-                        width=AUTHOR_W, height=END_AUTHOR_H, fps=p.fps, duration_ms=int(END_S * 1000),
+                        theme_css=style.theme_css(profile, p, "tech", _stage_canvas(ah)),
+                        width=AUTHOR_W, height=ah, fps=p.fps, duration_ms=int(END_S * 1000),
                         scale=AUTHOR_SCALE)  # fmt: skip
     part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:6]}.part")
-    _ffmpeg("-i", str(r.video), "-vf", f"scale={STAGE_W}:{FACE_Y - STAGE_Y},fps={p.fps}", "-an", "-c:v", "libx264",
+    _ffmpeg("-i", str(r.video), "-vf", f"scale={STAGE_W}:{bottom - STAGE_Y},fps={p.fps}", "-an", "-c:v", "libx264",
             "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-f", "mp4", str(part))  # fmt: skip
     Path(r.video).unlink(missing_ok=True)
     part.replace(out)
@@ -729,7 +742,11 @@ def render(short_id: str) -> None:
             script = latest_asset(db, p.id, AssetKind.script)
             words = correct_words(_words(db, p.id),
                                   storage.path(script.storage_key).read_text("utf-8-sig") if script else "")  # fmt: skip
-            segs = [stage_segment(db, p, profile, s, cache, words) for s in shots]
+            # the creator's talking head: the same moment of the face-cam recording (cut and synced with the
+            # narration at ingest), over the panel's bottom-left — or none (faceless)
+            cam = latest_asset(db, p.id, AssetKind.facecam_final)
+            with_face = cam is not None and storage.exists(cam.storage_key)
+            segs = [stage_segment(db, p, profile, s, cache, words, with_face) for s in shots]
             root = storage.root / "tmp"
             root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=root) as wd:
@@ -740,7 +757,8 @@ def render(short_id: str) -> None:
                 chrome = chrome_png(p, profile, clip)
                 ass = work / "cap.ass"
                 ass.write_text(
-                    captions_ass(words, clip.start_ms, clip.end_ms, style.accent(profile, p)), "utf-8"
+                    captions_ass(words, clip.start_ms, clip.end_ms, style.accent(profile, p), with_face),
+                    "utf-8",
                 )
                 dur = clip.duration_ms / 1000
                 out = work / "short.mp4"
@@ -755,14 +773,10 @@ def render(short_id: str) -> None:
                                                             ShortClip.series == clip.series,
                                                             ShortClip.part == clip.part + 1))  # fmt: skip
                 long_title = (p.publish or {}).get("title") or p.topic or p.name
-                end = end_card_video(p, profile, clip, nxt, long_title, cache)
+                end = end_card_video(p, profile, clip, nxt, long_title, cache, with_face)
                 inputs += ["-i", str(end)]
                 graph += (f";[3:v]setpts=PTS-STARTPTS+{max(0.0, dur - END_S):.3f}/TB[end];"
                           f"[stage][end]overlay=0:{STAGE_Y}:eof_action=pass[base]")  # fmt: skip
-                # the creator's talking head: the same moment of the face-cam recording (cut and synced with
-                # the narration at ingest), over the panel's bottom-left
-                cam = latest_asset(db, p.id, AssetKind.facecam_final)
-                with_face = cam is not None and storage.exists(cam.storage_key)
                 if with_face:
                     from app.services.assembly.preview import (
                         background_removed,

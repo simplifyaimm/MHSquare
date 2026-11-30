@@ -619,3 +619,29 @@ def test_preview_reuses_cached_shot_clips(fakes, ready_project, monkeypatch):
         and c.get(f"/api/projects/{pid}/shots").json()["plan_meta"]["preview"]["status"] == "done"
     )
     assert sorted(f.name for f in cache.glob("*.mp4")) == warmed  # nothing stale left behind
+
+
+def test_faceless_project_uses_the_whole_frame(ready_project):
+    """No talking-head recording: no corner is kept clear, no circle is composited, the planner is told it is
+    faceless. Uploading a face-cam brings the bottom-right circle back."""
+    import uuid as _uuid
+
+    from app.services import style
+
+    _, _, pid = ready_project
+    with get_sessionmaker()() as db:
+        p = db.get(Project, _uuid.UUID(pid))
+        prof = style.active(db)
+        cv = style.canvas(prof, p)
+        assert cv.safe_zones == [] and cv.facecam_circle is None
+        assert "FACELESS" in style.planner_brief(prof, p, has_facecam=False)
+        p.content_type = "short"
+        assert style.canvas(prof, p).facecam_circle is None
+        p.content_type = "long_form"
+        db.add(Asset(project_id=p.id, kind=AssetKind.facecam, storage_key="k", sha256="x", size=1, mime="video/mp4",
+                     meta={}))  # fmt: skip
+        db.flush()
+        cv = style.canvas(prof, p)
+        assert cv.facecam_circle == "composite" and cv.safe_zones[0]["name"].startswith("face-cam circle")
+        assert "FACELESS" not in style.planner_brief(prof, p, has_facecam=True)
+        db.rollback()

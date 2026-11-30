@@ -11,6 +11,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_user
 from app.models import Asset, Project, ProjectStatus, ShortClip
 from app.services import shorts as SH
+from app.services import style
 from app.services.storage import get_storage
 from app.workers import tasks
 
@@ -36,7 +37,7 @@ def list_shorts(project_id: uuid.UUID, db: Session = Depends(get_db)):
     p = _project(db, project_id)
     rows = db.scalars(select(ShortClip).where(ShortClip.project_id == p.id).order_by(ShortClip.index))
     layout = {"width": SH.W, "height": SH.H, "stage": [0, SH.STAGE_Y, SH.STAGE_W, SH.STAGE_H],
-              "face_zone": [SH.FACE_X, SH.FACE_Y, SH.FACE_W, SH.FACE_H]}  # fmt: skip
+              "face_zone": [SH.FACE_X, SH.FACE_Y, SH.FACE_W, SH.FACE_H], "with_face": style.has_facecam(p)}  # fmt: skip
     return {
         "status": (p.plan_meta or {}).get("shorts", {}),
         "layout": layout,

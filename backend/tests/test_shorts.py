@@ -109,7 +109,7 @@ def test_plan_and_render_through_the_api(fakes, ready_project, monkeypatch, tmp_
         # render: the stage segments and the still frame are faked; ffmpeg composes the real 9:16 file
         import subprocess
 
-        def fake_segment(db, p, profile, shot, cache, words):
+        def fake_segment(db, p, profile, shot, cache, words, with_face=True):
             out = tmp_path / f"seg{shot.index}.mp4"
             n = round(shot.end_ms * p.fps / 1000) - round(shot.start_ms * p.fps / 1000)
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
@@ -128,7 +128,7 @@ def test_plan_and_render_through_the_api(fakes, ready_project, monkeypatch, tmp_
         monkeypatch.setattr(SH, "chrome_png", fake_chrome)
         ends = []
 
-        def fake_end(p, profile, clip, nxt, long_title, cache):
+        def fake_end(p, profile, clip, nxt, long_title, cache, with_face=True):
             ends.append((clip.hook, nxt, long_title))
             out = tmp_path / "end.mp4"
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
@@ -399,3 +399,11 @@ def test_cover_headshot_matches_the_planned_expression():
     assert all(pick(heads, {"pose_gesture": "pointing"}, i).id != 3 for i in range(1, 7))
     assert pick(heads, {"pose_gesture": "raised finger"}, 1, previous_id="1").id != 1
     assert pick([], {}, 1) is None
+
+
+def test_faceless_shorts_use_more_of_the_panel_and_lower_captions():
+    with_face, faceless = SH.geometry(True), SH.geometry(False)
+    assert faceless[0] > with_face[0] and faceless[1] > with_face[1]  # more content room, captions lower
+    assert faceless[1] < SH.STAGE_Y + SH.STAGE_H  # captions stay on the panel
+    words = [{"w": "Hi", "start_ms": 0, "end_ms": 300}]
+    assert f",{SH.H - faceless[1]},1" in SH.captions_ass(words, 0, 1000, "#e63946", with_face=False)
