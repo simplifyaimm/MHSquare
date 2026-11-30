@@ -318,7 +318,7 @@ def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
     return (
         f"{cx.series.style_prompt} {shot.camera.capitalize()} shot. {shot.meta.get('picture', '')}{sets} "
         f"Characters: {who}. Exactly {sum(1 for k in idx if k in cx.chars)} people in the picture — these characters "
-        f"only, each appearing once, nobody else.{loc} Modest, full-coverage clothing. 16:9 composition with the characters in the "
+        f"only, each appearing once, nobody else, every body normal and intact.{loc} Modest, full-coverage clothing. 16:9 composition with the characters in the "
         f"middle band. No text, no letters, no logos."
     )
 

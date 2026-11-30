@@ -31,7 +31,9 @@ VIDEO_MODELS = {
              "extra": {"resolution": "720p"}},
 }  # fmt: skip
 NO_PROPS = ("Only the characters already in the picture. Hands stay empty unless they already hold something in the "
-            "picture; pretend objects stay pretend. Never add objects, microphones, phones, cables or text.")  # fmt: skip
+            "picture; pretend objects stay pretend. Never add objects, microphones, phones, cables or text. Every body "
+            "stays normal and intact: nobody melts, stretches, shrinks, merges with objects or changes shape; clothes "
+            "stay on and in place.")  # fmt: skip
 
 
 def video_usd(kind: str, seconds: int) -> float:

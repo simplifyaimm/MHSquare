@@ -85,6 +85,10 @@ For each shot give:
   almost every shot (frame on whoever speaks); parents may join.
 - "picture": what the first frame shows (setting details, who is where, poses, expressions, props). No text in pictures.
 - "motion": for motion shots, only the movement during the shot (who talks — mouth moving — and what they do).
+"picture" and "motion" describe ONLY literal, physically possible things a real child could do. NEVER put a simile
+or metaphor from the dialogue into them (no "melts like ice cream", "floppy noodle", "turns into a puddle", "explodes
+with joy") — translate it into the real action (flops onto his back on the rug, arms spread). Bodies are always normal
+and intact; nobody melts, stretches, shrinks, merges with objects or changes shape. Clothes stay on and in place.
 JSON: {{"shots": [{{"scene", "lines", "type", "camera", "characters", "picture", "motion"}}]}}"""
 
 SAFETY_SYSTEM = """You are a children's-media safety reviewer (ages 3-7). Check the script against these rules: no
