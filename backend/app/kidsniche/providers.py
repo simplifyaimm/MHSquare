@@ -33,7 +33,8 @@ VIDEO_MODELS = {
 NO_PROPS = ("Only the characters already in the picture. Hands stay empty unless they already hold something in the "
             "picture; pretend objects stay pretend. Never add objects, microphones, phones, cables or text. Every body "
             "stays normal and intact: nobody melts, stretches, shrinks, merges with objects or changes shape; clothes "
-            "stay on and in place.")  # fmt: skip
+            "stay on and in place. Objects stay in a hand or rest on a surface — nothing floats; a character puts a "
+            "held object down before clapping or waving.")  # fmt: skip
 
 
 def video_usd(kind: str, seconds: int) -> float:

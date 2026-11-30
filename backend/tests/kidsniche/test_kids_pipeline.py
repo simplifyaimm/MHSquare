@@ -290,3 +290,20 @@ def test_long_shots_get_several_clips_instead_of_a_frozen_tail():
     assert KP.pieces(12000) == [10, 5]
     s = KidsShot(shot_type="still_pan", duration_ms=12000, media={"clips": ["a"]})
     assert KP._clips(s) == ["a"] and KP.KIND[s.shot_type] == "calm"
+
+
+def test_names_map_to_slugs_and_mentioned_cast_gets_sheets(episode):
+    _, _, eid = episode
+    with get_sessionmaker()() as db:
+        for c in db.scalars(select(KidsCharacter)):
+            c.name_en = {"sister": "Pahi", "brother": "Prish"}.get(c.slug, c.name_en)
+        db.add(KidsCharacter(series_id=db.scalars(select(KidsCharacter)).first().series_id, slug="mumma", name_en="Mumma",
+                             role="supporting", traits=[], catchphrases=[], outfits=[], design={}, voices={}))  # fmt: skip
+        db.commit()
+        cx = KP.Ctx(db, db.get(KidsEpisode, uuid.UUID(eid)))
+        assert [cx.slug_of(n) for n in ("Pahi", "prish", "sister", "MUMMA", "ghost")] == [
+            "sister", "brother", "sister", "mumma", "ghost"]  # fmt: skip
+        assert cx.mentioned("Mumma and Papa sip tea while Pahi draws; the narrator smiles") == [
+            "sister",
+            "mumma",
+        ]

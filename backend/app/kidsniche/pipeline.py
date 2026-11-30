@@ -3,6 +3,7 @@ missing (unless `redo`), so a stage paused for credits resumes from the item whe
 
 import base64
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -80,6 +81,23 @@ class Ctx:
     def speakers(self) -> list[str]:
         return [
             s for s, c in self.chars.items() if all((c.voices or {}).get(lg, {}).get("voice") for lg in LANGS)
+        ]
+
+    def slug_of(self, name: str) -> str:
+        """Map whatever the writer used (slug, English or Hindi name, role word) to the character slug."""
+        n = str(name or "").strip().lower()
+        for slug, c in self.chars.items():
+            if n in {slug, c.name_en.lower(), (c.name_hi or "").lower(), c.role, c.role.replace("lead_", "")}:
+                return slug
+        return n
+
+    def mentioned(self, text: str) -> list[str]:
+        """Cast members (not the narrator) named in a description."""
+        t = text.lower()
+        return [
+            s
+            for s, c in self.chars.items()
+            if c.role != Role.narrator and re.search(rf"\b{re.escape(c.name_en.lower())}\b", t)
         ]
 
     def sheet(self, slug: str) -> Path | None:
@@ -173,11 +191,12 @@ def run_outline(cx: Ctx, redo: bool) -> None:
     cx.db.execute(delete(KidsScene).where(KidsScene.episode_id == ep.id))
     looks = {}
     for i, s in enumerate(data.get("scenes", []), 1):
-        looks[str(i)] = {"set": s.get("set", ""), "outfits": dict(s.get("outfits") or {})}
+        looks[str(i)] = {"set": s.get("set", ""),
+                         "outfits": {cx.slug_of(k): v for k, v in (s.get("outfits") or {}).items()}}  # fmt: skip
         cx.db.add(KidsScene(episode_id=ep.id, order=i, act=str(s.get("act", ""))[:20],
                             location=str(s.get("location", ""))[:120], time_of_day=str(s.get("time_of_day", "day"))[:20],
                             summary=s.get("summary", ""), mood=str(s.get("mood", ""))[:40],
-                            characters=list(s.get("characters") or [])))  # fmt: skip
+                            characters=[cx.slug_of(c) for c in s.get("characters") or []]))  # fmt: skip
     cx.set_output("outline", {"key_words": data.get("key_words", []), "looks": looks})
 
 
@@ -281,7 +300,8 @@ def run_shots(cx: Ctx, redo: bool) -> None:
         shot = KidsShot(episode_id=ep.id, scene_id=sc.id, order=i,
                         shot_type="motion" if s.get("type") == "motion" else "still_pan",
                         camera=str(s.get("camera", "medium"))[:16], action=s.get("motion", ""),
-                        characters=[c for c in s.get("characters") or [] if c in cx.chars], scene_code={}, media={},
+                        characters=[c for c in (cx.slug_of(x) for x in s.get("characters") or []) if c in cx.chars],
+                        scene_code={}, media={},
                         meta={"picture": s.get("picture", ""), "motion": s.get("motion", ""), "location": sc.location,
                               "scene_order": sc.order})  # fmt: skip
         cx.db.add(shot)
@@ -324,7 +344,11 @@ def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
 
 
 def _refs_for(cx: Ctx, shot: KidsShot, both_kids: bool) -> tuple[list[Path], dict]:
-    slugs = list(dict.fromkeys(shot.characters))
+    look = (cx.output("outline").get("looks") or {}).get(str(shot.meta.get("scene_order", "")), {})
+    named = cx.mentioned(
+        look.get("set", "")
+    )  # the set must not name people; if it does, draw them from their sheets
+    slugs = list(dict.fromkeys([*shot.characters, *named]))  # anyone who will be drawn gets their sheet
     kids = [s for s, c in cx.chars.items() if c.role in (Role.lead_sister, Role.lead_brother)]
     if both_kids:
         slugs = list(dict.fromkeys(kids + slugs))

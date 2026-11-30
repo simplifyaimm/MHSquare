@@ -47,8 +47,10 @@ or friends only when the story needs them), and what EACH character in it wears 
 festival, raincoat in rain). Always modest, full-coverage children's clothing. Keep the SAME outfit for a character
 across consecutive scenes that happen at the same time/place, and describe it precisely (garment, colour, pattern) so
 every picture of that scene matches.
+Use the cast SLUGS (the word before the colon in the cast list) for "characters" and as the "outfits" keys.
+"set" describes ONLY the place, furniture, props and light — never people (who is where goes in the shot list).
 JSON: {{"scenes": [{{"act": "setup|attempt|discovery|resolution|recap", "location" (short reusable name, e.g.
-"bathroom", "living room", "kitchen", "garden"), "set" (what the place looks like, 1-2 sentences), "time_of_day",
+"bathroom", "living room", "kitchen", "garden"), "set" (the place only, 1-2 sentences), "time_of_day",
 "mood", "characters" (slugs), "outfits": {{"<slug>": "precise outfit"}}, "summary" (3-4 sentences)}}],
 "key_words": ["..."]}}"""
 
@@ -81,7 +83,7 @@ For each shot give:
   camera move: calm narration, establishing views, the recap). About {motion_pct}% of shots should be motion — choose
   the moments where movement matters most.
 - "camera": wide | medium | close (prefer medium/wide for dialogue; close only for big reactions)
-- "characters": slugs in frame. IMPORTANT: the picture model works best with BOTH children in frame — keep both in
+- "characters": slugs of EVERY person visible in the frame (parents sitting in the background count). IMPORTANT: the picture model works best with BOTH children in frame — keep both in
   almost every shot (frame on whoever speaks); parents may join.
 - "picture": what the first frame shows (setting details, who is where, poses, expressions, props). No text in pictures.
 - "motion": for motion shots, only the movement during the shot (who talks — mouth moving — and what they do).
@@ -89,6 +91,8 @@ For each shot give:
 or metaphor from the dialogue into them (no "melts like ice cream", "floppy noodle", "turns into a puddle", "explodes
 with joy") — translate it into the real action (flops onto his back on the rug, arms spread). Bodies are always normal
 and intact; nobody melts, stretches, shrinks, merges with objects or changes shape. Clothes stay on and in place.
+Hands and objects: if the motion needs a character's hands (clapping, waving, hugging), the picture shows those hands
+free — or the motion first puts the object down on a table. Objects are always held or resting on something.
 JSON: {{"shots": [{{"scene", "lines", "type", "camera", "characters", "picture", "motion"}}]}}"""
 
 SAFETY_SYSTEM = """You are a children's-media safety reviewer (ages 3-7). Check the script against these rules: no
