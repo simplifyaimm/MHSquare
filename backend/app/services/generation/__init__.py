@@ -39,7 +39,7 @@ from app.services.ingest.pipeline import latest_asset
 from app.services.storage import get_storage
 
 log = logging.getLogger(__name__)
-GENERATOR_VERSION = "2"  # bump when prompts/themes change so the cache does not reuse old looks
+GENERATOR_VERSION = "3"  # bump when prompts/themes change so the cache does not reuse old looks
 
 
 class GenerationError(RuntimeError):
@@ -378,6 +378,12 @@ def template_ctx(db: Session, p: Project, shot: Shot) -> T.Ctx:
                  icons=frozenset(icons()))  # fmt: skip
 
 
+def _template_theme(shot: Shot) -> str:
+    """Templates and text cards take the shot's explainer mode (flow → the blueprint look); story projects keep the
+    brand kit for them."""
+    return "tech" if shot.theme == "story" else shot.theme
+
+
 def template_scene(db: Session, p: Project, shot: Shot) -> S.Scene:
     parsed = T.parse(shot.prompt)
     if parsed is None:
@@ -482,6 +488,23 @@ def queue_shot(db: Session, shot: Shot, note: str | None = None, keep_seed: bool
     return take
 
 
+PAUSED = "Paused"
+
+
+def pause_project(db: Session, project_id) -> int:
+    """Stop a project's queued shots from starting: their pending takes are closed (the worker skips a take that is
+    no longer pending) and the shots go back to planned, so Generate resumes them. Shots already rendering finish."""
+    n = 0
+    for s in db.scalars(select(Shot).where(Shot.project_id == project_id, Shot.state == ShotState.queued)):
+        for t in s.takes:
+            if t.status == "pending":
+                t.status, t.error = "failed", PAUSED
+        s.state, s.error = ShotState.planned, None
+        n += 1
+    db.flush()
+    return n
+
+
 # reasoning models (DeepSeek V4, o-series) spend hidden tokens; 16k cut complex scenes off
 SCENE_MAX_TOKENS = 32000
 INTERRUPTED = "Interrupted (worker or Docker restarted). Generate again."
@@ -538,7 +561,7 @@ def run_take(take_id: str) -> None:
                     take.model = "template:" + T.parse(shot.prompt)[0]  # deterministic, no AI call
                     sc = template_scene(db, p, shot)
                     take.code = json.dumps(sc.as_dict())
-                    r = _render_scene(p, sc, "tech", {}, shot.duration_ms, probe="warn")
+                    r = _render_scene(p, sc, _template_theme(shot), {}, shot.duration_ms, probe="warn")
                     take.meta = {**(take.meta or {}), "template": take.model[9:], "render_s": r.info.get("render_s"),
                                  "layout_warnings": r.info.get("layout_warnings", [])}  # fmt: skip
                     video, thumb = r.video, r.thumb
@@ -550,7 +573,7 @@ def run_take(take_id: str) -> None:
                     take.model = "template"
                     sc = text_card_scene(shot)
                     take.code = json.dumps(sc.as_dict())
-                    r = _render_scene(p, sc, "tech", {}, shot.duration_ms, probe="warn")
+                    r = _render_scene(p, sc, _template_theme(shot), {}, shot.duration_ms, probe="warn")
                     video, thumb = r.video, r.thumb
                 elif route.generator == "passthrough":
                     take.model = "facecam"

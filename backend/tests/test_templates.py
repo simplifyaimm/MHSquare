@@ -315,3 +315,15 @@ def test_flow_has_numbered_steps_detail_lines_and_devices():
                                          sc.html)]  # fmt: skip
     box_h = T.Ctx(**{**LONG, "zones": []}, duration=6, words=[]).box(True)[3]
     assert lows and max(lows) <= box_h
+
+
+def test_template_shots_render_in_their_own_mode():
+    from types import SimpleNamespace
+
+    from app.services.generation import _template_theme
+
+    assert (
+        _template_theme(SimpleNamespace(theme="flow")) == "flow"
+    )  # was always "tech": flow scenes lost the look
+    assert _template_theme(SimpleNamespace(theme="tech")) == "tech"
+    assert _template_theme(SimpleNamespace(theme="story")) == "tech"

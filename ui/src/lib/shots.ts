@@ -136,6 +136,8 @@ export const templateName = (s: Pick<Shot, "visual_type" | "prompt">) =>
     : null;
 export const useGenerate = (pid: string) =>
   useAct(pid, (shot_ids?: string[]) => post(`/projects/${pid}/generate`, { shot_ids: shot_ids ?? null }));
+/** Hold the shots still waiting in the queue; Generate resumes them. Shots already rendering finish. */
+export const usePause = (pid: string) => useAct(pid, () => post(`/projects/${pid}/pause`));
 export const useRegenerate = (pid: string) =>
   useAct(pid, (b: { id: string; note?: string; keep_seed?: boolean }) =>
     post(`/shots/${b.id}/regenerate`, { note: b.note || null, keep_seed: !!b.keep_seed }),

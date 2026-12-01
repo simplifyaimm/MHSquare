@@ -342,6 +342,14 @@ def generate(project_id: uuid.UUID, body: GenerateBody, db: Session = Depends(ge
     return {"queued": len(takes)}
 
 
+@router.post("/projects/{project_id}/pause")
+def pause(project_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Hold the shots still waiting in the queue (Generate resumes them)."""
+    n = generation.pause_project(db, _project(db, project_id).id)
+    db.commit()
+    return {"paused": n}
+
+
 class RegenerateBody(BaseModel):
     note: str | None = Field(None, max_length=4000)
     keep_seed: bool = False

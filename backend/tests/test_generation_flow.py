@@ -645,3 +645,36 @@ def test_faceless_project_uses_the_whole_frame(ready_project):
         assert cv.facecam_circle == "composite" and cv.safe_zones[0]["name"].startswith("face-cam circle")
         assert "FACELESS" not in style.planner_brief(prof, p, has_facecam=True)
         db.rollback()
+
+
+def test_pause_holds_queued_shots_and_generate_resumes_them(fakes, ready_project):
+    """Pause: shots waiting in the queue go back to planned and their pending takes are closed, so a worker that
+    picks one up skips it; a shot already rendering is left alone. Generate then picks the paused shots up again."""
+    import uuid as _uuid
+
+    from sqlalchemy import select
+
+    from app.models.shot import Shot, ShotState, Take
+    from app.services import generation
+
+    c, csrf, pid = ready_project
+    h = {"X-CSRF-Token": csrf}
+    c.post(f"/api/projects/{pid}/plan", headers=h)
+    with get_sessionmaker()() as db:
+        shots = db.scalars(select(Shot).where(Shot.project_id == _uuid.UUID(pid)).order_by(Shot.index)).all()
+        takes = [generation.queue_shot(db, s) for s in shots]
+        shots[0].state, takes[0].status = ShotState.generating, "running"
+        db.commit()
+        tids = [str(t.id) for t in takes]
+    assert c.post(f"/api/projects/{pid}/pause", headers=h).json() == {"paused": 2}
+    data = c.get(f"/api/projects/{pid}/shots").json()
+    assert [s["state"] for s in data["shots"]] == ["generating", "planned", "planned"]
+    generation.run_take(tids[1])  # the task still in the queue: skipped, nothing rendered
+    with get_sessionmaker()() as db:
+        t = db.get(Take, _uuid.UUID(tids[1]))
+        assert t.status == "failed" and t.error == generation.PAUSED and t.storage_key is None
+    assert c.post(f"/api/projects/{pid}/generate", json={}, headers=h).json()["queued"] == 2
+    assert [s["state"] for s in c.get(f"/api/projects/{pid}/shots").json()["shots"]][1:] == [
+        "review",
+        "review",
+    ]

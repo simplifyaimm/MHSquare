@@ -9,6 +9,7 @@ import {
   LayoutTemplate,
   Loader2,
   Merge,
+  Pause,
   Pencil,
   RefreshCw,
   Scissors,
@@ -28,6 +29,7 @@ import {
   useAccept,
   useGenerate,
   useMerge,
+  usePause,
   usePatchShot,
   usePreview,
   useRegenerate,
@@ -75,6 +77,7 @@ export function ShotBoard({ projectId }: { projectId: string }) {
 
 function BoardHeader({ pid, data }: { pid: string; data: ShotsResponse }) {
   const generate = useGenerate(pid);
+  const pause = usePause(pid);
   const templatize = useTemplatize(pid);
   const tz = data.plan_meta.templatize;
   const converting = tz?.status === "running";
@@ -93,6 +96,7 @@ function BoardHeader({ pid, data }: { pid: string; data: ShotsResponse }) {
   );
   const pending = data.shots.filter((s) => ["planned", "failed", "paused_budget"].includes(s.state)).length;
   const busy = data.shots.filter((s) => BUSY_STATES.includes(s.state)).length;
+  const waiting = counts.queued ?? 0;
   const accepted = counts.accepted ?? 0;
   return (
     <Card>
@@ -127,6 +131,16 @@ function BoardHeader({ pid, data }: { pid: string; data: ShotsResponse }) {
           >
             <LayoutTemplate size={16} />
             Re-choose templates
+          </Button>
+        )}
+        {waiting > 0 && (
+          <Button
+            variant="secondary"
+            onClick={() => pause.mutate()}
+            disabled={pause.isPending}
+            title="Stop the shots still waiting in the queue (the ones already rendering finish). Generate resumes them."
+          >
+            <Pause size={16} /> Pause {waiting} waiting
           </Button>
         )}
         <Button
