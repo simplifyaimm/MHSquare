@@ -460,7 +460,7 @@ svg.tp-svg .head.error{fill:var(--growth)}
 svg.tp-svg .dot{fill:var(--accent);filter:drop-shadow(0 0 8px var(--accent))}
 .tp-msg small{display:block;margin-top:6px;font:400 22px/1.3 var(--f-body);color:#8a9ab3}
 .tp-msg.tight{font-size:27px;padding-bottom:10px}.tp-msg.tight small{font-size:19px;margin-top:3px}
-.tp-step,.tp-dev,svg.tp-svg .wd,svg.tp-svg .lifed{display:none}  /* flow mode shows these (modes/flow.css) */
+.tp-stepno,.tp-dev,svg.tp-svg .wd,svg.tp-svg .lifed{display:none}  /* flow mode shows these (modes/flow.css) */
 .tp-persona{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:16px}
 .tp-persona .ring{width:200px;height:200px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   background:radial-gradient(circle at 50% 40%,#132036,#0a1626 70%);border:3px solid var(--accent);
@@ -769,10 +769,10 @@ def build_flow(p: Flow, ctx: Ctx) -> S.Scene:
         sub = f"<small>{e(m.sub)}</small>" if m.sub else ""
         parts.append(f'<div class="tp-msg {m.kind}{tight}" id="ml{k}" style="left:{(a + c) / 2:.0f}px;top:{yy:.0f}px">'
                      f'{_icon(ctx, "x") + " " if m.kind == "error" else ""}{e(m.label)}{sub}</div>')  # fmt: skip
-        parts.append(f'<div class="tp-step {m.kind}" id="sn{k}" style="left:{(a + c) / 2:.0f}px;top:{yy:.0f}px">'
+        parts.append(f'<div class="tp-stepno {m.kind}" id="sn{k}" style="left:{(a + c) / 2:.0f}px;top:{yy:.0f}px">'
                      f"{k + 1}</div>")  # fmt: skip
     inner = (
-        f'<svg class="tp-svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{"".join(svg)}</svg>'
+        f'<svg class="tp-svg tp-seq" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{"".join(svg)}</svg>'
         + "".join(parts)
     )
     for k in range(na):

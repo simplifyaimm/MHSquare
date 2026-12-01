@@ -327,3 +327,18 @@ def test_template_shots_render_in_their_own_mode():
     )  # was always "tech": flow scenes lost the look
     assert _template_theme(SimpleNamespace(theme="tech")) == "tech"
     assert _template_theme(SimpleNamespace(theme="story")) == "tech"
+
+
+def test_blueprint_css_only_touches_the_flow_diagram():
+    """The flow-mode stylesheet also loads for steps / hub / compare scenes in a flow project: its rules must target
+    only the sequence diagram (they once shrank every steps card into a 34 px step circle and hid other wires)."""
+    from pathlib import Path
+
+    css = (Path(T.__file__).parent / "themes" / "modes" / "flow.css").read_text("utf-8")
+    blueprint = css.split("blueprint look", 1)[1]
+    assert "svg.tp-svg" not in blueprint and re.search(r"\.tp-step\b(?!no)", blueprint) is None
+    flow = T.build("flow", {"actors": [{"label": "A"}, {"label": "B"}], "messages": [{"from": 1, "to": 2, "label": "x"}]},
+                   ctx(**{**LONG, "zones": []}))  # fmt: skip
+    assert 'class="tp-svg tp-seq"' in flow.html and 'class="tp-stepno request"' in flow.html
+    steps = T.build("steps", {"steps": [{"label": "One"}, {"label": "Two"}, {"label": "Three"}]}, ctx(**LONG))
+    assert "tp-seq" not in steps.html and "tp-stepno" not in steps.html
