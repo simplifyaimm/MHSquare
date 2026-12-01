@@ -205,7 +205,9 @@ def fix_user(error: str, logs: list[str]) -> str:
 
 
 FLOW_DOC = """## Mode "flow" — protocol / request-flow / sequence diagrams (brand palette)
-Background: `<div class="fl-bg"></div>` (near-black). Wires: `<svg class="mh-wires"></svg>` + mhWire(svg,x1,y1,x2,y2,'straight','dash')
+Background: `<div class="fl-bg"></div>` — PURE BLACK, the blueprint look. This overrides the navy rule: never restyle
+fl-bg, no grid, no navy or blue gradients, no glow blobs. Panels / boxes are near-black (#0b0f16) with thin #2a3140
+borders; colour comes only from the accent on icons, arrows, step numbers and highlights. Wires: `<svg class="mh-wires"></svg>` + mhWire(svg,x1,y1,x2,y2,'straight','dash')
 and mhArrowHead(svg,x2,y2,angleDeg,'arrow-head') — dashed arrows that DRAW in (tl.from(path,{drawSVG:0})).
 Actors / systems: <div class="fl-actor" style="left:300px;top:160px"><div class="ic"><svg viewBox="0 0 48 48">…line icon…</svg></div>
   <b>Client (Browser)</b><small>holds the token</small></div>  (left = centre x)
@@ -289,8 +291,8 @@ creator sees it. You get 3 frames (≈35%, ≈70% and the final frame), the narr
 Check, strictly:
 1. Readability: text large enough, nothing clipped, cut off, overlapping or running off-frame.
 2. Composition: balanced, uses the frame (not tiny in a corner, not crammed), clear focal point, safe margins;
-   the bottom-right corner is kept clear for the face-cam circle on long-form.
-3. On brand & consistent: navy background, brand fonts and palette, entities drawn with their vocabulary icon/colour/label.
+   the bottom-right corner is kept clear for the face-cam circle on long-form videos that have one.
+3. On brand & consistent: the mode's background (navy grid; pure black with no grid in flow mode), brand fonts and palette, entities drawn with their vocabulary icon/colour/label.
 4. Explains the narration: the frames clearly show what is being said (not decorative filler, not off-topic).
 5. Mature, professional look: no childish or broken drawings, no stray artefacts, no empty frames late in the shot.
 Reply with ONLY JSON: {"ok": true|false, "score": 1-10, "issues": ["specific, actionable fixes (max 5)"]}.

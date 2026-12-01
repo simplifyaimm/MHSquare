@@ -29,7 +29,7 @@ svg.mh-wires .arrow-head{fill:#c5d0e0;stroke:none}
 /* ---- blueprint look (ref: auth-concepts sample) for the scene templates in flow mode: pure black, devices instead
    of icon tiles, dashed arrows with numbered steps, small mono labels. `html` outranks the template stylesheet. */
 :root{--bg-from:#000;--bg-to:#000;--grid-color:transparent}
-html .mh-bg{background:#000}
+html .mh-bg,html .fl-bg,html #cam .fl-bg{background:#000!important}
 html .mh-glow{display:none}
 html .mh-header{left:0;right:0;max-width:none;align-items:center;text-align:center}
 html .mh-header .mh-title{font:700 50px/1.1 var(--f-body);text-transform:none;letter-spacing:-.01em}
