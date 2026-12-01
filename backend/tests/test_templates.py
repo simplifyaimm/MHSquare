@@ -293,3 +293,25 @@ def test_ide_terminal_keeps_history_and_types_only_this_shots_commands():
     )  # history, not re-typed
     assert 'class="tl ok old" id="t1"' in sc.html
     assert "#t0 b" not in sc.js and "#t2 b" in sc.js and "<b>p</b><b>y</b>" in sc.html
+
+
+def test_flow_has_numbered_steps_detail_lines_and_devices():
+    """Flow mode draws actors as devices, numbers every step and shows the detail line; many rows under a title
+    get tighter labels and stay inside the frame."""
+    params = {"title": "What happens when you press Enter",
+              "actors": [{"label": "You", "icon": "user-round"}, {"label": "App", "icon": "app-window"},
+                         {"label": "API", "icon": "server"}, {"label": "Model", "icon": "brain"}],
+              "messages": [{"from": 1, "to": 2, "label": "press Enter", "sub": "your message"},
+                           {"from": 2, "to": 3, "label": "POST /chat"}, {"from": 3, "to": 4, "label": "tokens"},
+                           {"from": 4, "to": 3, "label": "next token", "kind": "response"},
+                           {"from": 3, "to": 2, "label": "stream", "kind": "response"}]}  # fmt: skip
+    sc = T.build("flow", params, ctx(**{**LONG, "zones": []}))
+    assert all(f'id="sn{k}"' in sc.html and f">{k + 1}</div>" in sc.html for k in range(5))
+    assert "<small>your message</small>" in sc.html
+    for kind in ("person", "win", "rack", "tile"):
+        assert f"tp-dev {kind}" in sc.html
+    assert "tp-msg request tight" in sc.html  # 5 rows under a title: compact labels
+    lows = [float(y) for y in re.findall(r'class="lifed" id="lfd\d" x1="[\d.]+" y1="[\d.]+" x2="[\d.]+" y2="([\d.]+)"',
+                                         sc.html)]  # fmt: skip
+    box_h = T.Ctx(**{**LONG, "zones": []}, duration=6, words=[]).box(True)[3]
+    assert lows and max(lows) <= box_h

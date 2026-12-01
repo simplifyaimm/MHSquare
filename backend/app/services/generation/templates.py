@@ -139,6 +139,7 @@ class Message(_P):
     src: int = Field(ge=1, le=4, alias="from")
     to: int = Field(ge=1, le=4)
     label: str = Field(min_length=1, max_length=32)
+    sub: str = Field("", max_length=40)  # a small detail line under the label (e.g. "POST /v1/chat")
     kind: Literal["request", "response", "error"] = "request"
     on: str = ""
     model_config = {"extra": "forbid", "populate_by_name": True}
@@ -457,6 +458,9 @@ svg.tp-svg .life{stroke:#24364f;stroke-width:3}
 svg.tp-svg .head{fill:color-mix(in srgb,var(--accent) 80%,transparent)}svg.tp-svg .head.response{fill:#5b6b85}
 svg.tp-svg .head.error{fill:var(--growth)}
 svg.tp-svg .dot{fill:var(--accent);filter:drop-shadow(0 0 8px var(--accent))}
+.tp-msg small{display:block;margin-top:6px;font:400 22px/1.3 var(--f-body);color:#8a9ab3}
+.tp-msg.tight{font-size:27px;padding-bottom:10px}.tp-msg.tight small{font-size:19px;margin-top:3px}
+.tp-step,.tp-dev,svg.tp-svg .wd,svg.tp-svg .lifed{display:none}  /* flow mode shows these (modes/flow.css) */
 .tp-persona{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:16px}
 .tp-persona .ring{width:200px;height:200px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   background:radial-gradient(circle at 50% 40%,#132036,#0a1626 70%);border:3px solid var(--accent);
@@ -671,6 +675,57 @@ def build_hub(p: Hub, ctx: Ctx) -> S.Scene:
     return S.Scene(html=_wrap(ctx, p, inner, center=False), css=CSS, js=b.js())
 
 
+_RACK = {
+    "server",
+    "database",
+    "hard-drive",
+    "cloud",
+    "cpu",
+    "server-cog",
+    "server-crash",
+    "container",
+    "boxes",
+    "layers",
+    "microchip",
+    "memory-stick",
+    "hard-drive-download",
+    "database-zap",
+}
+_WINDOW = {
+    "app-window",
+    "monitor",
+    "laptop",
+    "globe",
+    "chrome",
+    "message-square",
+    "message-circle",
+    "messages-square",
+    "smartphone",
+    "tablet",
+    "terminal",
+    "square-terminal",
+    "code",
+    "code-xml",
+    "panel-top",
+    "browser",
+}
+_PERSON = {"user", "user-round", "users", "users-round", "user-check", "circle-user", "circle-user-round"}
+
+
+def _device(name: str, ic: str) -> str:
+    """Flow mode draws actors as small devices (ref: the auth-concepts sample): a server rack, an app window, a
+    person — other things keep an outlined icon tile. Hidden in the other modes (they show the icon tile)."""
+    n = (name or "").strip().lower()
+    if n in _RACK:
+        return '<div class="tp-dev rack">' + '<div class="u"><i></i><b></b></div>' * 3 + "</div>"
+    if n in _PERSON:
+        return f'<div class="tp-dev person">{ic}</div>'
+    if n in _WINDOW:
+        return ('<div class="tp-dev win"><div class="bar"><i></i><i></i><i></i></div><div class="body">'
+                f'<span class="ic">{ic}</span><s></s><s class="short"></s></div></div>')  # fmt: skip
+    return f'<div class="tp-dev tile">{ic}</div>'
+
+
 def build_flow(p: Flow, ctx: Ctx) -> S.Scene:
     b = Beats(ctx)
     x, y, w, h = ctx.box(bool(p.title or p.eyebrow))
@@ -679,30 +734,43 @@ def build_flow(p: Flow, ctx: Ctx) -> S.Scene:
     xs = [w * (0.5 - span / 2 + span * (k + 0.5) / na) for k in range(na)]
     actor_h = 230
     nm = len(p.messages)
-    # fewer messages → more room each; then centre the whole diagram vertically in the box
-    step = max(110.0, min(190.0, (h - actor_h - 40) / (nm + 0.4)))
+    # fewer messages → more room each; then centre the whole diagram vertically in the box (many messages under a
+    # title get tighter rows instead of running past the bottom)
+    step = max(84.0, min(190.0, (h - actor_h - 40) / (nm + 0.4)))
     total = actor_h + 30 + step * (nm + 0.25)
     oy = max(0.0, (h - total) / 2)
     top = oy + actor_h + 30
+    bottom = top + step * (nm + 0.1)
+    tight = (
+        " tight" if step < 110 else ""
+    )  # close rows: smaller labels so a label never reaches the row above
     parts, svg = [], []
     for k, a in enumerate(p.actors):
         lab, ic, cls, _ = _resolve(ctx, a.label, a.icon, a.entity)
+        ent = ctx.entities.get(a.entity or "") or {}
         parts.append(f'<div class="tp-actor {cls}" id="ac{k}" style="left:{xs[k]:.0f}px;top:{oy:.0f}px">'
                      f'<div class="tp-ic" style="width:136px;height:136px;border-radius:28px">{ic}</div>'
-                     f'<div class="tp-label">{e(lab)}</div></div>')  # fmt: skip
+                     f'{_device(a.icon or ent.get("icon", ""), ic)}<div class="tp-label">{e(lab)}</div></div>')  # fmt: skip
         svg.append(f'<line class="life" id="lf{k}" x1="{xs[k]:.0f}" y1="{oy + actor_h:.0f}" x2="{xs[k]:.0f}" '
-                   f'y2="{top + step * (nm + 0.1):.0f}"/>')  # fmt: skip
+                   f'y2="{bottom:.0f}"/>')  # fmt: skip
+        svg.append(f'<line class="lifed" id="lfd{k}" x1="{xs[k]:.0f}" y1="{oy + actor_h:.0f}" x2="{xs[k]:.0f}" '
+                   f'y2="{bottom:.0f}"/>')  # fmt: skip
     for k, m in enumerate(p.messages):
         a, c = xs[min(m.src, na) - 1], xs[min(m.to, na) - 1]
         yy = top + step * (k + 0.75)
         sgn = 1 if c >= a else -1
         x2 = c - sgn * 18
         svg.append(f'<path class="w {m.kind}" id="m{k}" d="M{a:.0f},{yy:.0f} L{x2:.0f},{yy:.0f}"/>')
+        # flow mode: the same arrow dashed (a drawn line can't keep its dashes), growing from its start
+        svg.append(f'<path class="wd {m.kind}" id="md{k}" d="M{a:.0f},{yy:.0f} L{x2:.0f},{yy:.0f}"/>')
         svg.append(f'<polygon class="head {m.kind}" id="h{k}" points="{c:.0f},{yy:.0f} {x2 - sgn * 6:.0f},'
                    f'{yy - 13:.0f} {x2 - sgn * 6:.0f},{yy + 13:.0f}"/>')  # fmt: skip
         svg.append(f'<circle class="dot" id="d{k}" cx="{a:.0f}" cy="{yy:.0f}" r="10" style="opacity:0"/>')
-        parts.append(f'<div class="tp-msg {m.kind}" id="ml{k}" style="left:{(a + c) / 2:.0f}px;top:{yy:.0f}px">'
-                     f'{_icon(ctx, "x") + " " if m.kind == "error" else ""}{e(m.label)}</div>')  # fmt: skip
+        sub = f"<small>{e(m.sub)}</small>" if m.sub else ""
+        parts.append(f'<div class="tp-msg {m.kind}{tight}" id="ml{k}" style="left:{(a + c) / 2:.0f}px;top:{yy:.0f}px">'
+                     f'{_icon(ctx, "x") + " " if m.kind == "error" else ""}{e(m.label)}{sub}</div>')  # fmt: skip
+        parts.append(f'<div class="tp-step {m.kind}" id="sn{k}" style="left:{(a + c) / 2:.0f}px;top:{yy:.0f}px">'
+                     f"{k + 1}</div>")  # fmt: skip
     inner = (
         f'<svg class="tp-svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{"".join(svg)}</svg>'
         + "".join(parts)
@@ -710,14 +778,21 @@ def build_flow(p: Flow, ctx: Ctx) -> S.Scene:
     for k in range(na):
         b.enter(f"#ac{k}", 0.15 + 0.18 * k, "up")
         b.draw(f"#lf{k}", 0.35 + 0.18 * k, 0.6)
+        b.add(f"tl.from('#lfd{k}', {{scaleY:0, transformOrigin:'50% 0%', duration:.6, ease:'power2.inOut'}}, "
+              f"{0.35 + 0.18 * k});")  # fmt: skip
     for k, m in enumerate(p.messages):
         a, c = xs[min(m.src, na) - 1], xs[min(m.to, na) - 1]
+        origin = "0% 50%" if c >= a else "100% 50%"
         t = max(b.at(m.on, k + 1, nm + 1), 0.9)
         b.draw(f"#m{k}", t, 0.55)
+        b.add(
+            f"tl.from('#md{k}', {{scaleX:0, transformOrigin:'{origin}', duration:.55, ease:'power1.inOut'}}, {t});"
+        )
         b.enter(f"#h{k}", t + 0.5, "fade")
         b.add(f"tl.fromTo('#d{k}', {{attr:{{cx:{a:.0f}}}, opacity:1}}, {{attr:{{cx:{c:.0f}}}, duration:.55, "
               f"ease:'power1.inOut'}}, {t}); tl.to('#d{k}', {{opacity:0, duration:.2}}, {t + 0.55});")  # fmt: skip
         b.enter(f"#ml{k}", t + 0.15, "fade")
+        b.enter(f"#sn{k}", t + 0.3, "pop")
     return S.Scene(html=_wrap(ctx, p, inner, center=False), css=CSS, js=b.js())
 
 
@@ -1350,7 +1425,7 @@ TEMPLATES: dict[str, Template] = {
                   "shopping-cart", "on": "orders"}, {"label": "Email", "icon": "mail", "status": "bad"}]}),
         Template("flow", Flow, build_flow, "request/response between 2–4 actors (sequence)",
                  {"actors": [{"label": "App", "icon": "laptop"}, {"label": "LLM", "icon": "bot"}],
-                  "messages": [{"from": 1, "to": 2, "label": "prompt + docs", "on": "sends"},
+                  "messages": [{"from": 1, "to": 2, "label": "prompt + docs", "sub": "POST /v1/chat", "on": "sends"},
                                {"from": 2, "to": 1, "label": "answer", "kind": "response"}]}),
         Template("scenario", Scenario, build_scenario, "the running real-world example / a person in a situation",
                  {"persona": {"entity": "robin"}, "say": "Do I need Python?", "items": [{"label": "Insurance client",

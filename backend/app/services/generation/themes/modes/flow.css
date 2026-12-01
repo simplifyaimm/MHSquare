@@ -25,3 +25,54 @@ svg.mh-wires .arrow-head{fill:#c5d0e0;stroke:none}
 .fl-card svg{width:52px;height:52px;stroke:var(--accent);fill:none;stroke-width:2.4}
 .fl-token{position:absolute;padding:8px 14px;border-radius:8px;border:1.5px solid var(--accent);background:#0a1626;
   font:500 20px/1 var(--f-mono);color:#e8eef7;white-space:nowrap}
+
+/* ---- blueprint look (ref: auth-concepts sample) for the scene templates in flow mode: pure black, devices instead
+   of icon tiles, dashed arrows with numbered steps, small mono labels. `html` outranks the template stylesheet. */
+:root{--bg-from:#000;--bg-to:#000;--grid-color:transparent}
+html .mh-bg{background:#000}
+html .mh-glow{display:none}
+html .mh-header{left:0;right:0;max-width:none;align-items:center;text-align:center}
+html .mh-header .mh-title{font:700 50px/1.1 var(--f-body);text-transform:none;letter-spacing:-.01em}
+html .mh-header .mh-eyebrow{letter-spacing:.16em;color:#8a94a6}
+html .tp-actor{gap:18px}
+html .tp-actor .tp-ic{display:none}
+html .tp-actor .tp-label{font:600 28px/1.15 var(--f-body);text-transform:none;letter-spacing:0;color:#fff}
+html .tp-dev{display:flex;position:relative;box-sizing:border-box}
+html .tp-dev [data-icon]{color:#fff}
+/* server rack: three blue units, each with a status light and a row of dots */
+html .tp-dev.rack{flex-direction:column;gap:7px;width:150px}
+html .tp-dev.rack .u{height:34px;border-radius:7px;background:var(--accent);display:flex;align-items:center;gap:14px;
+  padding:0 14px;box-shadow:0 0 22px color-mix(in srgb,var(--accent) 35%,transparent)}
+html .tp-dev.rack .u i{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid color-mix(in srgb,var(--accent) 55%,#fff)}
+html .tp-dev.rack .u b{flex:1;height:4px;background:radial-gradient(circle,#fff 1.6px,transparent 2px) 0 50%/12px 4px repeat-x;opacity:.9}
+/* app window: title-bar dots, the app icon and two content lines */
+html .tp-dev.win{flex-direction:column;width:176px;height:122px;border-radius:12px;background:#0b0f16;border:2px solid #2a3140;overflow:hidden}
+html .tp-dev.win .bar{display:flex;gap:7px;padding:10px 12px;border-bottom:1px solid #1d2430}
+html .tp-dev.win .bar i{width:10px;height:10px;border-radius:50%;background:#3a4252}
+html .tp-dev.win .body{flex:1;display:flex;flex-direction:column;justify-content:center;gap:9px;padding:0 16px}
+html .tp-dev.win .ic{font-size:30px;line-height:1}
+html .tp-dev.win .ic [data-icon]{color:var(--accent)}
+html .tp-dev.win s{display:block;height:9px;border-radius:5px;background:var(--accent);text-decoration:none}
+html .tp-dev.win s.short{width:55%;background:#2a3140}
+/* a person: round avatar */
+html .tp-dev.person{width:112px;height:112px;border-radius:50%;align-items:center;justify-content:center;
+  background:#0b0f16;border:3px solid #fff;font-size:58px}
+html .tp-dev.tile{width:112px;height:112px;border-radius:22px;align-items:center;justify-content:center;
+  border:2px solid var(--accent);background:#05080d;font-size:58px}
+html .tp-dev.tile [data-icon]{color:var(--accent)}
+/* arrows: dashed, request = accent, response = green; lifelines: faint dashes */
+html svg.tp-svg .w,html svg.tp-svg .life{display:none}
+html svg.tp-svg .wd{display:inline;fill:none;stroke:var(--accent);stroke-width:2.5;stroke-dasharray:10 8}
+html svg.tp-svg .wd.response{stroke:var(--good)}html svg.tp-svg .wd.error{stroke:var(--growth)}
+html svg.tp-svg .lifed{display:inline;stroke:#323946;stroke-width:2;stroke-dasharray:3 9}
+html svg.tp-svg .head{fill:var(--accent)}html svg.tp-svg .head.response{fill:var(--good)}
+html svg.tp-svg .dot{fill:#fff;filter:drop-shadow(0 0 10px var(--accent))}
+html .tp-msg{font:500 25px/1.2 var(--f-mono);color:#e8eef7;padding-bottom:34px;text-align:center}
+html .tp-msg.response{color:#e8eef7}
+html .tp-msg.tight{font-size:22px;padding-bottom:22px}html .tp-msg.tight small{font-size:17px;margin-top:2px}
+html .tp-msg small{font:400 19px/1.3 var(--f-mono);color:#8a94a6;margin-top:4px}
+html .tp-step{display:flex;position:absolute;width:34px;height:34px;border-radius:50%;align-items:center;justify-content:center;
+  transform:translate(-50%,-50%);background:var(--accent);color:#000;font:700 18px/1 var(--f-mono);
+  box-shadow:0 0 0 5px #000,0 0 18px color-mix(in srgb,var(--accent) 55%,transparent)}
+html .tp-step.response{background:var(--good);box-shadow:0 0 0 5px #000,0 0 18px color-mix(in srgb,var(--good) 55%,transparent)}
+html .tp-step.error{background:var(--growth)}
