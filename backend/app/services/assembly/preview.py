@@ -172,7 +172,6 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
         p = db.get(Project, pid)
         if p is None:
             return
-        meta = dict(p.plan_meta or {})
         try:
             profile = style.active(db)
             cv = style.canvas(profile, p)
@@ -233,13 +232,16 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
                 for f in _proxy_cache(pid).glob("*.mp4"):
                     if f.name not in used:
                         f.unlink(missing_ok=True)
-            meta[meta_key] = {"status": "done", "missing_shots": missing}
+            result = {"status": "done", "missing_shots": missing}
         except Exception as e:  # noqa: BLE001
             log.exception("preview failed")
             db.rollback()
             p = db.get(Project, pid)
-            meta[meta_key] = {"status": "failed", "error": f"{type(e).__name__}: {e}"[:2000]}
-        p.plan_meta = meta
+            result = {"status": "failed", "error": f"{type(e).__name__}: {e}"[:2000]}
+        # re-read plan_meta: a build runs for minutes, and a snapshot from its start would overwrite what changed
+        # meanwhile (a preview that finished during a final render went back to "running" forever)
+        db.refresh(p, with_for_update=True)
+        p.plan_meta = {**(p.plan_meta or {}), meta_key: result}
         db.commit()
 
 

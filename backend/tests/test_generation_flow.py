@@ -678,3 +678,34 @@ def test_pause_holds_queued_shots_and_generate_resumes_them(fakes, ready_project
         "review",
         "review",
     ]
+
+
+def test_a_build_keeps_status_written_by_another_build_meanwhile(fakes, ready_project, monkeypatch):
+    """A final render runs for minutes; a preview finishing meanwhile must stay 'done', not revert to 'running'."""
+    import uuid as _uuid
+
+    from app.services.assembly import preview as pv
+
+    c, csrf, pid = ready_project
+    c.post(f"/api/projects/{pid}/plan", headers={"X-CSRF-Token": csrf})
+    with get_sessionmaker()() as db:
+        p = db.get(Project, _uuid.UUID(pid))
+        p.plan_meta = {
+            **(p.plan_meta or {}),
+            "preview": {"status": "running"},
+            "final": {"status": "running"},
+        }
+        db.commit()
+    real = pv.replace_derived
+
+    def finish_preview_meanwhile(db, p, *a, **k):
+        with get_sessionmaker()() as other:
+            q = other.get(Project, p.id)
+            q.plan_meta = {**(q.plan_meta or {}), "preview": {"status": "done", "missing_shots": 0}}
+            other.commit()
+        return real(db, p, *a, **k)
+
+    monkeypatch.setattr(pv, "replace_derived", finish_preview_meanwhile)
+    pv.build_preview(pid, "final")
+    meta = c.get(f"/api/projects/{pid}/shots").json()["plan_meta"]
+    assert meta["final"]["status"] == "done" and meta["preview"]["status"] == "done", meta
