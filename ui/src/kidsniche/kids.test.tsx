@@ -47,7 +47,7 @@ it("offers to create the series when there is none", async () => {
 it("shows the stage stepper with later stages locked", async () => {
   const stages = Object.fromEntries(STAGES.map((s, i) => [s, { status: i === 0 ? "ready" : "locked" }]));
   const ep: Episode = {
-    id: "e1", series_id: "s1", number: 1, title_en: "", title_hi: "", topic: "Bees", objective: "", theme: null,
+    id: "e1", series_id: "s1", number: 1, title_en: "", title_hi: "", topic: "Bees", format: "story", objective: "", theme: null,
     stage: "idea", stages: stages as Episode["stages"], budget_usd: 5, cost_usd: 0, paused: null, updated_at: null,
   }; // prettier-ignore
   mockApi({

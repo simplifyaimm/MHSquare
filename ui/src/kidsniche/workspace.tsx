@@ -441,7 +441,52 @@ function ShotCard({
       )}
     >
       <div className="relative aspect-video overflow-hidden rounded-lg bg-surface-2">
-        {showClip && s.clip ? (
+        {s.layout === "card" ? (
+          <div className="flex h-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-accent/30 to-accent-2/30 p-3 text-center">
+            <span className="text-xs text-muted">Round title card</span>
+            <b className="text-lg">{s.card?.en}</b>
+            <span className="text-sm">{s.card?.hi}</span>
+          </div>
+        ) : s.layout === "split" ? (
+          <div className="grid h-full grid-cols-2 gap-0.5 bg-white">
+            {[
+              { label: "GOOD", tone: "bg-success", pic: s.picture, clip: s.clip },
+              { label: "BAD", tone: "bg-danger", pic: s.bad?.picture ?? null, clip: s.bad?.clip ?? null },
+            ].map((h) => (
+              <div key={h.label} className="relative overflow-hidden bg-surface-2">
+                <span
+                  className={cn(
+                    "absolute inset-x-0 top-0 z-10 text-center text-[10px] font-bold text-white",
+                    h.tone,
+                  )}
+                >
+                  {h.label}
+                </span>
+                {showClip && h.clip ? (
+                  <video
+                    src={h.clip}
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                    className="h-full w-full object-cover"
+                  />
+                ) : h.pic ? (
+                  <img
+                    src={h.pic}
+                    alt={`Shot ${s.order} ${h.label}`}
+                    loading="lazy"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-xs text-muted">
+                    no picture yet
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : showClip && s.clip ? (
           <video src={s.clip} controls loop playsInline className="h-full w-full object-cover" />
         ) : s.picture ? (
           <img
@@ -463,9 +508,22 @@ function ShotCard({
         {s.regen_count > 0 && <span className="text-muted">redo ×{s.regen_count}</span>}
         {s.regen_count >= 3 && s.type === "motion" && <span className="text-warning">consider still</span>}
       </div>
-      <p className="line-clamp-3 text-xs text-muted" title={s.picture_prompt}>
-        {s.picture_prompt}
-      </p>
+      {s.layout === "split" ? (
+        <p
+          className="line-clamp-4 text-xs text-muted"
+          title={`GOOD: ${s.picture_prompt}
+BAD: ${s.bad?.picture_prompt ?? ""}`}
+        >
+          <b className="text-success">GOOD:</b> {s.picture_prompt} <b className="text-danger">BAD:</b>{" "}
+          {s.bad?.picture_prompt}
+        </p>
+      ) : (
+        s.layout !== "card" && (
+          <p className="line-clamp-3 text-xs text-muted" title={s.picture_prompt}>
+            {s.picture_prompt}
+          </p>
+        )
+      )}
       {lines.map((l) => (
         <p key={l.id} className="text-xs">
           <b>{l.speaker}:</b> {l.en}
@@ -478,17 +536,17 @@ function ShotCard({
             {showClip ? <ImageIcon size={14} /> : <Film size={14} />} {showClip ? "Picture" : "Clip"}
           </Button>
         )}
-        {(stage === "scenes" || stage === "motion") && (
+        {(stage === "scenes" || stage === "motion") && s.layout !== "card" && (
           <Button variant="ghost" size="sm" onClick={() => onRedo("scenes")} title="New picture (~$0.14)">
             <RefreshCw size={14} /> Picture
           </Button>
         )}
-        {stage === "motion" && s.type !== "still" && (
+        {stage === "motion" && s.type !== "still" && s.layout !== "card" && (
           <Button variant="ghost" size="sm" onClick={() => onRedo("motion")} title="New clip (~$0.35)">
             <RefreshCw size={14} /> Clip
           </Button>
         )}
-        {(stage === "shots" || stage === "motion") && (
+        {(stage === "shots" || stage === "motion") && s.layout !== "card" && (
           <select
             aria-label={`Shot ${s.order} type`}
             value={s.type}

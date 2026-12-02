@@ -15,6 +15,7 @@ from app.kidsniche import stages as G
 from app.kidsniche.models import (
     STAGES,
     THEMES,
+    EpisodeFormat,
     KidsCharacter,
     KidsEpisode,
     KidsLine,
@@ -65,7 +66,7 @@ def _char_out(c: KidsCharacter) -> dict:
 def _episode_out(ep: KidsEpisode, db: Session | None = None) -> dict:
     out = {
         "id": str(ep.id), "series_id": str(ep.series_id), "number": ep.number, "title_en": ep.title_en,
-        "title_hi": ep.title_hi, "topic": ep.topic, "objective": ep.objective, "theme": ep.theme,
+        "title_hi": ep.title_hi, "topic": ep.topic, "format": ep.format or EpisodeFormat.story, "objective": ep.objective, "theme": ep.theme,
         "settings": ep.settings, "cast": ep.cast, "stage": ep.stage,
         "stages": {s: (ep.stages or {}).get(s, {"status": "locked"}) for s in STAGES},
         "budget_usd": ep.budget_usd, "cost_usd": round(ep.cost_usd or 0.0, 4), "paused": ep.paused,
@@ -226,6 +227,7 @@ def delete_character(char_id: uuid.UUID, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------- episodes
 class EpisodeIn(BaseModel):
     topic: str = Field("", max_length=2000)  # empty → the model suggests ideas
+    format: EpisodeFormat = EpisodeFormat.story
     budget_usd: float | None = Field(None, ge=0, le=500)
 
 
@@ -250,7 +252,7 @@ def list_episodes(series_id: uuid.UUID, db: Session = Depends(get_db)):
 def create_episode(series_id: uuid.UUID, body: EpisodeIn, db: Session = Depends(get_db)):
     s = _get(db, KidsSeries, series_id, "Series")
     last = db.scalar(select(func.max(KidsEpisode.number)).where(KidsEpisode.series_id == s.id)) or 0
-    ep = KidsEpisode(series_id=s.id, number=last + 1, topic=body.topic, settings=[], cast=[],
+    ep = KidsEpisode(series_id=s.id, number=last + 1, topic=body.topic, format=body.format, settings=[], cast=[],
                      stages=G.initial_stages(), budget_usd=body.budget_usd if body.budget_usd is not None
                      else s.budget_usd)  # fmt: skip
     db.add(ep)

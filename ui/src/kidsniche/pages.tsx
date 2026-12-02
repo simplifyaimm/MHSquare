@@ -14,6 +14,7 @@ import {
   useSeriesList,
   type Character,
   type Episode,
+  type EpisodeFormat,
   type SeriesFull,
   type StageState,
 } from "./api";
@@ -143,6 +144,7 @@ function EpisodeList({ series }: { series: SeriesFull }) {
   const { data, isLoading } = useEpisodes(series.id);
   const { createEpisode } = useKidsMutations();
   const [topic, setTopic] = useState("");
+  const [format, setFormat] = useState<EpisodeFormat>("story");
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end gap-2">
@@ -151,7 +153,7 @@ function EpisodeList({ series }: { series: SeriesFull }) {
           className="ml-auto flex w-full gap-2 sm:w-auto"
           onSubmit={(e) => {
             e.preventDefault();
-            createEpisode.mutate({ seriesId: series.id, topic }, { onSuccess: () => setTopic("") });
+            createEpisode.mutate({ seriesId: series.id, topic, format }, { onSuccess: () => setTopic("") });
           }}
         >
           <Input
@@ -161,6 +163,15 @@ function EpisodeList({ series }: { series: SeriesFull }) {
             placeholder="Topic (optional: empty = suggest ideas)"
             className="sm:w-80"
           />
+          <select
+            aria-label="Episode format"
+            value={format}
+            onChange={(e) => setFormat(e.target.value as EpisodeFormat)}
+            className="h-10 rounded-lg border border-border bg-surface-2 px-2 text-sm"
+          >
+            <option value="story">Story</option>
+            <option value="habits">Good vs Bad Habits</option>
+          </select>
           <Button type="submit" disabled={createEpisode.isPending}>
             <Plus size={16} /> New episode
           </Button>
@@ -186,6 +197,11 @@ function EpisodeCard({ ep }: { ep: Episode }) {
           <div className="flex items-start justify-between gap-2">
             <h3 className="font-medium">
               <span className="text-muted">#{ep.number}</span> {ep.title_en || ep.topic || "Untitled episode"}
+              {ep.format === "habits" && (
+                <span className="ml-2 rounded-full bg-success/15 px-2 py-0.5 align-middle text-xs text-success">
+                  Good vs Bad Habits
+                </span>
+              )}
             </h3>
             <StatusPill s={ep.stages[ep.stage]?.status ?? "locked"} />
           </div>

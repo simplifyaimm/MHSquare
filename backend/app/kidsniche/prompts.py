@@ -159,3 +159,99 @@ JSON: {{"options": [{{"idea" (one line), "characters" (slugs in the picture), "c
 prop, background — for an illustrator; keep the "side" half free for the words), "expressions",
 "side": "left|right" (where the WORDS go; characters on the other side), "text_en" (2-5 words, may use ! or ?),
 "text_hi" (natural Hindi, Devanagari, 2-5 words), "accent" (one bright hex colour for the word outline)}}]}}"""
+
+
+# ---------------------------------------------------------------- "Good Habit vs Bad Habit" format (format=habits)
+HABITS_RULES = """You write the "Good Habit vs Bad Habit" episodes of a YouTube kids series (ages 3-7), published as an
+English video AND a Hindi video with the same pictures. 3D animated-film look (like a modern family animated feature),
+warm Indian home, school and neighbourhood. Same cast and world as the story episodes.
+Format: a short intro (the narrator and both children: "Good habit or bad habit? Let's find out!") → 5-6 habit ROUNDS →
+a recap where the children list every good habit → a small closing gag.
+Each round: the narrator names the habit; then a SPLIT SCREEN shows the same moment twice — LEFT: one child does the GOOD
+habit, RIGHT: the other child does the BAD habit; then each side's result (the good side feels great; the bad side gets
+a small, relatable, mild, slightly funny result — sticky hands, a little tummy ache, a messy room, a lost toy, being
+late — never scary, never hurt, never punished); then the child who made the bad choice notices, the sibling kindly
+shows the good way, and the round ends with both children doing the good habit together (a high five, a giggle).
+SWAP the roles every round, so each child is the good one about half the time — neither child is ever "the bad one".
+Never shame, mock or lecture; the tone is playful and warm; adults may help but the children choose.
+Content rules: no frightening imagery, no violence, no peril left unresolved, no bullying played for laughs, never show
+dangerous imitable behaviour unless clearly framed as unsafe and resolved with the safe behaviour, kind sibling dynamic,
+no brands, real products, real people or other studios' characters, no engagement bait ("subscribe or…")."""
+
+HABITS_IDEA_USER = """Series: {series}
+Cast:
+{cast}
+Previous Good-vs-Bad-Habit episodes (do not repeat their habits):
+{history}
+Creator's topic (may be empty = you choose): {topic}
+
+Propose 5 "Good Habit vs Bad Habit" episodes, ranked by expected views (what parents search in English AND Hindi:
+"good habits for kids", "अच्छी आदतें बुरी आदतें"…) and teaching value. Each is a set of 5-6 related everyday habits a
+parent recognises (e.g. a morning routine, mealtime, school day, bedtime, cleanliness, being kind).
+JSON: {{"ideas": [{{"title_en" (short, e.g. "Good Habits vs Bad Habits: Morning Routine"), "title_hi" (Devanagari),
+"lesson" (one sentence a parent recognises), "theme" (one of: {themes}), "setting", "cast" (slugs),
+"habits": [{{"en", "hi"}}] (5-6 short habit names), "hook" (2 lines), "why_views",
+"similar_to" (previous episode number or null), "similarity" (0-1)}}]}}"""
+
+HABITS_OUTLINE_USER = """Series: {series}
+Cast:
+{cast}
+Episode: {title} — lesson: {lesson} — setting: {setting}
+Habits for the rounds: {habits}
+Target length: {minutes} minutes.
+Channel strategist's note for this episode: {note}
+
+Write the episode outline: scene 1 is the INTRO, then ONE scene per habit round (in the order given, best hook first),
+then a final RECAP scene with the key words (the good habits).
+For each round decide who is GOOD (left side) and who is BAD (right side) — alternate the two children every round.
+YOU are the director: for every scene decide the location and its look (furniture, props, light), who is in it (parents
+or friends only when needed), and what EACH character in it wears — outfits must fit the place and time (cosy
+full-length pyjamas at bedtime, school uniform at school, play clothes in the park). Always modest, full-coverage
+children's clothing. Both halves of a round happen in the SAME place at the same time, so they share the set and outfits.
+Use the cast SLUGS (the word before the colon in the cast list) for "characters", "good", "bad" and the "outfits" keys.
+"set" describes ONLY the place, furniture, props and light — never people.
+JSON: {{"scenes": [{{"act": "intro|round|recap", "location" (short reusable name, e.g. "bathroom", "kitchen"),
+"set" (the place only, 1-2 sentences), "time_of_day", "mood", "characters" (slugs), "outfits": {{"<slug>": "precise
+outfit"}}, "habit": {{"en", "hi"}} (rounds only), "good" (slug, rounds only), "bad" (slug, rounds only),
+"summary" (3-4 sentences: what the good side does, what the bad side does, each result, how they end together)}}],
+"key_words": ["..."]}}"""
+
+HABITS_SCRIPT_NOTE = """This is a Good Habit vs Bad Habit episode: in each round the narrator names the habit ("Habit
+number one: washing our hands!"), the good child and the bad child each say a short line about what they are doing,
+the narrator asks the viewer "Which one is the good habit?" and pauses for them, each result gets a line, then the
+siblings make up and do the good habit together. Keep lines short and lively; the narrator carries the structure."""
+
+HABITS_SHOTS_USER = """Episode: {title} (Good Habit vs Bad Habit format)
+Cast (slugs): {slugs}
+Rounds (scene number: habit — good child / bad child): {rounds}
+Scenes and numbered dialogue lines:
+{script}
+
+Break the episode into shots for 3D animation. Each shot covers 1-2 consecutive dialogue lines (a shot may also have no
+line: a reaction moment of 2-4 s). Every line belongs to exactly one shot, in order. Each shot has a "layout":
+- "card": the round's title card (rendered text over a soft background, no picture needed). Use exactly one at the
+  start of every round, covering the narrator's line that names the habit. Give "card": {{"en", "hi"}} = the habit name.
+- "split": the comparison — LEFT half the GOOD child, RIGHT half the BAD child, same moment, same place. Give
+  "good": {{"characters", "picture", "motion"}} and "bad": {{"characters", "picture", "motion"}} (normally just that one
+  child on each side; each half is a TALL picture, so frame the child centred, full body or knees-up, the key prop
+  close to them). Use 2-4 split shots per round (the habit, the results).
+- "full": a normal full-frame shot (intro, the siblings making up and doing the good habit together, recap). Give
+  "characters", "picture", "motion" at the top level.
+For every shot also give "type": "motion" (a video model animates it) or "still" (slow camera move); about {motion_pct}%
+motion — choose the moments where movement matters most — and "camera": wide | medium | close.
+"picture" is what the first frame shows (setting details, who is where, poses, expressions, props). No text in pictures.
+"motion" is only the movement during the shot (who talks — mouth moving — and what they do).
+"picture" and "motion" describe ONLY literal, physically possible things a real child could do; no similes or
+metaphors; bodies always normal and intact; clothes stay on and in place; objects are held or resting on something.
+JSON: {{"shots": [{{"scene", "lines", "layout", "type", "camera", "characters", "picture", "motion", "good", "bad",
+"card"}}]}}"""
+
+HABITS_THUMB = {
+    "en": ("GOOD HABITS", "BAD HABITS"),
+    "hi": ("अच्छी आदतें", "बुरी आदतें"),
+}
+HABIT_LABELS = {
+    "en": ("GOOD HABIT", "BAD HABIT"),
+    "hi": ("अच्छी आदत", "बुरी आदत"),
+}
+HABIT_CARD_SUB = {"en": "Good habit or bad habit?", "hi": "अच्छी आदत या बुरी आदत?"}

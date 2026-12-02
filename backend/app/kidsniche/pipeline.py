@@ -20,6 +20,7 @@ from app.kidsniche import providers as X
 from app.kidsniche import stages as G
 from app.kidsniche.models import (
     THEMES,
+    EpisodeFormat,
     KidsCharacter,
     KidsEpisode,
     KidsLine,
@@ -67,6 +68,38 @@ def _path(key: str) -> Path:
     return get_storage().path(key)
 
 
+# ---------------------------------------------------------------- episode formats
+def is_habits(ep: KidsEpisode) -> bool:
+    return (ep.format or EpisodeFormat.story) == EpisodeFormat.habits
+
+
+def _rules(ep: KidsEpisode) -> str:
+    return P.HABITS_RULES if is_habits(ep) else P.SERIES_RULES
+
+
+def views(s: KidsShot) -> list[tuple[str, str, str, list[str]]]:
+    """The pictures a shot needs, as (media suffix, picture text, motion text, characters). A normal shot has one; a
+    split shot (Good vs Bad Habit) adds its BAD half as suffix "b"; a title card has none (it is rendered text)."""
+    layout = (s.meta or {}).get("layout")
+    if layout == "card":
+        return []
+    out = [
+        ("", (s.meta or {}).get("picture", ""), (s.meta or {}).get("motion") or s.action, list(s.characters))
+    ]
+    if layout == "split":
+        b = (s.meta or {}).get("bad") or {}
+        out.append(("b", b.get("picture", ""), b.get("motion", ""), list(b.get("characters") or [])))
+    return out
+
+
+def mk(suffix: str, name: str) -> str:
+    """Media key of one view: picture / picture_b, clips / clips_b."""
+    return f"{name}_{suffix}" if suffix else name
+
+
+NO_SEGS = {"seg": None, **{f"seg_{lg}": None for lg in ("en", "hi")}}  # cached 4K tracks to rebuild
+
+
 class Ctx:
     def __init__(self, db: Session, ep: KidsEpisode):
         self.db, self.ep = db, ep
@@ -90,6 +123,9 @@ class Ctx:
             if n in {slug, c.name_en.lower(), (c.name_hi or "").lower(), c.role, c.role.replace("lead_", "")}:
                 return slug
         return n
+
+    def cast_slugs(self, names) -> list[str]:
+        return [c for c in (self.slug_of(x) for x in names or []) if c in self.chars]
 
     def mentioned(self, text: str) -> list[str]:
         """Cast members (not the narrator) named in a description."""
@@ -135,14 +171,16 @@ class Ctx:
 
 # ---------------------------------------------------------------- stage 1: idea
 def run_idea(cx: Ctx, redo: bool) -> None:
+    fmt = cx.ep.format or EpisodeFormat.story
     prev = cx.db.scalars(select(KidsEpisode).where(KidsEpisode.series_id == cx.ep.series_id,
-                                                   KidsEpisode.number < cx.ep.number)
+                                                   KidsEpisode.number < cx.ep.number, KidsEpisode.format == fmt)
                          .order_by(KidsEpisode.number.desc()).limit(15)).all()  # fmt: skip
     history = (
         "\n".join(f"#{e.number} {e.title_en} — {e.objective} ({e.theme})" for e in prev if e.title_en)
         or "(none)"
     )
-    data, cost, alias = X.chat_json(P.SERIES_RULES, P.IDEA_USER.format(
+    template = P.HABITS_IDEA_USER if is_habits(cx.ep) else P.IDEA_USER
+    data, cost, alias = X.chat_json(_rules(cx.ep), template.format(
         series=cx.series.name, cast=P.cast_text(cx.cast()), history=history, topic=cx.ep.topic or "(none)",
         themes=", ".join(THEMES)))  # fmt: skip
     cx.record("idea", "llm", alias, cost)
@@ -181,18 +219,37 @@ def choose_idea(db: Session, ep: KidsEpisode, index: int) -> None:
 
 
 # ---------------------------------------------------------------- stage 2: outline
+def _habits_of_idea(cx: Ctx) -> str:
+    out = cx.output("idea")
+    ideas, chosen = out.get("ideas") or [], out.get("chosen")
+    idea = ideas[chosen] if isinstance(chosen, int) and 0 <= chosen < len(ideas) else {}
+    hs = [h for h in idea.get("habits") or [] if isinstance(h, dict)]
+    return (
+        "; ".join(f"{h.get('en', '')} / {h.get('hi', '')}" for h in hs) or cx.ep.topic or "(you choose 5-6)"
+    )
+
+
 def run_outline(cx: Ctx, redo: bool) -> None:
     ep = cx.ep
-    data, cost, alias = X.chat_json(P.SERIES_RULES, P.OUTLINE_USER.format(
-        series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective,
-        theme=ep.theme, setting=", ".join(ep.settings or []), minutes=MINUTES, scenes="7-9",
-        note=(cx.output("idea").get("pick") or {}).get("improve") or "(none)"))  # fmt: skip
+    note = (cx.output("idea").get("pick") or {}).get("improve") or "(none)"
+    if is_habits(ep):
+        user = P.HABITS_OUTLINE_USER.format(
+            series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective,
+            setting=", ".join(ep.settings or []), habits=_habits_of_idea(cx), minutes=MINUTES, note=note)  # fmt: skip
+    else:
+        user = P.OUTLINE_USER.format(
+            series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective,
+            theme=ep.theme, setting=", ".join(ep.settings or []), minutes=MINUTES, scenes="7-9", note=note)  # fmt: skip
+    data, cost, alias = X.chat_json(_rules(ep), user)
     cx.record("outline", "llm", alias, cost)
     cx.db.execute(delete(KidsScene).where(KidsScene.episode_id == ep.id))
     looks = {}
     for i, s in enumerate(data.get("scenes", []), 1):
         looks[str(i)] = {"set": s.get("set", ""),
                          "outfits": {cx.slug_of(k): v for k, v in (s.get("outfits") or {}).items()}}  # fmt: skip
+        if isinstance(s.get("habit"), dict):  # a Good-vs-Bad round: the habit and who plays which side
+            looks[str(i)]["habit"] = {"en": s["habit"].get("en", ""), "hi": s["habit"].get("hi", ""),
+                                      "good": cx.slug_of(s.get("good", "")), "bad": cx.slug_of(s.get("bad", ""))}  # fmt: skip
         cx.db.add(KidsScene(episode_id=ep.id, order=i, act=str(s.get("act", ""))[:20],
                             location=str(s.get("location", ""))[:120], time_of_day=str(s.get("time_of_day", "day"))[:20],
                             summary=s.get("summary", ""), mood=str(s.get("mood", ""))[:40],
@@ -206,10 +263,12 @@ def run_script(cx: Ctx, redo: bool) -> None:
     scenes = cx.scenes()
     outline = "\n".join(f"{s.order}. [{s.act}] {s.location}, {s.time_of_day}: {s.summary}" for s in scenes)
     kw = cx.output("outline").get("key_words", [])
-    data, cost, alias = X.chat_json(P.SERIES_RULES, P.SCRIPT_USER.format(
+    user = P.SCRIPT_USER.format(
         series=cx.series.name, cast=P.cast_text(cx.cast()), title=ep.title_en, lesson=ep.objective, outline=outline,
-        key_words=", ".join(kw), words=MINUTES * 120, minutes=MINUTES, speakers=", ".join(cx.speakers())),
-        max_tokens=24000)  # fmt: skip
+        key_words=", ".join(kw), words=MINUTES * 120, minutes=MINUTES, speakers=", ".join(cx.speakers()))  # fmt: skip
+    if is_habits(ep):
+        user += "\n\n" + P.HABITS_SCRIPT_NOTE
+    data, cost, alias = X.chat_json(_rules(ep), user, max_tokens=24000)
     cx.record("script", "llm", alias, cost)
     cx.db.execute(delete(KidsLine).where(KidsLine.episode_id == ep.id))
     ok = set(cx.speakers())
@@ -258,7 +317,7 @@ def revise(cx: Ctx, verdict: dict) -> int:
     flags = "\n".join(
         f"- line {f.get('line')}: {f.get('issue')} → {f.get('fix')}" for f in verdict.get("flags", [])
     )
-    fix, cost, alias = X.chat_json(P.SERIES_RULES, P.REVISE_USER.format(flags=flags, lines=_numbered(lines)),
+    fix, cost, alias = X.chat_json(_rules(cx.ep), P.REVISE_USER.format(flags=flags, lines=_numbered(lines)),
                                    max_tokens=8000)  # fmt: skip
     cx.record("script", "llm", alias, cost, what="revise")
     changed = 0
@@ -283,8 +342,18 @@ def run_shots(cx: Ctx, redo: bool) -> None:
         script.append(
             f"[scene {ln.scene_order}: {sc.location if sc else ''}] {i}. {ln.speaker} ({ln.delivery}): {ln.text_en}"
         )
-    data, cost, alias = X.chat_json(P.SERIES_RULES, P.SHOTS_USER.format(
-        title=ep.title_en, slugs=", ".join(cx.chars), script="\n".join(script), motion_pct=30), max_tokens=24000)  # fmt: skip
+    habits = is_habits(ep)
+    looks = cx.output("outline").get("looks") or {}
+    if habits:
+        rounds = "; ".join(f"{n}: {lk['habit'].get('en')} — good {lk['habit'].get('good')} / bad {lk['habit'].get('bad')}"
+                           for n, lk in looks.items() if lk.get("habit"))  # fmt: skip
+        user = P.HABITS_SHOTS_USER.format(title=ep.title_en, slugs=", ".join(cx.chars), rounds=rounds or "(see script)",
+                                          script="\n".join(script), motion_pct=30)  # fmt: skip
+    else:
+        user = P.SHOTS_USER.format(
+            title=ep.title_en, slugs=", ".join(cx.chars), script="\n".join(script), motion_pct=30
+        )
+    data, cost, alias = X.chat_json(_rules(ep), user, max_tokens=24000)
     cx.record("shots", "llm", alias, cost)
     for ln in lines:
         ln.shot_id = None
@@ -297,13 +366,32 @@ def run_shots(cx: Ctx, redo: bool) -> None:
         nums = [int(n) for n in s.get("lines") or [] if str(n).isdigit() and 1 <= int(n) <= len(lines)
                 and int(n) not in assigned]  # fmt: skip
         assigned.update(nums)
+        meta, top = {"location": sc.location, "scene_order": sc.order}, s
+        layout = s.get("layout") if habits and s.get("layout") in ("split", "card") else None
+        habit = (looks.get(str(sc.order)) or {}).get("habit") or {}
+        if (
+            layout == "split"
+        ):  # LEFT = the good side (the shot's own fields), RIGHT = the bad side (meta["bad"])
+            top, bad = s.get("good") or {}, s.get("bad") or {}
+            meta["bad"] = {"picture": bad.get("picture", ""), "motion": bad.get("motion", ""),
+                           "characters": cx.cast_slugs(bad.get("characters")) or [c for c in [habit.get("bad")] if c in cx.chars]}  # fmt: skip
+        elif layout == "card":
+            card = s.get("card") if isinstance(s.get("card"), dict) else {}
+            meta["card"] = {
+                "en": card.get("en") or habit.get("en", ""),
+                "hi": card.get("hi") or habit.get("hi", ""),
+            }
+            top = {}
+        chars = cx.cast_slugs(top.get("characters"))
+        if layout == "split" and not chars:
+            chars = [c for c in [habit.get("good")] if c in cx.chars]
+        if layout:
+            meta["layout"] = layout
         shot = KidsShot(episode_id=ep.id, scene_id=sc.id, order=i,
-                        shot_type="motion" if s.get("type") == "motion" else "still_pan",
-                        camera=str(s.get("camera", "medium"))[:16], action=s.get("motion", ""),
-                        characters=[c for c in (cx.slug_of(x) for x in s.get("characters") or []) if c in cx.chars],
-                        scene_code={}, media={},
-                        meta={"picture": s.get("picture", ""), "motion": s.get("motion", ""), "location": sc.location,
-                              "scene_order": sc.order})  # fmt: skip
+                        shot_type="motion" if s.get("type") == "motion" and layout != "card" else "still_pan",
+                        camera=str(s.get("camera", "medium"))[:16], action=top.get("motion", ""),
+                        characters=chars, scene_code={}, media={},
+                        meta={**meta, "picture": top.get("picture", ""), "motion": top.get("motion", "")})  # fmt: skip
         cx.db.add(shot)
         made.append((shot, nums))
     cx.db.flush()
@@ -319,7 +407,14 @@ def run_shots(cx: Ctx, redo: bool) -> None:
 
 
 # ---------------------------------------------------------------- stage 5: pictures
-def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
+HALF_FRAME = ("This picture becomes ONE HALF of a split screen (only its middle half of the width is shown): put the "
+              "character and the key prop in the centre third of the width, full body or knees-up, with plain "
+              "background towards the left and right edges.")  # fmt: skip
+
+
+def _picture_prompt(
+    cx: Ctx, shot: KidsShot, idx: dict, picture: str | None = None, half: bool = False
+) -> str:
     """Identity (face, hair, proportions) comes from the sheet; the outfit and set come from the director's scene look."""
     look = (cx.output("outline").get("looks") or {}).get(str(shot.meta.get("scene_order", "")), {})
     outfits = look.get("outfits") or {}
@@ -335,20 +430,25 @@ def _picture_prompt(cx: Ctx, shot: KidsShot, idx: dict) -> str:
         f" The room must match reference {idx['_set']} (same furniture and colours)." if "_set" in idx else ""
     )
     sets = f" Setting: {look['set']}." if look.get("set") else ""
+    picture = shot.meta.get("picture", "") if picture is None else picture
+    frame = HALF_FRAME if half else "16:9 composition with the characters in the middle band."
     return (
-        f"{cx.series.style_prompt} {shot.camera.capitalize()} shot. {shot.meta.get('picture', '')}{sets} "
+        f"{cx.series.style_prompt} {shot.camera.capitalize()} shot. {picture}{sets} "
         f"Characters: {who}. Exactly {sum(1 for k in idx if k in cx.chars)} people in the picture — these characters "
-        f"only, each appearing once, nobody else, every body normal and intact.{loc} Modest, full-coverage clothing. 16:9 composition with the characters in the "
-        f"middle band. No text, no letters, no logos."
+        f"only, each appearing once, nobody else, every body normal and intact.{loc} Modest, full-coverage clothing. "
+        f"{frame} No text, no letters, no logos."
     )
 
 
-def _refs_for(cx: Ctx, shot: KidsShot, both_kids: bool) -> tuple[list[Path], dict]:
+def _refs_for(
+    cx: Ctx, shot: KidsShot, both_kids: bool, chars: list[str] | None = None
+) -> tuple[list[Path], dict]:
     look = (cx.output("outline").get("looks") or {}).get(str(shot.meta.get("scene_order", "")), {})
     named = cx.mentioned(
         look.get("set", "")
     )  # the set must not name people; if it does, draw them from their sheets
-    slugs = list(dict.fromkeys([*shot.characters, *named]))  # anyone who will be drawn gets their sheet
+    chars = shot.characters if chars is None else chars
+    slugs = list(dict.fromkeys([*chars, *named]))  # anyone who will be drawn gets their sheet
     kids = [s for s, c in cx.chars.items() if c.role in (Role.lead_sister, Role.lead_brother)]
     if both_kids:
         slugs = list(dict.fromkeys(kids + slugs))
@@ -371,7 +471,8 @@ def _plan_reuse(shots: list[KidsShot], todo: list[KidsShot]) -> dict:
     reuse, chain, ids = {}, 0, {s.id for s in todo}
     for prev, s in zip(shots, shots[1:], strict=False):
         if (s.id in ids and s.shot_type == "still_pan" and prev.scene_id == s.scene_id and chain < 1
-                and set(prev.characters) == set(s.characters) and s.camera != "close"):  # fmt: skip
+                and set(prev.characters) == set(s.characters) and s.camera != "close"
+                and not (s.meta or {}).get("layout") and not (prev.meta or {}).get("layout")):  # fmt: skip
             reuse[s.id] = prev.id
             chain += 1
         else:
@@ -381,7 +482,9 @@ def _plan_reuse(shots: list[KidsShot], todo: list[KidsShot]) -> dict:
 
 def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
     shots = cx.shots()
-    todo = [s for s in shots if (redo or not s.media.get("picture")) and (not only or str(s.id) in only)]
+    fresh = bool(redo or only)  # redo every view of the chosen shots; otherwise only views without a picture
+    todo = [s for s in shots if views(s) and (not only or str(s.id) in only)
+            and (fresh or any(not s.media.get(mk(sf, "picture")) for sf, *_ in views(s)))]  # fmt: skip
     reuse = {} if only else _plan_reuse(shots, todo)
     todo = [s for s in todo if s.id not in reuse]
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
@@ -393,36 +496,42 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
             (first if s.meta.get("location", "").lower() not in locs and
              s.meta.get("location", "").lower() not in {f.meta.get("location", "").lower() for f in first} else rest).append(s)  # fmt: skip
         for batch in (first, rest):
-            jobs = {}
+            jobs = []
             for s in batch:
-                both = len([c for c in s.characters if cx.chars.get(c) and cx.chars[c].role in
-                            (Role.lead_sister, Role.lead_brother)]) == 1  # fmt: skip
-                jobs[s.id] = (s, *_refs_for(cx, s, both))
+                split = (s.meta or {}).get("layout") == "split"
+                for sf, pic, _motion, chars in views(s):
+                    if not fresh and s.media.get(mk(sf, "picture")):
+                        continue
+                    # a split half shows one child on purpose; a normal shot draws both leads (the model's best case)
+                    both = not split and len([c for c in chars if cx.chars.get(c) and cx.chars[c].role in
+                                              (Role.lead_sister, Role.lead_brother)]) == 1  # fmt: skip
+                    refs, idx = _refs_for(cx, s, both, chars)
+                    jobs.append((s, sf, refs, _picture_prompt(cx, s, idx, pic, half=split)))
 
             def make(item):
-                s, refs, idx = item
+                s, sf, refs, prompt = item
                 try:
-                    img, cost = X.picture(_picture_prompt(cx, s, idx), refs)
-                    return s, img, cost, None
+                    img, cost = X.picture(prompt, refs)
+                    return s, sf, img, cost, None
                 except X.ProviderPaused:
                     raise
                 except Exception as e:  # noqa: BLE001 — one shot failing must not lose the others
-                    return s, None, 0.0, e
+                    return s, sf, None, 0.0, e
 
             with ThreadPoolExecutor(PICTURE_WORKERS) as pool:
-                for s, img, cost, err in pool.map(make, jobs.values()):
+                for s, sf, img, cost, err in pool.map(make, jobs):
                     if err is not None:
                         s.status, s.error = "failed", f"picture: {err}"[:500]
                         failed.append(s.order)
                         cx.db.commit()
                         continue
-                    raw, out = work / f"{s.id}_raw.jpg", work / f"{s.id}.jpg"
+                    raw, out = work / f"{s.id}{sf}_raw.jpg", work / f"{s.id}{sf}.jpg"
                     raw.write_bytes(img)
                     _ffmpeg("-i", str(raw), "-vf", "crop=iw:min(ih\\,iw*9/16)", "-q:v", "2", str(out))
-                    key = _put(_key(cx.ep, "pic", f"{s.id}-{X.new_id()}.jpg"), out)
-                    s.media = {**s.media, "picture": key, "clip": None, "seg": None}
+                    key = _put(_key(cx.ep, "pic", f"{s.id}{sf}-{X.new_id()}.jpg"), out)
+                    s.media = {**s.media, mk(sf, "picture"): key, mk(sf, "clip"): None, **NO_SEGS}
                     s.status, s.cost_usd = "review", round(s.cost_usd + cost, 4)
-                    if redo or only:
+                    if fresh and not sf:
                         s.regen_count += 1
                     cx.record("scenes", "image", X.PICTURE, cost, shot=str(s.id))
                     loc = s.meta.get("location", "").lower()
@@ -521,62 +630,67 @@ def _last_frame(video: Path, out: Path) -> bytes:
     return out.read_bytes()
 
 
-def _clips(s: KidsShot) -> list[str]:
-    return list(s.media.get("clips") or ([s.media["clip"]] if s.media.get("clip") else []))
+def _clips(s: KidsShot, sf: str = "") -> list[str]:
+    return list(
+        s.media.get(mk(sf, "clips")) or ([s.media[mk(sf, "clip")]] if s.media.get(mk(sf, "clip")) else [])
+    )
 
 
 def run_motion(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
-    shots = [
-        s
-        for s in cx.shots()
-        if s.shot_type in KIND and s.media.get("picture") and (not only or str(s.id) in only)
-    ]
     plan = []
-    for s in shots:
-        have = [] if (redo or only) else _clips(s)
-        need = pieces(s.duration_ms)
-        if len(have) < len(need):
-            plan.append((s, have, need))
+    for s in cx.shots():
+        if s.shot_type not in KIND or (only and str(s.id) not in only):
+            continue
+        for sf, _pic, motion, _chars in views(s):
+            if not s.media.get(mk(sf, "picture")):
+                continue
+            have = [] if (redo or only) else _clips(s, sf)
+            need = pieces(s.duration_ms)
+            if len(have) < len(need):
+                plan.append((s, sf, motion, have, need))
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
 
     def make(item):
-        s, have, need = item
+        s, sf, motion, have, need = item
         kind = KIND[s.shot_type]
-        what = (
-            s.meta.get("motion") or s.action or "The characters talk and react with small natural gestures."
-        )
+        what = motion or s.action or "The characters talk and react with small natural gestures."
         base = (f"3D animated family film. {what} Keep every character's face, hair and clothes exactly the same. "
                 "Smooth natural motion, gentle camera.")  # fmt: skip
         made, cost, prev = [], 0.0, (_path(have[-1]) if have else None)
         try:
             for i in range(len(have), len(need)):
                 if prev is None:
-                    img, prompt = _path(s.media["picture"]).read_bytes(), base
+                    img, prompt = _path(s.media[mk(sf, "picture")]).read_bytes(), base
                 else:
                     img = _last_frame(prev, work / f"{s.id}-{i}-last.jpg")
                     prompt = base + " Continue the same moment smoothly from this frame."
                 data = X.video_wait(X.video_submit(kind, img, prompt, need[i]))
-                f = work / f"{s.id}-{i}.mp4"
+                f = work / f"{s.id}{sf}-{i}.mp4"
                 f.write_bytes(data)
                 made.append((f, need[i]))
                 cost += X.video_usd(kind, need[i])
                 prev = f
-            return s, have, made, kind, cost, None
+            return s, sf, have, made, kind, cost, None
         except Exception as e:  # noqa: BLE001 — keep what was made; report per shot
-            return s, have, made, kind, cost, e
+            return s, sf, have, made, kind, cost, e
 
     failed, paused = [], None
     try:
         with ThreadPoolExecutor(6) as pool:
-            for s, have, made, kind, cost, err in pool.map(make, plan):
+            for s, sf, have, made, kind, cost, err in pool.map(make, plan):
                 keys = list(have)
                 for f, secs in made:
-                    keys.append(_put(_key(cx.ep, "clip", f"{s.id}-{X.new_id()}.mp4"), f))
+                    keys.append(_put(_key(cx.ep, "clip", f"{s.id}{sf}-{X.new_id()}.mp4"), f))
                     cx.record("motion", "video", X.VIDEO_MODELS[kind]["label"], X.video_usd(kind, secs),
                               shot=str(s.id), seconds=secs)  # fmt: skip
-                s.media = {**s.media, "clips": keys, "clip": keys[0] if keys else None, "seg": None}
+                s.media = {
+                    **s.media,
+                    mk(sf, "clips"): keys,
+                    mk(sf, "clip"): keys[0] if keys else None,
+                    **NO_SEGS,
+                }
                 s.cost_usd = round(s.cost_usd + cost, 4)
-                if redo or only:
+                if (redo or only) and not sf:
                     s.regen_count += 1
                 if isinstance(err, X.ProviderPaused):
                     paused = err
@@ -631,34 +745,92 @@ def _card(bg: Path, title: str, sub: str, out: Path, seconds: float) -> None:
     shutil.move(str(res.video), out)
 
 
-def _segment(s: KidsShot, work: Path) -> Path:
-    """The shot's 4K picture track for exactly its duration (cached in storage)."""
-    if s.media.get("seg") and get_storage().exists(s.media["seg"]):
-        return _path(s.media["seg"])
+ENC = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+
+
+def _track(s: KidsShot, sf: str, w: int, h: int, out: Path, work: Path) -> Path:
+    """One view's picture track at w×h for exactly the shot's duration: its clips (centre-cropped to the frame), or a
+    slow push-in on its picture."""
     d = s.duration_ms / 1000
-    out = work / f"seg-{s.id}.mp4"
-    enc = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-r", str(FPS)]
-    clips = _clips(s) if s.shot_type in KIND else []
+    clips = _clips(s, sf) if s.shot_type in KIND else []
     if clips:
         clip = _path(clips[0])
         if len(clips) > 1:  # chained clips (each continues from the last frame of the one before) → one take
-            lst = work / f"chain-{s.id}.txt"
+            lst = work / f"chain-{s.id}{sf}.txt"
             lst.write_text("\n".join(f"file '{_path(k)}'" for k in clips))
-            clip = work / f"chain-{s.id}.mp4"
+            clip = work / f"chain-{s.id}{sf}.mp4"
             _ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-an", "-c:v", "libx264", "-crf", "16",
                     "-pix_fmt", "yuv420p", str(clip))  # fmt: skip
         pad = max(0.0, d - _duration(clip))
         _ffmpeg("-i", str(clip), "-vf",
-                f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},unsharp=5:5:0.5,"
-                f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.3f}", "-t", f"{d:.3f}", *enc, str(out))  # fmt: skip
+                f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},unsharp=5:5:0.5,"
+                f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.3f}", "-t", f"{d:.3f}", *ENC, str(out))  # fmt: skip
     else:  # still: slow push-in on the picture (free); a reused picture pulls back instead, so it reads as a new shot
         frames = max(1, round(d * FPS))
         zoom = "max(1.08-0.0005*on,1.0)" if s.meta.get("reused_from") else "min(zoom+0.0005,1.08)"
-        _ffmpeg("-loop", "1", "-i", str(_path(s.media["picture"])), "-vf",
-                f"scale={int(W * 1.1)}:{int(H * 1.1)}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={int(W * 1.1)}:{int(H * 1.1)},zoompan=z='{zoom}':d={frames}"
-                f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={FPS},unsharp=5:5:0.4",
-                "-frames:v", str(frames), *enc, str(out))  # fmt: skip
+        _ffmpeg("-loop", "1", "-i", str(_path(s.media[mk(sf, "picture")])), "-vf",
+                f"scale={int(w * 1.1)}:{int(h * 1.1)}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={int(w * 1.1)}:{int(h * 1.1)},zoompan=z='{zoom}':d={frames}"
+                f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={FPS},unsharp=5:5:0.4",
+                "-frames:v", str(frames), *ENC, str(out))  # fmt: skip
+    return out
+
+
+def _segment(s: KidsShot, work: Path) -> Path:
+    """The shot's 4K picture track for exactly its duration (cached in storage)."""
+    if s.media.get("seg") and get_storage().exists(s.media["seg"]):
+        return _path(s.media["seg"])
+    return _track(s, "", W, H, work / f"seg-{s.id}.mp4", work)
+
+
+LABEL_H = 200  # height of the GOOD / BAD bar strip on a 4K split screen
+CHECK = ('<svg width="58" height="58" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#fff"/>'
+         '<path d="M6.5 12.5l3.6 3.6 7.4-8" fill="none" stroke="#1f9a3a" stroke-width="3.2" stroke-linecap="round" '
+         'stroke-linejoin="round"/></svg>')  # fmt: skip
+CROSS = ('<svg width="58" height="58" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#fff"/>'
+         '<path d="M7.8 7.8l8.4 8.4M16.2 7.8l-8.4 8.4" stroke="#d22d2d" stroke-width="3.2" stroke-linecap="round"/>'
+         "</svg>")  # fmt: skip
+
+
+def _label_strip(lg: str, out: Path) -> Path:
+    """The green GOOD HABIT / red BAD HABIT bars across the top of a split screen, in the video's language."""
+    from app.services.generation import renderer as R
+
+    if out.exists():
+        return out
+    good, bad = P.HABIT_LABELS[lg]
+    bar = ("flex:1;display:flex;align-items:center;justify-content:center;gap:22px;font:900 60px/1 'Inter Variable',"
+           "'Noto Sans Devanagari',sans-serif;color:#fff;letter-spacing:.02em;text-shadow:0 4px 0 rgba(0,0,0,.22)")  # fmt: skip
+    html = f"""<div style="position:absolute;inset:0;display:flex;background:#fff">
+<div style="{bar};background:linear-gradient(#4cc75a,#23a03a)">{CHECK}<span>{good}</span></div>
+<div style="width:6px;background:#fff"></div>
+<div style="{bar};background:linear-gradient(#f45b5b,#cf2b2b)">{CROSS}<span>{bad}</span></div></div>"""
+    png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});", theme_css="",
+                         width=W // 2, height=LABEL_H // 2, scale=2.0)  # fmt: skip
+    shutil.move(str(png), out)
+    return out
+
+
+def _segment_lang(s: KidsShot, lg: str, work: Path, bg: Path | None) -> Path:
+    """Habits layouts, made per language: a split screen (GOOD left, BAD right, labelled bars on top, white divider)
+    or a round title card (the habit's name over a soft blurred picture)."""
+    out = work / f"seg-{s.id}-{lg}.mp4"
+    if (s.meta or {}).get("layout") == "card":
+        card = (s.meta or {}).get("card") or {}
+        if bg is None:
+            raise RuntimeError(f"title card {s.order} has no picture to sit on")
+        _card(bg, card.get(lg) or card.get("en") or "", P.HABIT_CARD_SUB[lg], out, s.duration_ms / 1000)
+        return out
+    half = W // 2
+    left = _track(s, "", half, H, work / f"L-{s.id}.mp4", work) if not (work / f"L-{s.id}.mp4").exists() \
+        else work / f"L-{s.id}.mp4"  # fmt: skip
+    right = _track(s, "b", half, H, work / f"R-{s.id}.mp4", work) if not (work / f"R-{s.id}.mp4").exists() \
+        else work / f"R-{s.id}.mp4"  # fmt: skip
+    strip = _label_strip(lg, work / f"labels-{lg}.png")
+    fc = (f"[0:v][1:v]hstack=inputs=2[v0];[v0]drawbox=x={half - 6}:y=0:w=12:h={H}:color=white:t=fill[v1];"
+          "[2:v]format=rgba[lb];[v1][lb]overlay=0:0:shortest=0[v]")  # fmt: skip
+    _ffmpeg("-i", str(left), "-i", str(right), "-loop", "1", "-i", str(strip), "-filter_complex", fc,
+            "-map", "[v]", "-t", f"{s.duration_ms / 1000:.3f}", *ENC, str(out))  # fmt: skip
     return out
 
 
@@ -672,21 +844,38 @@ def _srt(entries: list[tuple[float, float, str]]) -> str:
 
 def run_assembly(cx: Ctx, redo: bool) -> None:
     ep, shots, lines = cx.ep, cx.shots(), {str(ln.id): ln for ln in cx.lines()}
-    missing = [
-        s.order for s in shots if not s.media.get("picture") or (s.shot_type in KIND and not _clips(s))
-    ]
+    missing = [s.order for s in shots if any(not s.media.get(mk(sf, "picture")) or
+                                             (s.shot_type in KIND and not _clips(s, sf)) for sf, *_ in views(s))]  # fmt: skip
     if missing:
         raise RuntimeError(f"shots without a picture/clip: {missing[:10]}")
+    pictured = [s for s in shots if s.media.get("picture")]
+    if not pictured:
+        raise RuntimeError("no shot has a picture")
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
     try:
-        segs = []
-        for s in shots:
+        segs: dict[str, list[Path]] = {lg: [] for lg in LANGS}
+        for i, s in enumerate(shots):
+            if (s.meta or {}).get("layout") in ("split", "card"):  # their words are in the video's language
+                # a title card sits on the next shot's picture (the round it opens), else the one before
+                near = next(
+                    (x for x in [*shots[i + 1 :], *reversed(shots[:i])] if x.media.get("picture")), None
+                )
+                bg = _path(near.media["picture"]) if near else None
+                for lg in LANGS:
+                    k = f"seg_{lg}"
+                    if not (s.media.get(k) and get_storage().exists(s.media[k])):
+                        seg = _segment_lang(s, lg, work, bg)
+                        s.media = {**s.media, k: _put(_key(ep, "seg", f"{s.id}-{lg}-{X.new_id()}.mp4"), seg)}
+                        cx.db.commit()
+                    segs[lg].append(_path(s.media[k]))
+                continue
             seg = _segment(s, work)
             if not s.media.get("seg"):
                 s.media = {**s.media, "seg": _put(_key(ep, "seg", f"{s.id}-{X.new_id()}.mp4"), seg)}
                 cx.db.commit()
-            segs.append(_path(s.media["seg"]))
-        cover = _path(shots[0].media["picture"])
+            for lg in LANGS:
+                segs[lg].append(_path(s.media["seg"]))
+        cover = _path(pictured[0].media["picture"])
         series_hi = cx.series.meta.get("name_hi", "") if cx.series.meta else ""
         _card(cover, cx.series.name, series_hi or "", work / "end.mp4", END_S)
         cx.db.execute(delete(KidsRender).where(KidsRender.episode_id == ep.id))
@@ -703,7 +892,7 @@ def run_assembly(cx: Ctx, redo: bool) -> None:
             _card(cover, card_title(title, cx.series.name, series_hi), cx.series.name if lg == "en" else (series_hi or cx.series.name), work / f"title-{lg}.mp4",
                   TITLE_S)  # fmt: skip
             (work / f"list-{lg}.txt").write_text("\n".join(f"file '{p}'" for p in
-                                                           [work / f"title-{lg}.mp4", *segs, work / "end.mp4"]))  # fmt: skip
+                                                           [work / f"title-{lg}.mp4", *segs[lg], work / "end.mp4"]))  # fmt: skip
             pic = work / f"picture-{lg}.mp4"
             _ffmpeg("-f", "concat", "-safe", "0", "-i", str(work / f"list-{lg}.txt"), "-c", "copy", str(pic))
             total = _duration(pic)
@@ -862,6 +1051,58 @@ def make_thumbnails(cx: Ctx) -> list[dict]:
     return options
 
 
+def _habit_thumb(good: Path, bad: Path, lg: str, out: Path) -> None:
+    """Two tilted cards — green GOOD HABITS ✓ with the good half, red BAD HABITS ✗ with the bad half — and a VS badge,
+    on a sunny background (rendered, so Hindi is spelled correctly)."""
+    from app.services.generation import renderer as R
+
+    g64, b64 = (base64.b64encode(p.read_bytes()).decode() for p in (good, bad))
+    gt, bt = P.HABITS_THUMB[lg]
+    font = "'Inter Variable','Noto Sans Devanagari',sans-serif"
+
+    def card(img: str, title: str, color: str, dark: str, icon: str, tilt: float, side: str) -> str:
+        return f"""<div style="position:absolute;top:58px;{side}:40px;width:576px;height:626px;transform:rotate({tilt}deg);
+background:#fff;border-radius:34px;box-shadow:0 18px 40px rgba(0,0,0,.35);overflow:hidden;border:10px solid {color}">
+<div style="height:118px;display:flex;align-items:center;justify-content:center;gap:16px;background:linear-gradient({color},{dark});
+font:900 62px/1 {font};color:#fff;text-shadow:0 4px 0 rgba(0,0,0,.25)">{icon}<span>{title}</span></div>
+<div style="position:absolute;top:118px;left:0;right:0;bottom:0;background:url(data:image/jpeg;base64,{img}) center/cover"></div></div>"""
+
+    html = f"""<div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 40%,#fff6b8,#ffd23f 45%,#ff9f1c)"></div>
+{card(g64, gt, "#2fb344", "#1d8a30", CHECK, -3, "left")}
+{card(b64, bt, "#e8383d", "#b8232a", CROSS, 3, "right")}
+<div style="position:absolute;left:50%;top:50%;width:150px;height:150px;margin:-75px 0 0 -75px;border-radius:50%;
+background:#ffd43b;border:9px solid #fff;box-shadow:0 10px 26px rgba(0,0,0,.35);display:flex;align-items:center;
+justify-content:center;font:900 64px/1 {font};color:#16245c">VS</div>"""
+    png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});", theme_css="",
+                         width=1280, height=720, scale=1.0)  # fmt: skip
+    shutil.move(str(png), out)
+
+
+def make_habit_thumbnails(cx: Ctx) -> list[dict]:
+    """Good-vs-Bad episodes: up to 3 two-card thumbnails from the first split shot of different rounds (no new art)."""
+    ep, options, seen = cx.ep, [], set()
+    rounds = [s for s in cx.shots() if (s.meta or {}).get("layout") == "split" and s.media.get("picture")
+              and s.media.get("picture_b")]  # fmt: skip
+    picks = []
+    for s in rounds:
+        if s.scene_id not in seen:
+            seen.add(s.scene_id)
+            picks.append(s)
+    looks = cx.output("outline").get("looks") or {}
+    for n, s in enumerate(picks[:3], 1):
+        habit = (looks.get(str(s.meta.get("scene_order", ""))) or {}).get("habit") or {}
+        item = {"idea": f"Good vs bad: {habit.get('en') or 'habit ' + str(n)}",
+                "text_en": " / ".join(P.HABITS_THUMB["en"]), "text_hi": " / ".join(P.HABITS_THUMB["hi"])}  # fmt: skip
+        for lg in LANGS:
+            with tempfile.TemporaryDirectory(dir=_tmp_root()) as wd:
+                png = Path(wd) / f"t{n}-{lg}.png"
+                _habit_thumb(_path(s.media["picture"]), _path(s.media["picture_b"]), lg, png)
+                item[lg] = _put(_key(ep, "thumb", f"thumb{n}-{lg}-{X.new_id()}.png"), png)
+        item["art"] = s.media["picture"]
+        options.append(item)
+    return options
+
+
 def choose_thumbnail(db: Session, ep: KidsEpisode, index: int) -> None:
     out = dict((ep.stages or {}).get("packaging", {}).get("output") or {})
     opt = out["thumbs"][index]
@@ -883,7 +1124,9 @@ def run_packaging(cx: Ctx, redo: bool) -> None:
         title=ep.title_en, lesson=ep.objective, chapters=chapters,
         summary=" ".join(s.summary for s in scenes.values())[:3000]))  # fmt: skip
     cx.record("packaging", "llm", alias, cost)
-    pick = next((s for s in shots if len(s.characters) >= 2 and s.camera in ("medium", "close")), shots[0])
+    pictured = [s for s in shots if s.media.get("picture")]
+    pick = next((s for s in pictured if len(s.characters) >= 2 and s.camera in ("medium", "close")
+                 and not (s.meta or {}).get("layout")), pictured[0])  # fmt: skip
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
     try:
         for lg, r in renders.items():
@@ -901,7 +1144,7 @@ def run_packaging(cx: Ctx, redo: bool) -> None:
         cx.db.commit()
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    thumbs = make_thumbnails(cx)
+    thumbs = make_habit_thumbnails(cx) if is_habits(ep) else make_thumbnails(cx)
     if thumbs:
         cx.set_output("packaging", {**cx.output("packaging"), "thumbs": thumbs})
         choose_thumbnail(cx.db, ep, 0)
@@ -1030,10 +1273,11 @@ def estimate(db: Session, ep: KidsEpisode, stage: str) -> float:
     """Rough cost of running a stage now (only what is missing)."""
     shots = db.scalars(select(KidsShot).where(KidsShot.episode_id == ep.id)).all()
     if stage == "scenes":
-        return round(sum(1 for s in shots if not s.media.get("picture")) * X.PICTURE_USD, 2)
+        return round(sum(1 for s in shots for sf, *_ in views(s) if not s.media.get(mk(sf, "picture")))
+                     * X.PICTURE_USD, 2)  # fmt: skip
     if stage == "motion":
         return round(sum(X.video_usd(KIND[s.shot_type], n) for s in shots if s.shot_type in KIND
-                         for n in pieces(s.duration_ms)[len(_clips(s)):]), 2)  # fmt: skip
+                         for sf, *_ in views(s) for n in pieces(s.duration_ms)[len(_clips(s, sf)):]), 2)  # fmt: skip
     if stage == "voice":
         return 0.0  # ElevenLabs plan credits
     return {"idea": 0.15, "outline": 0.2, "script": 0.6, "shots": 0.6, "packaging": 0.2}.get(stage, 0.0)
@@ -1046,7 +1290,7 @@ def remake_thumbnails(episode_id: str) -> None:
         cx = Ctx(db, ep)
         out = cx.output("packaging")
         try:
-            thumbs = make_thumbnails(cx)
+            thumbs = make_habit_thumbnails(cx) if is_habits(ep) else make_thumbnails(cx)
             cx.set_output(
                 "packaging", {**out, "thumbs": thumbs or out.get("thumbs", []), "thumbs_status": "done"}
             )

@@ -33,6 +33,11 @@ class Role(enum.StrEnum):
     narrator = "narrator"
 
 
+class EpisodeFormat(enum.StrEnum):
+    story = "story"  # one story with a lesson (hook → clash → mistake → idea → recap)
+    habits = "habits"  # Good Habit vs Bad Habit: rounds of split-screen comparisons, roles swap each round
+
+
 class ShotType(enum.StrEnum):
     motion = "motion"  # animated HTML scene
     still_pan = "still_pan"  # scene background + slow pan (template, no LLM cost)
@@ -106,6 +111,7 @@ class KidsEpisode(Base):
     title_en: Mapped[str] = mapped_column(String(160), default="")
     title_hi: Mapped[str] = mapped_column(String(160), default="")
     topic: Mapped[str] = mapped_column(Text, default="")  # my optional starting idea
+    format: Mapped[str] = mapped_column(String(16), default="story")  # story | habits (EpisodeFormat)
     objective: Mapped[str] = mapped_column(Text, default="")
     theme: Mapped[str | None] = mapped_column(String(40), nullable=True)
     settings: Mapped[list] = mapped_column(JSON, default=list)

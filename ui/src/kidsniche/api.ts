@@ -71,6 +71,9 @@ export type Character = {
 
 export type SeriesFull = Series & { characters: Character[]; themes: string[] };
 
+/** story: one story with a lesson; habits: Good Habit vs Bad Habit split-screen rounds. */
+export type EpisodeFormat = "story" | "habits";
+
 export type Episode = {
   id: string;
   series_id: string;
@@ -78,6 +81,7 @@ export type Episode = {
   title_en: string;
   title_hi: string;
   topic: string;
+  format: EpisodeFormat;
   objective: string;
   theme: string | null;
   stage: Stage;
@@ -164,8 +168,8 @@ export function useKidsMutations() {
       onSuccess: refresh,
     }),
     createEpisode: useMutation({
-      mutationFn: ({ seriesId, topic }: { seriesId: string; topic: string }) =>
-        api<Episode>(`/kids/series/${seriesId}/episodes`, { method: "POST", ...json({ topic }) }),
+      mutationFn: ({ seriesId, topic, format }: { seriesId: string; topic: string; format: EpisodeFormat }) =>
+        api<Episode>(`/kids/series/${seriesId}/episodes`, { method: "POST", ...json({ topic, format }) }),
       onSuccess: refresh,
     }),
     approve: useMutation({
@@ -223,6 +227,10 @@ export type Shot = {
   cost_usd: number;
   picture: string | null;
   clip: string | null;
+  /** full frame; split = GOOD (this shot) left, BAD (`bad`) right; card = rendered round title */
+  layout: "full" | "split" | "card";
+  card: { en: string; hi: string } | null;
+  bad: { picture_prompt: string; characters: string[]; picture: string | null; clip: string | null } | null;
 };
 export type Scene = {
   id: string;

@@ -112,7 +112,12 @@ def episode_detail(episode_id: uuid.UUID, db: Session = Depends(get_db)):
                    "camera": s.camera, "characters": s.characters, "picture_prompt": s.meta.get("picture", ""),
                    "motion": s.meta.get("motion", ""), "location": s.meta.get("location", ""),
                    "duration_ms": s.duration_ms, "status": s.status, "error": s.error, "regen_count": s.regen_count,
-                   "cost_usd": s.cost_usd, "picture": KM.url(s.media.get("picture")), "clip": KM.url(s.media.get("clip"))}
+                   "cost_usd": s.cost_usd, "picture": KM.url(s.media.get("picture")), "clip": KM.url(s.media.get("clip")),
+                   "layout": s.meta.get("layout") or "full", "card": s.meta.get("card"),
+                   "bad": {"picture_prompt": (s.meta.get("bad") or {}).get("picture", ""),
+                           "characters": (s.meta.get("bad") or {}).get("characters", []),
+                           "picture": KM.url(s.media.get("picture_b")), "clip": KM.url(s.media.get("clip_b"))}
+                   if s.meta.get("layout") == "split" else None}
                   for s in shots],
         "renders": [{"language": r.language, "duration_ms": r.duration_ms, "title": r.title, "titles": r.titles,
                      "description": r.description, "tags": r.tags, "chapters": r.chapters,
@@ -154,6 +159,7 @@ class ShotPatch(BaseModel):
     type: str | None = Field(None, pattern="^(motion|still_pan|still)$")
     picture_prompt: str | None = Field(None, max_length=3000)
     motion: str | None = Field(None, max_length=2000)
+    bad_picture_prompt: str | None = Field(None, max_length=3000)  # the BAD half of a split shot
 
 
 @router.patch("/shots/{shot_id}")
@@ -162,11 +168,13 @@ def patch_shot(shot_id: uuid.UUID, body: ShotPatch, db: Session = Depends(get_db
     ch = body.model_dump(exclude_unset=True)
     if "type" in ch:
         s.shot_type = ch["type"]
-        s.media = {**s.media, "seg": None}
+        s.media = {**s.media, "seg": None, "seg_en": None, "seg_hi": None}
     if "picture_prompt" in ch:
         s.meta = {**s.meta, "picture": ch["picture_prompt"]}
     if "motion" in ch:
         s.meta = {**s.meta, "motion": ch["motion"]}
+    if "bad_picture_prompt" in ch and s.meta.get("layout") == "split":
+        s.meta = {**s.meta, "bad": {**(s.meta.get("bad") or {}), "picture": ch["bad_picture_prompt"]}}
     db.commit()
     return {"ok": True}
 
