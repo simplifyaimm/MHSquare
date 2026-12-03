@@ -117,7 +117,9 @@ def _jpeg(path: Path, color: str) -> bytes:
 def test_split_halves_get_their_own_pictures_and_one_child_each(habits_episode, monkeypatch, tmp_path):
     _, _, eid, _ = habits_episode
     prompts = []
-    img = _jpeg(tmp_path / "p.jpg", "green")
+    img = _busy(
+        tmp_path / "p.jpg"
+    )  # a real-looking picture (a flat colour would count as side bars and be redrawn)
 
     def picture(prompt, refs):
         prompts.append(prompt)
@@ -178,3 +180,54 @@ def test_split_screen_track_is_two_halves_under_the_label_bars(monkeypatch, tmp_
     ):  # label bars across the full width and height of the top band
         assert px(x, y)[2] > 150 and px(x, y)[0] < 60
     assert px(540, 50)[0] > 150  # below the band: the BAD picture again
+
+
+def _padded(
+    path: Path,
+) -> bytes:  # a busy picture in the middle, flat grey side bars (what the model sometimes returns)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x360",  # noqa: S603, S607
+                    "-vf", "pad=640:360:140:0:gray", "-frames:v", "1", str(path)], check=True)  # fmt: skip
+    return path.read_bytes()
+
+
+def _busy(path: Path) -> bytes:
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360",  # noqa: S603, S607
+                    "-frames:v", "1", str(path)], check=True)  # fmt: skip
+    return path.read_bytes()
+
+
+def test_side_bars_are_detected(tmp_path):
+    assert KP._side_bars(_padded(tmp_path / "a.jpg"))
+    assert not KP._side_bars(_busy(tmp_path / "b.jpg"))
+    assert not KP._side_bars(b"not a picture")  # unreadable: never blocks a picture
+
+
+def test_a_padded_picture_is_redrawn_once_and_old_clips_are_dropped(habits_episode, monkeypatch, tmp_path):
+    _, _, eid, _ = habits_episode
+    padded, busy = _padded(tmp_path / "p.jpg"), _busy(tmp_path / "b.jpg")
+    prompts = []
+
+    def picture(prompt, refs):
+        prompts.append(prompt)
+        return (
+            busy if prompt.endswith(KP.FILL_FRAME) else padded
+        ), 0.04  # padded first, fills when told again
+
+    monkeypatch.setattr(X, "picture", picture)
+    with get_sessionmaker()() as db:
+        s = db.scalars(
+            select(KidsShot).where(KidsShot.episode_id == uuid.UUID(eid)).order_by(KidsShot.order)
+        ).first()
+        s.media = {**s.media, "clips": ["kidsniche/test/old.mp4"], "clip": "kidsniche/test/old.mp4"}
+        db.commit()
+        sid = str(s.id)
+    with get_sessionmaker()() as db:
+        ep = db.get(KidsEpisode, uuid.UUID(eid))
+        cx = KP.Ctx(db, ep)
+        KP.run_scenes(cx, True, [sid])
+        db.commit()
+        s = db.get(KidsShot, uuid.UUID(sid))
+        assert KP._clips(s) == []  # the new picture is animated afresh, not covered by the old clip
+        assert not KP._side_bars(KP._path(s.media["picture"]).read_bytes())
+        assert s.cost_usd >= 0.08  # both tries are paid for
+    assert prompts[-1].endswith(KP.FILL_FRAME) and not prompts[-2].endswith(KP.FILL_FRAME)

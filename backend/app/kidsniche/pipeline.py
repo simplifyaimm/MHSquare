@@ -436,7 +436,7 @@ def _picture_prompt(
     )
     sets = f" Setting: {look['set']}." if look.get("set") else ""
     picture = shot.meta.get("picture", "") if picture is None else picture
-    frame = HALF_FRAME if half else "16:9 composition with the characters in the middle band."
+    frame = HALF_FRAME if half else f"16:9 composition with the characters in the middle band. {FILL_FRAME}"
     return (
         f"{cx.series.style_prompt} {shot.camera.capitalize()} shot. {picture}{sets} "
         f"Characters: {who}. Exactly {sum(1 for k in idx if k in cx.chars)} people in the picture — these characters "
@@ -486,6 +486,26 @@ def _plan_reuse(shots: list[KidsShot], todo: list[KidsShot]) -> dict:
     return reuse
 
 
+FILL_FRAME = ("Fill the WHOLE frame edge to edge with the scene: no borders, bars, blank margins or blurred side "
+              "panels.")  # fmt: skip
+
+
+def _side_bars(img: bytes) -> bool:
+    """True when the picture's left AND right edges are flat (a smaller picture padded out to the frame)."""
+    p = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-vf", "scale=160:90,format=gray",  # noqa: S603, S607
+                        "-f", "rawvideo", "-"], input=img, capture_output=True, check=False)  # fmt: skip
+    raw = p.stdout
+    if p.returncode or len(raw) != 160 * 90:
+        return False
+
+    def flat(x0: int) -> bool:
+        vals = [raw[y * 160 + x] for y in range(90) for x in range(x0, x0 + 8)]
+        m = sum(vals) / len(vals)
+        return (sum((v - m) ** 2 for v in vals) / len(vals)) ** 0.5 < 6
+
+    return flat(0) and flat(152)
+
+
 def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
     shots = cx.shots()
     fresh = bool(redo or only)  # redo every view of the chosen shots; otherwise only views without a picture
@@ -518,6 +538,9 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
                 s, sf, refs, prompt = item
                 try:
                     img, cost = X.picture(prompt, refs)
+                    if _side_bars(img):  # drawn inside grey/blurred side panels: one more try, told to fill
+                        img, more = X.picture(prompt + " " + FILL_FRAME, refs)
+                        cost += more
                     return s, sf, img, cost, None
                 except X.ProviderPaused:
                     raise
@@ -535,7 +558,9 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
                     raw.write_bytes(img)
                     _ffmpeg("-i", str(raw), "-vf", "crop=iw:min(ih\\,iw*9/16)", "-q:v", "2", str(out))
                     key = _put(_key(cx.ep, "pic", f"{s.id}{sf}-{X.new_id()}.jpg"), out)
-                    s.media = {**s.media, mk(sf, "picture"): key, mk(sf, "clip"): None, **NO_SEGS}
+                    # a new picture makes its old clips stale: motion must animate this one
+                    s.media = {**s.media, mk(sf, "picture"): key, mk(sf, "clip"): None, mk(sf, "clips"): [],
+                               **NO_SEGS}  # fmt: skip
                     s.status, s.cost_usd = "review", round(s.cost_usd + cost, 4)
                     if fresh and not sf:
                         s.regen_count += 1
