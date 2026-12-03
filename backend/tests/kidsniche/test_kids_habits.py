@@ -146,9 +146,12 @@ def test_split_screen_track_is_two_halves_under_the_label_bars(monkeypatch, tmp_
         dst.parent.mkdir(parents=True, exist_ok=True)
         _jpeg(dst, color)
 
-    def strip(lg, out):  # the real one is rendered by Chromium; a plain blue bar stands in
+    def strip(
+        lg, out
+    ):  # the real one is rendered by Chromium; a plain blue bar stands in — at HALF size, so the
+        # split must still stretch it across the full width (a half-size still once covered only the GOOD side)
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",  # noqa: S603, S607
-                        f"color=c=blue:s={KP.W}x{KP.LABEL_H}", "-frames:v", "1", str(out)], check=True)  # fmt: skip
+                        f"color=c=blue:s={KP.W // 2}x{KP.LABEL_H // 2}", "-frames:v", "1", str(out)], check=True)  # fmt: skip
         return out
 
     monkeypatch.setattr(KP, "_label_strip", strip)
@@ -168,4 +171,10 @@ def test_split_screen_track_is_two_halves_under_the_label_bars(monkeypatch, tmp_
     assert px(160, 200)[1] > 90 and px(160, 200)[0] < 60  # left half: the GOOD picture (green)
     assert px(480, 200)[0] > 150 and px(480, 200)[1] < 60  # right half: the BAD picture (red)
     assert min(px(320, 200)) > 200  # white divider
-    assert px(100, 10)[2] > 150 and px(100, 10)[0] < 60  # label bars across the top
+    for x, y in (
+        (100, 10),
+        (540, 10),
+        (540, 34),
+    ):  # label bars across the full width and height of the top band
+        assert px(x, y)[2] > 150 and px(x, y)[0] < 60
+    assert px(540, 50)[0] > 150  # below the band: the BAD picture again

@@ -429,7 +429,10 @@ def _picture_prompt(
         if s in cx.chars
     )
     loc = (
-        f" The room must match reference {idx['_set']} (same furniture and colours)." if "_set" in idx else ""
+        f" The room must match reference {idx['_set']} (same furniture and colours); take ONLY the room from it — "
+        "anyone shown in it is not in this picture, and beds stay empty unless a character here is in one."
+        if "_set" in idx
+        else ""
     )
     sets = f" Setting: {look['set']}." if look.get("set") else ""
     picture = shot.meta.get("picture", "") if picture is None else picture
@@ -802,14 +805,16 @@ def _label_strip(lg: str, out: Path) -> Path:
     if out.exists():
         return out
     good, bad = P.HABIT_LABELS[lg]
-    bar = ("flex:1;display:flex;align-items:center;justify-content:center;gap:22px;font:900 60px/1 'Inter Variable',"
-           "'Noto Sans Devanagari',sans-serif;color:#fff;letter-spacing:.02em;text-shadow:0 4px 0 rgba(0,0,0,.22)")  # fmt: skip
+    big = 'width="112" height="112"'
+    bar = ("flex:1;display:flex;align-items:center;justify-content:center;gap:34px;font:900 112px/1 'Inter Variable',"
+           "'Noto Sans Devanagari',sans-serif;color:#fff;letter-spacing:.02em;text-shadow:0 6px 0 rgba(0,0,0,.22)")  # fmt: skip
     html = f"""<div style="position:absolute;inset:0;display:flex;background:#fff">
-<div style="{bar};background:linear-gradient(#4cc75a,#23a03a)">{CHECK}<span>{good}</span></div>
-<div style="width:6px;background:#fff"></div>
-<div style="{bar};background:linear-gradient(#f45b5b,#cf2b2b)">{CROSS}<span>{bad}</span></div></div>"""
+<div style="{bar};background:linear-gradient(#4cc75a,#23a03a)">{CHECK.replace('width="58" height="58"', big)}<span>{good}</span></div>
+<div style="width:12px;background:#fff"></div>
+<div style="{bar};background:linear-gradient(#f45b5b,#cf2b2b)">{CROSS.replace('width="58" height="58"', big)}<span>{bad}</span></div></div>"""
+    # full size at scale 1: the still renderer does not upscale, so a half-size render covered only half the width
     png = R.render_still(html=html, css="", js="window.__scene=gsap.timeline().to({},{duration:.1});", theme_css="",
-                         width=W // 2, height=LABEL_H // 2, scale=2.0)  # fmt: skip
+                         width=W, height=LABEL_H, scale=1.0)  # fmt: skip
     shutil.move(str(png), out)
     return out
 
@@ -831,7 +836,7 @@ def _segment_lang(s: KidsShot, lg: str, work: Path, bg: Path | None) -> Path:
         else work / f"R-{s.id}.mp4"  # fmt: skip
     strip = _label_strip(lg, work / f"labels-{lg}.png")
     fc = (f"[0:v][1:v]hstack=inputs=2[v0];[v0]drawbox=x={half - 6}:y=0:w=12:h={H}:color=white:t=fill[v1];"
-          "[2:v]format=rgba[lb];[v1][lb]overlay=0:0:shortest=0[v]")  # fmt: skip
+          f"[2:v]scale={W}:{LABEL_H},format=rgba[lb];[v1][lb]overlay=0:0:shortest=0[v]")  # fmt: skip
     _ffmpeg("-i", str(left), "-i", str(right), "-loop", "1", "-i", str(strip), "-filter_complex", fc,
             "-map", "[v]", "-t", f"{s.duration_ms / 1000:.3f}", *ENC, str(out))  # fmt: skip
     return out
@@ -1068,7 +1073,7 @@ def _habit_thumb(good: Path, bad: Path, lg: str, out: Path) -> None:
 background:#fff;border-radius:34px;box-shadow:0 18px 40px rgba(0,0,0,.35);overflow:hidden;border:10px solid {color}">
 <div style="height:118px;display:flex;align-items:center;justify-content:center;gap:16px;background:linear-gradient({color},{dark});
 font:900 62px/1 {font};color:#fff;text-shadow:0 4px 0 rgba(0,0,0,.25)">{icon}<span>{title}</span></div>
-<div style="position:absolute;top:118px;left:0;right:0;bottom:0;background:url(data:image/jpeg;base64,{img}) center/cover"></div></div>"""
+<div style="position:absolute;top:118px;left:0;right:0;bottom:0;background:url(data:image/jpeg;base64,{img}) center/200% auto"></div></div>"""
 
     html = f"""<div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 40%,#fff6b8,#ffd23f 45%,#ff9f1c)"></div>
 {card(g64, gt, "#2fb344", "#1d8a30", CHECK, -3, "left")}
