@@ -408,8 +408,9 @@ def run_shots(cx: Ctx, redo: bool) -> None:
 
 # ---------------------------------------------------------------- stage 5: pictures
 HALF_FRAME = ("This picture becomes ONE HALF of a split screen (only its middle half of the width is shown): put the "
-              "character and the key prop in the centre third of the width, full body or knees-up, with plain "
-              "background towards the left and right edges. ONLY this ONE child in the whole picture: no second child, no "
+              "character and the key prop in the centre third of the width, full body or knees-up. Draw ONE continuous "
+              "wide scene: the room carries on naturally to the left and right edges, with no borders, bars, blurred "
+              "side panels, frames or picture-in-picture. ONLY this ONE child in the whole picture: no second child, no "
               "sibling sleeping in a bed, no reflection or double of the child, nobody in the background.")  # fmt: skip
 
 
