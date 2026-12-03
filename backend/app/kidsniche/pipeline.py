@@ -409,7 +409,8 @@ def run_shots(cx: Ctx, redo: bool) -> None:
 # ---------------------------------------------------------------- stage 5: pictures
 HALF_FRAME = ("This picture becomes ONE HALF of a split screen (only its middle half of the width is shown): put the "
               "character and the key prop in the centre third of the width, full body or knees-up, with plain "
-              "background towards the left and right edges.")  # fmt: skip
+              "background towards the left and right edges. ONLY this ONE child in the whole picture: no second child, no "
+              "sibling sleeping in a bed, no reflection or double of the child, nobody in the background.")  # fmt: skip
 
 
 def _picture_prompt(
@@ -459,7 +460,8 @@ def _refs_for(
             refs.append(p)
             idx[s] = len(refs)
     loc = ((cx.series.meta or {}).get("locations") or {}).get(shot.meta.get("location", "").lower())
-    if loc and get_storage().exists(loc):
+    # a split half shows one child: the location picture (which shows the whole family) made the model copy its people
+    if loc and get_storage().exists(loc) and (shot.meta or {}).get("layout") != "split":
         refs.append(_path(loc))
         idx["_set"] = len(refs)
     return refs, idx

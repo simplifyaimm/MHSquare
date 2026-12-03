@@ -135,6 +135,7 @@ def test_split_halves_get_their_own_pictures_and_one_child_each(habits_episode, 
     assert all("Exactly 1 people" in p for p in halves)  # one child per half, the other lead is not added
     assert "Pahi = reference 1" in halves[0] and "Prish = reference 1" in halves[1]
     assert all("Exactly 2 people" in p for p in prompts if KP.HALF_FRAME not in p)
+    assert all("must match reference" not in p for p in halves)  # no room picture full of family members
 
 
 def test_split_screen_track_is_two_halves_under_the_label_bars(monkeypatch, tmp_path):
