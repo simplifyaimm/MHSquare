@@ -149,3 +149,46 @@ def test_ai_cover_generation_flow(logged_in, monkeypatch):
         with get_sessionmaker()() as db:
             db.query(BrandAsset).delete()
             db.commit()
+
+
+def test_cover_falls_back_to_gemini_when_the_image_gen_provider_is_out_of_credit(tmp_path, monkeypatch):
+    from app.llm.errors import ErrorKind, LLMError
+
+    calls = []
+
+    def fake_image(alias, prompt, *, size, extra=None, **kw):
+        calls.append((alias, extra))
+        if alias == AI.IMAGE_ALIAS:
+            raise LLMError(
+                ErrorKind.budget, "all models unavailable (image-gen). Last: You have no credits remaining"
+            )
+        return png(768, 1344, busy_right=len(calls) == 2), client.CallResult(alias=alias, cost_usd=0.04)
+
+    monkeypatch.setattr(client, "generate_image", fake_image)
+    monkeypatch.setattr(AI.style, "accent", lambda profile, p: "#e63946")
+    project = type("P", (), {"pillar": "growth"})()
+    jpg, cost, alias = AI.draw_short_cover({"highlight": "JUDGE"}, "A writer doing a judge's job", project, None,
+                                           _photo(tmp_path))  # fmt: skip
+    # OpenAI is tried once; both drawings (the redraw too) then go to Gemini, told the 9:16 shape it ignores `size` for
+    assert [a for a, _ in calls] == [AI.IMAGE_ALIAS, AI.FALLBACK_ALIAS, AI.FALLBACK_ALIAS]
+    assert calls[1][1] == {"image_config": {"aspect_ratio": "9:16"}}
+    assert alias == AI.FALLBACK_ALIAS and jpg[:2] == b"\xff\xd8"
+    assert Image.open(io.BytesIO(jpg)).size == AI.OUT["short"]
+
+
+def test_our_own_daily_budget_does_not_switch_cover_models(monkeypatch):
+    from app.llm.errors import ErrorKind, LLMError
+
+    calls = []
+
+    def fake_image(alias, prompt, *, size, **kw):
+        calls.append(alias)
+        raise LLMError(ErrorKind.budget, "mhsquare daily budget reached", 429)
+
+    monkeypatch.setattr(client, "generate_image", fake_image)
+    monkeypatch.setattr(client, "provider_down", lambda e: False)
+    try:
+        AI._image("p", "short", {})
+    except LLMError:
+        pass
+    assert calls == [AI.IMAGE_ALIAS]

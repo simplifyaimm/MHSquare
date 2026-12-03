@@ -19,6 +19,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.llm import client as llm
+from app.llm.errors import LLMError
 from app.models import Project
 from app.services import routing, style
 from app.services.planner import extract_json
@@ -30,6 +31,28 @@ OUT = {"youtube": (1920, 1080), "short": (1080, 1920)}
 # exact 16:9 / 9:16 (sizes must be multiples of 16): nothing the model draws is cropped away
 CANVAS = {"youtube": "1920x1088", "short": "1088x1920"}
 IMAGE_ALIAS = "image-gen"  # LiteLLM alias; its model is chosen in Settings → AI providers
+# when the image-gen provider can't serve (no credit, key, account): Gemini via OpenRouter (the Kids image alias).
+# Gemini ignores `size`, so the aspect ratio is sent its own way.
+FALLBACK_ALIAS = "kids-image"
+ASPECT = {"youtube": "16:9", "short": "9:16"}
+
+
+def _image(prompt: str, fmt: str, state: dict) -> tuple[bytes, "llm.CallResult"]:
+    """Draw with image-gen; if its provider is unavailable, with the fallback (and stay on it for `state`'s call)."""
+    if not state.get("fallback"):
+        try:
+            return llm.generate_image(IMAGE_ALIAS, prompt, size=CANVAS[fmt], timeout=300)
+        except LLMError as e:
+            if not ("all models unavailable" in str(e) or llm.provider_down(e)):
+                raise  # mhsquare's own daily budget, a bad prompt…: not a reason to switch models
+            log.warning(
+                "cover: %s unavailable (%s); drawing with %s", IMAGE_ALIAS, str(e)[:160], FALLBACK_ALIAS
+            )
+            state["fallback"] = True
+    return llm.generate_image(FALLBACK_ALIAS, prompt, size=CANVAS[fmt], timeout=300,
+                              extra={"image_config": {"aspect_ratio": ASPECT[fmt]}})  # fmt: skip
+
+
 PHOTO_ZONE = 0.42  # youtube: the right share of the width kept empty for the creator's photo
 
 
@@ -289,10 +312,9 @@ def draw(
     """Draw a cover; if graphics landed in the photo zone, redraw once and keep the cleaner design."""
     accent = style.accent(profile, project)
     prompt = image_prompt(c, fmt, accent, person_png is not None)
-    best, cost, alias = None, 0.0, IMAGE_ALIAS
+    best, cost, alias, state = None, 0.0, IMAGE_ALIAS, {}
     for attempt in range(2 if person_png is not None else 1):
-        img, res = llm.generate_image(IMAGE_ALIAS, prompt + (RETRY_NOTE if attempt else ""), size=CANVAS[fmt],
-                                      timeout=300)  # fmt: skip
+        img, res = _image(prompt + (RETRY_NOTE if attempt else ""), fmt, state)
         cost, alias = cost + res.cost_usd, res.alias
         busy = zone_busy(img, fmt) if person_png is not None else 0.0
         log.info("cover %s attempt %d: photo-zone busy %.4f", fmt, attempt + 1, busy)
@@ -466,10 +488,9 @@ def draw_short_cover(cover: dict, line: str, project: Project, profile, person_p
     prompt = short_cover_prompt(line, cover.get("highlight") or "", cover.get("visual") or "", accent)
     if variation:
         prompt += f"\n\nOne small variation for this cover (keep the layout system): {variation}"
-    best, cost, alias = None, 0.0, IMAGE_ALIAS
+    best, cost, alias, state = None, 0.0, IMAGE_ALIAS, {}
     for attempt in range(2 if person_png is not None else 1):
-        img, res = llm.generate_image(IMAGE_ALIAS, prompt + (RETRY_NOTE if attempt else ""), size=CANVAS["short"],
-                                      timeout=300)  # fmt: skip
+        img, res = _image(prompt + (RETRY_NOTE if attempt else ""), "short", state)
         cost, alias = cost + res.cost_usd, res.alias
         busy = _busy_box(img, OUT["short"], SHORT_PHOTO_BOX) if person_png is not None else 0.0
         log.info("short cover attempt %d: photo-zone busy %.4f", attempt + 1, busy)

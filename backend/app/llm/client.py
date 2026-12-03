@@ -281,8 +281,9 @@ def chat(
 
 
 def generate_image(alias: str, prompt: str, *, size: str = "1536x1024", fallbacks: list[str] | None = None,
-                   timeout: float = 300) -> tuple[bytes, CallResult]:  # fmt: skip
-    used, resp = _call("/images/generations", {"prompt": prompt, "n": 1, "size": size},
+                   timeout: float = 300, extra: dict | None = None) -> tuple[bytes, CallResult]:  # fmt: skip
+    """`extra`: provider-specific body fields (e.g. Gemini's image_config.aspect_ratio — it ignores `size`)."""
+    used, resp = _call("/images/generations", {"prompt": prompt, "n": 1, "size": size, **(extra or {})},
                        [alias, *(fallbacks or [])], timeout)  # fmt: skip
     item = (resp.json().get("data") or [{}])[0]
     if item.get("b64_json"):
