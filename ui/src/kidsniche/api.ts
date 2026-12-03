@@ -172,6 +172,10 @@ export function useKidsMutations() {
         api<Episode>(`/kids/series/${seriesId}/episodes`, { method: "POST", ...json({ topic, format }) }),
       onSuccess: refresh,
     }),
+    deleteEpisode: useMutation({
+      mutationFn: (id: string) => api(`/kids/episodes/${id}`, { method: "DELETE" }),
+      onSuccess: refresh,
+    }),
     approve: useMutation({
       mutationFn: ({ id, stage }: { id: string; stage: Stage }) =>
         api<Episode>(`/kids/episodes/${id}/stages/${stage}/approve`, { method: "POST" }),

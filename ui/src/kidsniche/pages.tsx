@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ChevronLeft, Lock, Plus } from "lucide-react";
+import { CardDelete } from "@/components/CardDelete";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -190,8 +191,24 @@ function EpisodeList({ series }: { series: SeriesFull }) {
 
 function EpisodeCard({ ep }: { ep: Episode }) {
   const done = STAGES.filter((s) => ep.stages[s]?.status === "approved").length;
+  const { deleteEpisode } = useKidsMutations();
+  const running = Object.values(ep.stages).some((s) => s?.status === "running");
   return (
-    <Link to={`/kids/episodes/${ep.id}`} className="group">
+    <div className="relative">
+      <EpisodeLink ep={ep} done={done} />
+      <CardDelete
+        name={`#${ep.number} ${ep.title_en || ep.topic || "Untitled episode"}`}
+        what="pictures, voices, clips, renders and thumbnails"
+        busyReason={running ? "A stage is running; wait for it to finish" : undefined}
+        onDelete={() => deleteEpisode.mutateAsync(ep.id)}
+      />
+    </div>
+  );
+}
+
+function EpisodeLink({ ep, done }: { ep: Episode; done: number }) {
+  return (
+    <Link to={`/kids/episodes/${ep.id}`} className="group block h-full">
       <Card className="h-full transition-colors group-hover:border-accent/50">
         <CardContent className="flex flex-col gap-2">
           <div className="flex items-start justify-between gap-2">
@@ -209,7 +226,7 @@ function EpisodeCard({ ep }: { ep: Episode }) {
           <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
             <div className="h-full bg-accent" style={{ width: `${(done / STAGES.length) * 100}%` }} />
           </div>
-          <div className="flex justify-between font-mono text-xs text-muted">
+          <div className="flex justify-between pr-8 font-mono text-xs text-muted">
             <span>{STAGE_LABEL[ep.stage]}</span>
             <span>
               {usd(ep.cost_usd)} / {usd(ep.budget_usd)}

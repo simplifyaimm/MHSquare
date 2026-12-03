@@ -135,3 +135,19 @@ def test_tech_projects_unaffected(logged_in):
     assert client.get("/api/projects").status_code == 200
     _series(client, csrf)
     assert client.get("/api/projects").json() == client.get("/api/projects").json()
+
+
+def test_deleting_an_episode_removes_its_files(logged_in):
+    import io
+
+    from app.services.storage import get_storage
+
+    client, csrf = logged_in
+    h = {"X-CSRF-Token": csrf}
+    s = _series(client, csrf)
+    e = client.post(f"/api/kids/series/{s['id']}/episodes", json={"topic": "teeth"}, headers=h).json()
+    key = f"kidsniche/{e['id']}/pic/a.jpg"
+    get_storage().put_stream(key, io.BytesIO(b"x"))
+    assert client.delete(f"/api/kids/episodes/{e['id']}", headers=h).status_code == 204
+    assert client.get(f"/api/kids/episodes/{e['id']}").status_code == 404
+    assert not get_storage().exists(key)

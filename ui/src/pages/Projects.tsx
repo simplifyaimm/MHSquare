@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
+import { CardDelete } from "@/components/CardDelete";
 import { ProjectStatusChip } from "@/components/ProjectStatusChip";
 import { TopicCheckHint } from "@/components/TopicCheckHint";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
-import { fmtMs, useCreateProject, useProjects, type Project } from "@/lib/projects";
+import { fmtMs, useCreateProject, useDeleteProject, useProjects, type Project } from "@/lib/projects";
 import {
   CONTENT_TYPE_LABEL,
   useProjectStats,
@@ -27,6 +28,7 @@ export function ProjectsPage() {
   const { data, isLoading, error } = useProjects();
   const { data: profile } = useStyleProfile();
   const [creating, setCreating] = useState(false);
+  const del = useDeleteProject();
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
@@ -57,29 +59,41 @@ export function ProjectsPage() {
           const ms = narrationMs(p);
           const color = p.pillar && profile ? profile.brand.pillars[p.pillar]?.color : undefined;
           return (
-            <Link key={p.id} to={`/projects/${p.id}`} className="group">
-              <Card className="h-full overflow-hidden transition-colors group-hover:border-accent/50">
-                {color && <div className="h-1" style={{ background: color }} />}
-                <CardContent className="flex h-full flex-col gap-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <h2 className="font-medium break-words">{p.name}</h2>
-                    <ProjectStatusChip status={p.status} />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 text-xs text-muted">
-                    <span className="rounded bg-surface-2 px-1.5 py-0.5">
-                      {CONTENT_TYPE_LABEL[p.content_type] ?? p.content_type}
-                    </span>
-                    {p.topic_kind && (
-                      <span className="rounded bg-surface-2 px-1.5 py-0.5">{p.topic_kind}</span>
-                    )}
-                  </div>
-                  <div className="mt-auto flex justify-between font-mono text-xs text-muted">
-                    <span>{ms ? fmtMs(ms) : "—"}</span>
-                    <span>{new Date(p.created_at).toLocaleDateString()}</span>
-                  </div>
-                </CardContent>
-              </Card>
-            </Link>
+            <div key={p.id} className="relative">
+              <Link to={`/projects/${p.id}`} className="group block h-full">
+                <Card className="h-full overflow-hidden transition-colors group-hover:border-accent/50">
+                  {color && <div className="h-1" style={{ background: color }} />}
+                  <CardContent className="flex h-full flex-col gap-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <h2 className="font-medium break-words">{p.name}</h2>
+                      <ProjectStatusChip status={p.status} />
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-xs text-muted">
+                      <span className="rounded bg-surface-2 px-1.5 py-0.5">
+                        {CONTENT_TYPE_LABEL[p.content_type] ?? p.content_type}
+                      </span>
+                      {p.topic_kind && (
+                        <span className="rounded bg-surface-2 px-1.5 py-0.5">{p.topic_kind}</span>
+                      )}
+                    </div>
+                    <div className="mt-auto flex justify-between pr-8 font-mono text-xs text-muted">
+                      <span>{ms ? fmtMs(ms) : "—"}</span>
+                      <span>{new Date(p.created_at).toLocaleDateString()}</span>
+                    </div>
+                  </CardContent>
+                </Card>
+              </Link>
+              <CardDelete
+                name={p.name}
+                what="files (narration, video, renders, covers, Shorts)"
+                busyReason={
+                  p.status === "ingesting" || p.status === "finalizing"
+                    ? "Wait for the running step to finish"
+                    : undefined
+                }
+                onDelete={() => del.mutateAsync(p.id)}
+              />
+            </div>
           );
         })}
       </div>

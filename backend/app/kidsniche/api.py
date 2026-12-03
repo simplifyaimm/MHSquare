@@ -24,6 +24,7 @@ from app.kidsniche.models import (
     KidsUsageEvent,
     Role,
 )
+from app.services.storage import get_storage
 
 router = APIRouter(prefix="/kids", tags=["kids"], dependencies=[Depends(get_current_user)])
 
@@ -281,6 +282,7 @@ def delete_episode(episode_id: uuid.UUID, db: Session = Depends(get_db)):
         raise HTTPException(status.HTTP_409_CONFLICT, "A stage is running; wait for it to finish")
     db.delete(ep)
     db.commit()
+    get_storage().delete_prefix(f"kidsniche/{episode_id}")  # pictures, voices, clips, renders, thumbnails
 
 
 @router.post("/episodes/{episode_id}/stages/{stage}/approve")
