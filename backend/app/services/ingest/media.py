@@ -185,6 +185,13 @@ def _audio_concat_filter(keeps: list[tuple[int, int]], fade_s: float = 0.004) ->
     return ";".join(parts)
 
 
+def remux(src: Path, dst: Path) -> None:
+    """Copy the streams into a fresh container (fresh timestamps, duration and index); no re-encode."""
+    extra = ["-movflags", "+faststart"] if dst.suffix in (".mp4", ".m4a") else []
+    _run(["ffmpeg", "-nostdin", "-y", "-fflags", "+genpts", "-i", str(src), "-map", "0", "-c", "copy", *extra,
+          str(dst)])  # fmt: skip
+
+
 def cut_audio(src: Path, dst: Path, keeps: list[tuple[int, int]]) -> None:
     if not keeps:
         raise MediaError("nothing left after cuts")

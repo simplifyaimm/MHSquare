@@ -24,18 +24,18 @@ LIMITS = {
 }
 EXTENSIONS = {
     AssetKind.script: {"md", "txt"},
-    AssetKind.audio: {"wav", "m4a", "mp3"},
+    AssetKind.audio: {"wav", "m4a", "mp3", "webm"},  # webm: an in-app recording (Chrome/Firefox, Opus)
     AssetKind.facecam: {"mp4", "mov", "webm", "mkv"},
     AssetKind.character_ref: {"png", "jpg", "jpeg", "webp"},
 }
 MIMES = {
-    AssetKind.audio: {"audio/wav", "audio/mpeg", "audio/mp4", "video/mp4"},
+    AssetKind.audio: {"audio/wav", "audio/mpeg", "audio/mp4", "video/mp4", "video/webm"},
     AssetKind.facecam: {"video/mp4", "video/quicktime", "video/webm"},
     AssetKind.character_ref: {"image/png", "image/jpeg", "image/webp"},
 }
 STORED_EXT = {
     "audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp4": "m4a", "video/mp4": "mp4",
-    "video/quicktime": "mov", "video/webm": "webm", "image/png": "png", "image/jpeg": "jpg",
+    "video/quicktime": "mov", "video/webm": "webm", "audio/webm": "webm", "image/png": "png", "image/jpeg": "jpg",
     "image/webp": "webp", "text/markdown": "md", "text/plain": "txt",
 }  # fmt: skip
 SINGLE_KINDS = {AssetKind.script, AssetKind.audio, AssetKind.facecam}
@@ -63,6 +63,22 @@ def check_declared(db: Session, project: Project, kind: str, filename: str, size
         )
         if n >= MAX_CHARACTER_REFS:
             raise UploadRejected(f"At most {MAX_CHARACTER_REFS} character reference images")
+
+
+def finish_recording(src: Path, workdir: Path) -> tuple[Path, str]:
+    """A browser recording (MediaRecorder) has no duration or seek index — it was written as it was recorded.
+    Remux it (no re-encode) so it has both; returns (file, extension). Unknown content is left to `finalize`."""
+    with src.open("rb") as f:
+        mime = media.sniff(f.read(64)) or ""
+    ext = {"video/webm": "webm", "video/mp4": "mp4", "audio/mp4": "m4a"}.get(mime)
+    if ext is None:
+        return src, "webm"
+    out = workdir / f"recording.{ext}"
+    try:
+        media.remux(src, out)
+    except media.MediaError:
+        return src, ext  # finalize still validates it
+    return out, ext
 
 
 def tmp_path(upload_id: uuid.UUID) -> Path:
@@ -105,7 +121,7 @@ def finalize(db: Session, project: Project, kind: str, src: Path, original_name:
             if meta.get("duration_ms", 0) <= 0:
                 raise UploadRejected(f"{kind}: zero-length media")
             if kind == AssetKind.audio:
-                mime = {"video/mp4": "audio/mp4"}.get(mime, mime)
+                mime = {"video/mp4": "audio/mp4", "video/webm": "audio/webm"}.get(mime, mime)
 
     storage = get_storage()
     if kind in SINGLE_KINDS:

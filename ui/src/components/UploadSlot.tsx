@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import { CheckCircle2, FileUp, Trash2, X } from "lucide-react";
+import { CheckCircle2, FileUp, Mic, Trash2, Video, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "./ui/button";
+import { Recorder } from "./Recorder";
 import { fmtBytes, fmtMs, uploadFile, useDeleteAsset, type Asset } from "@/lib/projects";
 import { cn } from "@/lib/utils";
 
@@ -16,6 +17,8 @@ export function UploadSlot({
   assets,
   multiple = false,
   max = 1,
+  record = false,
+  scriptUrl,
 }: {
   projectId: string;
   kind: Kind;
@@ -25,6 +28,10 @@ export function UploadSlot({
   assets: Asset[];
   multiple?: boolean;
   max?: number;
+  /** offer recording it here (audio / face-cam) */
+  record?: boolean;
+  /** the project script, for the recorder teleprompter */
+  scriptUrl?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const qc = useQueryClient();
@@ -32,6 +39,7 @@ export function UploadSlot({
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const [recording, setRecording] = useState(false);
 
   const onFiles = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -121,6 +129,20 @@ export function UploadSlot({
         </div>
       ))}
 
+      {record && canAdd && (kind === "audio" || kind === "facecam") && (
+        <Button variant="secondary" className="self-start" onClick={() => setRecording(true)}>
+          {kind === "facecam" ? <Video size={16} /> : <Mic size={16} />}
+          {assets.length ? "Record again" : kind === "facecam" ? "Record video here" : "Record audio here"}
+        </Button>
+      )}
+      {recording && (kind === "audio" || kind === "facecam") && (
+        <Recorder
+          projectId={projectId}
+          kind={kind}
+          scriptUrl={scriptUrl}
+          onClose={() => setRecording(false)}
+        />
+      )}
       {canAdd && (
         <button
           type="button"

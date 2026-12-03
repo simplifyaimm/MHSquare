@@ -1,4 +1,5 @@
 import json
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -164,7 +165,11 @@ def init_upload(project_id: uuid.UUID, body: UploadInit, db: Session = Depends(g
         uploads.check_declared(db, p, body.kind, body.filename, body.size)
     except uploads.UploadRejected as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
-    u = Upload(project_id=p.id, kind=body.kind, filename=body.filename, size=body.size)
+    if body.live and body.kind not in (AssetKind.audio, AssetKind.facecam):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Only audio and video can be recorded")
+    # a live recording's size is unknown until it stops: it may grow up to the kind's limit
+    size = uploads.LIMITS[AssetKind(body.kind)] if body.live else body.size
+    u = Upload(project_id=p.id, kind=body.kind, filename=body.filename, size=size, live=body.live)
     db.add(u)
     db.commit()
     uploads.tmp_path(u.id).write_bytes(b"")
@@ -213,18 +218,37 @@ def complete_upload(upload_id: uuid.UUID, db: Session = Depends(get_db)):
     u = _get_upload(db, upload_id)
     p = _get_project(db, u.project_id)
     _require_editable(p)
-    if u.received != u.size:
+    if u.live and u.received == 0:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Nothing was recorded")
+    if not u.live and u.received != u.size:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Incomplete: {u.received}/{u.size} bytes")
     path = uploads.tmp_path(u.id)
-    try:
-        asset = uploads.finalize(db, p, u.kind, path, u.filename)
-    except uploads.UploadRejected as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
-    finally:
-        path.unlink(missing_ok=True)
-        db.delete(u)
-        db.commit()
+    with tempfile.TemporaryDirectory(dir=path.parent) as wd:  # same disk as the upload: recordings are big
+        try:
+            src, name = path, u.filename
+            if u.live:  # written as it was recorded: give it a duration and an index first
+                src, ext = uploads.finish_recording(path, Path(wd))
+                name = f"{u.filename.rsplit('.', 1)[0]}.{ext}"
+            asset = uploads.finalize(db, p, u.kind, src, name)
+            if u.live:
+                asset.meta = {**(asset.meta or {}), "recorded": True}
+                db.commit()
+        except uploads.UploadRejected as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        finally:
+            path.unlink(missing_ok=True)
+            db.delete(u)
+            db.commit()
     return _asset_out(asset)
+
+
+@router.delete("/uploads/{upload_id}", status_code=status.HTTP_204_NO_CONTENT)
+def discard_upload(upload_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Throw away an unfinished upload (a recording's retake, a cancelled file)."""
+    u = _get_upload(db, upload_id)
+    uploads.tmp_path(u.id).unlink(missing_ok=True)
+    db.delete(u)
+    db.commit()
 
 
 @router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)

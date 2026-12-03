@@ -116,12 +116,15 @@ function NarrationStep({ p }: { p: Project }) {
   const patch = usePatchProject(p.id);
   const [offset, setOffset] = useState(String(p.facecam_offset_ms));
   const hasCam = p.assets.some((a) => a.kind === "facecam");
+  const scriptUrl = p.assets.find((a) => a.kind === "script")?.url;
   return (
     <>
       <UploadSlot
         projectId={p.id}
         kind="audio"
-        accept=".wav,.m4a,.mp3"
+        accept=".wav,.m4a,.mp3,.webm"
+        record
+        scriptUrl={scriptUrl}
         label="Narration audio (optional with a talking-head video)"
         hint="Your recorded voice-over. It gets cleaned and normalised to −14 LUFS. Skip it if you upload a talking-head video below: its own sound is used."
         assets={p.assets.filter((a) => a.kind === "audio")}
@@ -131,6 +134,8 @@ function NarrationStep({ p }: { p: Project }) {
         projectId={p.id}
         kind="facecam"
         accept=".mp4,.mov,.webm,.mkv"
+        record
+        scriptUrl={scriptUrl}
         label="Talking-head video (optional — skip it for a faceless video)"
         hint="You on camera. Long videos show it as the circle (bottom-right), Shorts below the animation. On its own it is enough: its sound becomes the narration. With separate audio, record both at the same time; the same cuts are applied to it. Without it the video is faceless: the visuals use the whole frame and Shorts get more room for the animation."
         assets={p.assets.filter((a) => a.kind === "facecam")}

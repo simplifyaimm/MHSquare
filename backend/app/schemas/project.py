@@ -79,7 +79,8 @@ class ProjectOut(BaseModel):
 class UploadInit(BaseModel):
     kind: Literal["script", "audio", "facecam", "character_ref"]
     filename: str = Field(min_length=1, max_length=255)
-    size: int = Field(gt=0)
+    size: int = Field(gt=0)  # a live recording sends 1: its real size is known when it stops
+    live: bool = False  # in-app recording, streamed while recording
 
 
 class UploadOut(BaseModel):
