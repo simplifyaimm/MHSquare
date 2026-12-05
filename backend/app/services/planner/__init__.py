@@ -1,4 +1,4 @@
-"""Single-pass shot planning over the FINAL transcript (spec §5.2)."""
+"""Single-pass shot planning over the FINAL transcript (spec Â§5.2)."""
 
 import json
 import logging
@@ -129,7 +129,7 @@ def segment_words(words: list[dict], max_words: int = 16, pause_ms: int = 350) -
         gap = (nxt["start_ms"] - w["end_ms"]) if nxt else 0
         token = w["w"].rstrip()
         if (
-            token.endswith((".", "?", "!", ":"))
+            token.endswith((".", "?", "!", ":", "।"))  # ।: the Hindi full stop
             or gap >= pause_ms
             or (token.endswith((",", ";")) and len(cur) >= 8)
             or len(cur) >= max_words
@@ -214,7 +214,7 @@ def validate_plan(data: dict, n_segments: int, allowed: list[str], has_facecam: 
 
 
 def build_shots(plan: Plan, segments: list[dict], words: list[dict], duration_ms: int) -> list[dict]:
-    """Planned shots → contiguous [0, duration] time ranges snapped to segment/word boundaries."""
+    """Planned shots â contiguous [0, duration] time ranges snapped to segment/word boundaries."""
     out: list[dict] = []
     for i, s in enumerate(plan.shots):
         start = 0 if i == 0 else segments[s.from_segment - 1]["start_ms"]
@@ -228,7 +228,7 @@ def build_shots(plan: Plan, segments: list[dict], words: list[dict], duration_ms
             base["prompt"] = s.card.as_prompt()
         if s.visual_type == "code_animation" and s.template:  # deterministic scene; the brief stays as a note
             base["prompt"] = templates.to_prompt(s.template.name, s.template.params)
-            base["notes"] = (f"{s.notes} · brief: {s.prompt}" if s.notes else f"brief: {s.prompt}")[:2000]
+            base["notes"] = (f"{s.notes} Â· brief: {s.prompt}" if s.notes else f"brief: {s.prompt}")[:2000]
         if s.visual_type == "ai_clip" and end - start > MAX_AI_CLIP_MS:
             parts = -(-(end - start) // MAX_AI_CLIP_MS)
             step = (end - start) // parts
@@ -317,7 +317,7 @@ def _plan(db: Session, p: Project) -> None:
     cfg = routing.load()
     profile = style.active(db)
     long_form = not style.is_short(p.content_type)
-    # long-form: the face cam is a persistent PiP circle, never an a_roll shot (spec v2.1 §3.1)
+    # long-form: the face cam is a persistent PiP circle, never an a_roll shot (spec v2.1 Â§3.1)
     allowed = [
         t for t in cfg.planner.allowed_visual_types if t != "a_roll" or (has_facecam and not long_form)
     ]

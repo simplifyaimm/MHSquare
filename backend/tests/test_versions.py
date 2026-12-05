@@ -155,3 +155,11 @@ def test_a_hinglish_narration_is_sent_to_the_cloud_transcriber(monkeypatch):
     pipeline._transcribe(ids[0], "raw")
     pipeline._transcribe(ids[1], "final")
     assert calls == [("local", "raw"), ("cloud", "final")]
+
+
+def test_hindi_full_stop_ends_a_phrase():
+    from app.services.planner import segment_words
+
+    words = [{"w": w, "start_ms": i * 300, "end_ms": i * 300 + 250} for i, w in enumerate(
+        ["ChatGPT", "search", "नहीं", "करता।", "वो", "answer", "बनाता", "है।"])]  # fmt: skip
+    assert [s["text"] for s in segment_words(words)] == ["ChatGPT search नहीं करता।", "वो answer बनाता है।"]

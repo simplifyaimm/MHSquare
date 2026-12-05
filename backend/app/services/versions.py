@@ -164,7 +164,7 @@ def match(db: Session, p: Project) -> None:
     duration = int(audio.meta.get("duration_ms") or words[-1]["end_ms"])
     if duration < len(src_shots) * MIN_SHOT_MS:
         raise PlanError("the narration is too short for the English shot list")
-    segs = segment_words(words)
+    segs = segment_words(words, max_words=8)  # short phrases: a shot boundary can only fall on a phrase start
     script_asset = latest_asset(db, p.id, AssetKind.script)
     script = get_storage().path(script_asset.storage_key).read_text("utf-8-sig") if script_asset else ""
     cfg = routing.load()
