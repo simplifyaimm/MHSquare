@@ -40,8 +40,8 @@ def ingest_apply_cuts(project_id: str) -> None:
 
 
 @celery_app.task(name="ingest.tts")
-def ingest_tts(project_id: str, voice: str) -> None:
-    tts.run_tts(project_id, voice)
+def ingest_tts(project_id: str, voice: str, engine: str = "gemini", text: str | None = None) -> None:
+    tts.run_tts(project_id, voice, engine, text)
 
 
 # ---------------------------------------------------------------- planning / generation / preview

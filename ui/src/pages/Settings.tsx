@@ -67,6 +67,7 @@ export function SettingsPage() {
           </Card>
 
           <ModelsCard models={data.models} onSaved={onSaved} budgetReady={data.budget.configured} />
+          <VoicesCard voices={data.voices} />
           <BudgetCard budget={data.budget} />
         </>
       )}
@@ -385,6 +386,60 @@ function BudgetCard({ budget }: { budget: BudgetView }) {
           </Button>
         </form>
         {save.error && <p className="text-sm text-danger">{save.error.message}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+const VOICE_LANGS = [
+  { id: "en", label: "English" },
+  { id: "hinglish", label: "Hinglish" },
+] as const;
+
+function VoicesCard({ voices }: { voices: Record<"en" | "hinglish", string> }) {
+  const save = useSaveLLMSettings();
+  const [draft, setDraft] = useState(voices);
+  const dirty = VOICE_LANGS.some((l) => draft[l.id].trim() !== voices[l.id]);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Narration voices (ElevenLabs)</CardTitle>
+        <p className="text-sm text-muted">
+          For faceless videos without a recording: your script is read by your own ElevenLabs voice. Paste the
+          voice ID (ElevenLabs → Voices → ⋯ → Copy voice ID). These are the defaults; you can use another
+          voice on any project.
+        </p>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          {VOICE_LANGS.map((l) => (
+            <div key={l.id} className="flex flex-col gap-1.5">
+              <Label htmlFor={`voice-${l.id}`}>{l.label} voice ID</Label>
+              <Input
+                id={`voice-${l.id}`}
+                className="font-mono"
+                value={draft[l.id]}
+                placeholder="not set"
+                onChange={(e) => setDraft({ ...draft, [l.id]: e.target.value })}
+              />
+            </div>
+          ))}
+        </div>
+        {save.error && <p className="text-sm text-danger">{save.error.message}</p>}
+        <div className="flex justify-end">
+          <Button
+            variant="secondary"
+            disabled={!dirty || save.isPending}
+            onClick={() =>
+              save.mutate(
+                { voices: { en: draft.en.trim() || null, hinglish: draft.hinglish.trim() || null } },
+                { onSuccess: (d) => setDraft(d.voices) },
+              )
+            }
+          >
+            Save voices
+          </Button>
+        </div>
       </CardContent>
     </Card>
   );

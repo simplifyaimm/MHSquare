@@ -17,6 +17,7 @@ from app.services.budget.estimate import estimate_shot
 from app.services.generation import templates
 from app.services.ingest import tts
 from app.services.ingest.pipeline import latest_asset
+from app.services.storage import get_storage
 from app.workers import tasks
 
 router = APIRouter(tags=["shots"], dependencies=[Depends(get_current_user)])
@@ -401,6 +402,10 @@ def make_preview(project_id: uuid.UUID, db: Session = Depends(get_db)):
 
 class TTSBody(BaseModel):
     voice: str = "Kore"
+    # "elevenlabs": the real narration in the creator's voice (voice = an ElevenLabs voice ID, text = the
+    # narration to read, as shown by GET …/narration/text and possibly edited).
+    engine: Literal["gemini", "elevenlabs"] = "gemini"
+    text: str | None = Field(default=None, max_length=tts.MAX_TEXT)
 
 
 @router.get("/tts/voices")
@@ -408,18 +413,53 @@ def voices():
     return {"voices": tts.VOICES}
 
 
+@router.get("/projects/{project_id}/narration/text")
+def narration_text(project_id: uuid.UUID, db: Session = Depends(get_db)):
+    """What an ElevenLabs voice would read: the project's own script (a Hinglish version needs its Hinglish
+    script), reduced to the narration. Also the default voice ID for the project's language."""
+    from app.llm import settings_store
+
+    p = _project(db, project_id)
+    script = latest_asset(db, p.id, AssetKind.script)
+    text = tts.narration_text(get_storage().path(script.storage_key).read_text("utf-8-sig")) if script else ""
+    lang = p.language if p.language in settings_store.VOICE_VARS else "en"
+    return {
+        "text": text,
+        "has_script": script is not None,
+        "language": lang,
+        "voice_id": settings_store.narration_voices()[lang],
+        "elevenlabs_configured": bool(settings_store.read_raw().get("ELEVENLABS_API_KEY")),
+    }
+
+
 @router.post("/projects/{project_id}/narration/tts", status_code=status.HTTP_202_ACCEPTED)
 def narration_tts(project_id: uuid.UUID, body: TTSBody, db: Session = Depends(get_db)):
+    from app.llm import settings_store
+
     p = _project(db, project_id)
     if p.status not in (ProjectStatus.draft, ProjectStatus.failed):
         raise HTTPException(status.HTTP_409_CONFLICT, "Narration can only change before ingest")
-    if body.voice not in tts.VOICES:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown voice")
-    if latest_asset(db, p.id, AssetKind.script) is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Upload the script first")
+    if body.engine == "elevenlabs":
+        try:
+            voice = settings_store.validate_voice_id(body.voice)
+        except settings_store.LLMConfigError as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+        if not (body.text or "").strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "There is no narration text to read")
+        if not settings_store.read_raw().get("ELEVENLABS_API_KEY"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "Add your ElevenLabs API key in Settings → AI providers first")  # fmt: skip
+    else:
+        voice = body.voice
+        if voice not in tts.VOICES:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown voice")
+        if latest_asset(db, p.id, AssetKind.script) is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Upload the script first")
+    if p.ingest_step == "tts":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Narration is already being generated")
     p.ingest_step, p.error = "tts", None
     db.commit()
-    tasks.ingest_tts.delay(str(p.id), body.voice)
+    tasks.ingest_tts.delay(str(p.id), voice, body.engine, body.text if body.engine == "elevenlabs" else None)
     return {"status": "running"}
 
 

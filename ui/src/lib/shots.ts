@@ -168,6 +168,26 @@ export function useVoices() {
 export const useTTS = (pid: string) =>
   useAct(pid, (voice: string) => post(`/projects/${pid}/narration/tts`, { voice }));
 
+export type NarrationText = {
+  text: string;
+  has_script: boolean;
+  language: "en" | "hinglish";
+  voice_id: string;
+  elevenlabs_configured: boolean;
+};
+
+/** The narration an ElevenLabs voice would read (the script without notes and on-screen cues). */
+export function useNarrationText(pid: string, scriptId: string | undefined) {
+  return useQuery({
+    queryKey: ["narration-text", pid, scriptId],
+    queryFn: () => api<NarrationText>(`/projects/${pid}/narration/text`),
+  });
+}
+export const useVoiceNarration = (pid: string) =>
+  useAct(pid, (b: { voice: string; text: string }) =>
+    post(`/projects/${pid}/narration/tts`, { engine: "elevenlabs", ...b }),
+  );
+
 export const TYPE_LABEL: Record<VisualType, string> = {
   code_animation: "animation",
   ai_clip: "AI clip",

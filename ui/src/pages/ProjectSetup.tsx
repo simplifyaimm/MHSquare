@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { usePatchProject, useProject, useStartIngest, type Project } from "@/lib/projects";
-import { useTTS, useVoices } from "@/lib/shots";
+import { useNarrationText, useTTS, useVoiceNarration, useVoices } from "@/lib/shots";
 import { cn } from "@/lib/utils";
 
 const STEPS = ["Script", "Narration", "Characters", "Style", "Start"] as const;
@@ -161,6 +161,7 @@ function NarrationStep({ p }: { p: Project }) {
         hint="Your recorded voice-over. It gets cleaned and normalised to −14 LUFS. Skip it if you upload a talking-head video below: its own sound is used."
         assets={p.assets.filter((a) => a.kind === "audio")}
       />
+      <VoiceNarration p={p} />
       {!p.source_project_id && <DraftNarration p={p} />}
       <UploadSlot
         projectId={p.id}
@@ -314,7 +315,7 @@ function DraftNarration({ p }: { p: Project }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-dashed border-border p-4">
       <div className="flex items-center gap-2 text-sm font-medium">
-        <AudioLines size={16} className="text-accent-2" /> No recording yet? Test the script with an AI voice
+        <AudioLines size={16} className="text-accent-2" /> Just testing the script? Quick draft voice
       </div>
       <p className="text-xs text-muted">
         Reads your script aloud (draft quality) and uses it as the narration. Replace it with your own
@@ -343,6 +344,107 @@ function DraftNarration({ p }: { p: Project }) {
       {!hasScript && <p className="text-xs text-warning">Upload the script first (step 1).</p>}
       {p.error?.startsWith("Draft narration") && <p className="text-xs text-danger">{p.error}</p>}
       {tts.error && <p className="text-xs text-danger">{tts.error.message}</p>}
+    </div>
+  );
+}
+
+/** Faceless videos without a recording: the script's narration read by the creator's ElevenLabs voice. */
+function VoiceNarration({ p }: { p: Project }) {
+  const scriptId = p.assets.find((a) => a.kind === "script")?.id;
+  const info = useNarrationText(p.id, scriptId);
+  const speak = useVoiceNarration(p.id);
+  const [voice, setVoice] = useState<string | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const running = p.ingest_step === "tts";
+  const d = info.data;
+  const voiceId = voice ?? d?.voice_id ?? "";
+  const body = text ?? d?.text ?? "";
+  const lang = d?.language === "hinglish" ? "Hinglish" : "English";
+  const validVoice = /^[A-Za-z0-9]{8,64}$/.test(voiceId.trim());
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-dashed border-accent/40 p-4">
+      <div className="flex items-center gap-2 text-sm font-medium">
+        <AudioLines size={16} className="text-accent" /> No recording? Generate the narration with your
+        ElevenLabs voice
+      </div>
+      <p className="text-xs text-muted">
+        Reads the {lang} script aloud in your voice and uses it as the narration audio. Only the spoken lines
+        are read: notes, packaging and “On screen” cues are left out. Check the text first.
+      </p>
+      {d && !d.has_script && (
+        <p className="text-xs text-warning">
+          Upload the {p.source_project_id ? "Hinglish " : ""}script first (step 1).
+        </p>
+      )}
+      {d && !d.elevenlabs_configured && (
+        <p className="text-xs text-warning">
+          Add your ElevenLabs API key in{" "}
+          <Link to="/settings" className="underline">
+            Settings
+          </Link>{" "}
+          first.
+        </p>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="voice-id">{lang} voice ID</Label>
+        <Input
+          id="voice-id"
+          className="max-w-80 font-mono"
+          value={voiceId}
+          placeholder="ElevenLabs voice ID"
+          onChange={(e) => setVoice(e.target.value)}
+        />
+        <p className="text-xs text-muted">
+          {d?.voice_id
+            ? voiceId.trim() === d.voice_id
+              ? "Your default voice (Settings). Paste another ID to use a different voice."
+              : "A custom voice for this video."
+            : "No default voice yet: paste a voice ID, or set defaults in Settings."}
+        </p>
+      </div>
+      {d?.has_script && (
+        <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            className="self-start text-xs text-accent underline"
+            onClick={() => setOpen(!open)}
+          >
+            {open ? "Hide" : "Check"} the text to read ({body.length.toLocaleString()} characters)
+          </button>
+          {open && (
+            <textarea
+              aria-label="Narration text"
+              rows={12}
+              value={body}
+              onChange={(e) => setText(e.target.value)}
+              className="rounded-lg border border-border bg-surface-2 p-3 text-sm focus:border-accent focus:outline-none"
+            />
+          )}
+        </div>
+      )}
+      <div>
+        <Button
+          disabled={
+            !d?.has_script ||
+            !d.elevenlabs_configured ||
+            !validVoice ||
+            !body.trim() ||
+            running ||
+            speak.isPending
+          }
+          onClick={() => speak.mutate({ voice: voiceId.trim(), text: body })}
+        >
+          {running ? <Loader2 size={16} className="animate-spin" /> : <AudioLines size={16} />}
+          {running ? "Generating narration…" : "Generate narration"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted">
+        ElevenLabs charges per character, from your ElevenLabs plan. The result replaces the narration audio
+        above.
+      </p>
+      {p.error?.startsWith("Narration failed") && <p className="text-xs text-danger">{p.error}</p>}
+      {speak.error && <p className="text-xs text-danger">{speak.error.message}</p>}
     </div>
   );
 }

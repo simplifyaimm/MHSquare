@@ -15,6 +15,8 @@ router = APIRouter(prefix="/settings/llm", tags=["settings"], dependencies=[Depe
 class LLMSettingsUpdate(BaseModel):
     # provider id -> new key; "" or null clears it. Omitted providers are unchanged.
     provider_keys: dict[str, str | None] = Field(default_factory=dict)
+    # language ("en", "hinglish") -> default ElevenLabs voice ID for narration; "" or null clears it.
+    voices: dict[str, str | None] = Field(default_factory=dict)
     # alias -> model id; "" or null resets to the default.
     models: dict[str, str | None] = Field(default_factory=dict)
 
@@ -74,6 +76,7 @@ def _view() -> dict[str, Any]:
             for s in MODEL_SLOTS
         ],
         "budget": budget,
+        "voices": settings_store.narration_voices(),
     }
 
 
@@ -96,12 +99,19 @@ def put_llm_settings(body: LLMSettingsUpdate):
             if s is None:
                 raise LLMConfigError(f"Unknown model alias {alias}")
             changes[s.env_var] = settings_store.validate_model(value) if value else None
+        for lang, value in body.voices.items():
+            var = settings_store.VOICE_VARS.get(lang)
+            if var is None:
+                raise LLMConfigError(f"Unknown narration language {lang}")
+            changes[var] = settings_store.validate_voice_id(value) if value else None
     except LLMConfigError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
     if changes:
         settings_store.update(changes)
     view = _view()
-    view["restarting"] = bool(changes)  # LiteLLM reloads within a few seconds
+    view["restarting"] = any(
+        not k.startswith("MHSQUARE_") for k in changes
+    )  # LiteLLM reloads within a few seconds
     return view
 
 

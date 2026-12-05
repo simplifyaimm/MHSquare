@@ -25,6 +25,9 @@ model_list:
   # draft narration from a script (testing without a recording)
   - model_name: tts
     litellm_params: { model: os.environ/MH_MODEL_TTS }
+  # narration read from the script by an ElevenLabs voice (faceless videos; voice = voice ID)
+  - model_name: narration-voice
+    litellm_params: { model: os.environ/MH_MODEL_NARRATION_VOICE }
   # Kids Studio pictures (reference-image editing: character sheets, backgrounds, keyframes)
   - model_name: kids-image
     litellm_params: { model: os.environ/MH_MODEL_KIDS_IMAGE }

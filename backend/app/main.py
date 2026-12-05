@@ -22,6 +22,11 @@ async def lifespan(_: FastAPI):
         from app.services.style import ensure_seeded
 
         ensure_seeded(db)
+    import threading
+
+    from app.llm.client import sync_key_models
+
+    threading.Thread(target=sync_key_models, daemon=True).start()  # LiteLLM may still be starting
     yield
 
 

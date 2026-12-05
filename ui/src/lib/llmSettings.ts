@@ -37,12 +37,14 @@ export type LLMSettings = {
   providers: ProviderView[];
   models: ModelView[];
   budget: BudgetView;
+  voices: Record<"en" | "hinglish", string>;
   restarting?: boolean;
 };
 
 export type LLMSettingsUpdate = {
   provider_keys?: Record<string, string | null>;
   models?: Record<string, string | null>;
+  voices?: Record<string, string | null>;
 };
 
 const key = ["settings", "llm"] as const;

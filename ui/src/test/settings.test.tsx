@@ -31,6 +31,7 @@ const base: LLMSettings = {
     },
   ],
   budget: { configured: false },
+  voices: { en: "", hinglish: "" },
 };
 
 afterEach(() => vi.restoreAllMocks());
@@ -66,4 +67,26 @@ it("saves a provider key, clears the field and shows only the masked hint", asyn
   const put = fetchMock.mock.calls.find(([, i]) => i?.method === "PUT")!;
   expect(JSON.parse(put[1]!.body as string)).toEqual({ provider_keys: { anthropic: "sk-ant-secret-wxyz" } });
   expect(screen.getByText(/Applying changes/)).toBeInTheDocument();
+});
+
+it("saves the default narration voice IDs", async () => {
+  const saved: LLMSettings = { ...base, voices: { en: "VoiceEnglish123", hinglish: "" } };
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+    async (_input, init) =>
+      new Response(JSON.stringify(init?.method === "PUT" ? saved : base), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsPage />
+    </QueryClientProvider>,
+  );
+  await userEvent.type(await screen.findByLabelText("English voice ID"), "VoiceEnglish123");
+  await userEvent.click(screen.getByRole("button", { name: "Save voices" }));
+  await waitFor(() => expect(screen.getByLabelText("English voice ID")).toHaveValue("VoiceEnglish123"));
+  const put = fetchMock.mock.calls.find(([, i]) => i?.method === "PUT")!;
+  expect(JSON.parse(put[1]!.body as string)).toEqual({ voices: { en: "VoiceEnglish123", hinglish: null } });
+  expect(screen.queryByText(/Applying changes/)).toBeNull();
 });

@@ -167,6 +167,13 @@ MODEL_SLOTS: tuple[ModelSlot, ...] = (
         ("gemini/gemini-2.5-flash-preview-tts", "openai/gpt-4o-mini-tts"),
     ),
     ModelSlot(
+        "narration-voice",
+        "MH_MODEL_NARRATION_VOICE",
+        "Narration from the script (faceless videos; ElevenLabs voice ID)",
+        "tts",
+        ("elevenlabs/eleven_multilingual_v2", "elevenlabs/eleven_v3", "elevenlabs/eleven_flash_v2_5"),
+    ),
+    ModelSlot(
         "kids-image",
         "MH_MODEL_KIDS_IMAGE",
         "Kids pictures (character sheets, backgrounds, keyframes; uses reference images)",
@@ -209,7 +216,11 @@ SLOTS_BY_ALIAS = {s.alias: s for s in MODEL_SLOTS}
 
 VIRTUAL_KEY_VAR = "MHSQUARE_LITELLM_API_KEY"
 SECRET_VARS = {p.env_var for p in PROVIDERS} | {VIRTUAL_KEY_VAR}
-ALLOWED_VARS = SECRET_VARS | {s.env_var for s in MODEL_SLOTS}
+# Default ElevenLabs voice per narration language (not secrets). The MHSQUARE_ prefix keeps LiteLLM from
+# restarting when they change. Empty until set in Settings: each user adds their own voice IDs.
+VOICE_VARS = {"en": "MHSQUARE_VOICE_EN", "hinglish": "MHSQUARE_VOICE_HINGLISH"}
+ALLOWED_VARS = SECRET_VARS | {s.env_var for s in MODEL_SLOTS} | set(VOICE_VARS.values())
+_VOICE_RE = re.compile(r"^[A-Za-z0-9]{8,64}$")
 
 _LINE = re.compile(r"^([A-Z_][A-Z0-9_]*)=(.*)$")
 _SECRET_RE = re.compile(r"^[\x21-\x7e]{8,512}$")  # printable ASCII, no spaces/newlines
@@ -285,6 +296,21 @@ def update(changes: dict[str, str | None]) -> None:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+
+def validate_voice_id(value: str) -> str:
+    value = value.strip()
+    if not _VOICE_RE.match(value):
+        raise LLMConfigError(
+            "A voice ID is 8–64 letters and digits (ElevenLabs → Voices → ⋯ → Copy voice ID)"
+        )
+    return value
+
+
+def narration_voices() -> dict[str, str]:
+    """language -> default ElevenLabs voice ID ("" when not set)."""
+    raw = read_raw()
+    return {lang: raw.get(var, "") for lang, var in VOICE_VARS.items()}
 
 
 def mask(value: str | None) -> str | None:

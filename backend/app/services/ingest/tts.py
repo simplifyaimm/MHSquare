@@ -40,6 +40,62 @@ def script_to_speech_text(md: str) -> list[str]:
         if lines and block.lstrip().startswith("#") and not text.endswith((".", "!", "?", ":")):
             text += "."
         paras.append(text)
+    return _chunks(paras)
+
+
+# ---------------------------------------------------------------- narration with an ElevenLabs voice
+
+NARRATION_ALIAS = "narration-voice"
+MAX_TEXT = 60_000  # characters a single narration may have (a ~40 min video)
+_SECTION = re.compile(r"\b(script|narration|voice[- ]?over)\b", re.I)
+_CUE = re.compile(
+    r"^\s*(\*\*|__)?\s*(on[- ]screen|visual|b-?roll|scene|cue|note|sfx|music)\b[^:\n]{0,30}:", re.I
+)
+
+
+def narration_text(md: str) -> str:
+    """The words to read aloud from a script file. Scripts carry more than narration (brief, packaging,
+    description, on-screen cues), so: only the section headed "Script" / "Narration" / "Voice-over" when there is
+    one; inside it, beat headings, the note before the first beat and "On screen:" cues are dropped. The creator
+    sees (and can edit) the result before any voice is paid for."""
+    md = re.sub(r"```.*?```", "", md.replace("\r\n", "\n"), flags=re.S)
+    lines = md.split("\n")
+    heads = [(i, len(m.group(1)), m.group(2)) for i, ln in enumerate(lines)
+             if (m := re.match(r"^(#{1,6})\s+(.*)$", ln))]  # fmt: skip
+    section = next(((i, lvl) for i, lvl, title in heads if lvl > 1 and _SECTION.search(title)), None)
+    if section:
+        start, lvl = section
+        end = next((i for i, hl, _ in heads if i > start and hl <= lvl), len(lines))
+        lines = lines[start + 1 : end]
+        has_beats = any(re.match(r"^#{1,6}\s", ln) for ln in lines)
+    else:
+        has_beats = False
+    paras: list[str] = []
+    seen_beat = not has_beats
+    for block in re.split(r"\n\s*\n", "\n".join(lines)):
+        block = block.strip()
+        if not block:
+            continue
+        if re.match(r"^#{1,6}\s", block):
+            seen_beat = True
+            block = "\n".join(ln for ln in block.split("\n") if not re.match(r"^#{1,6}\s", ln)).strip()
+            if not block:
+                continue
+        if not seen_beat or _CUE.match(block) or block.startswith("|") or re.fullmatch(r"[-*_]{3,}", block):
+            continue
+        text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", block)
+        text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+        text = re.sub(r"`([^`]+)`", r"\1", text)
+        text = re.sub(r"(\*\*|__|\*|_)(\S(?:.*?\S)?)\1", r"\2", text)
+        text = " ".join(
+            re.sub(r"^\s*([-*+]|\d+[.)]|>)\s+", "", ln).strip() for ln in text.split("\n")
+        ).strip()
+        if text:
+            paras.append(text)
+    return "\n\n".join(paras)
+
+
+def _chunks(paras: list[str]) -> list[str]:
     chunks: list[str] = []
     for ptext in paras:
         if chunks and len(chunks[-1]) + len(ptext) + 1 <= MAX_CHUNK:
@@ -53,18 +109,32 @@ def script_to_speech_text(md: str) -> list[str]:
     return [c for c in chunks if c]
 
 
-def run_tts(project_id: str, voice: str) -> None:
+def _speak(engine: str, chunk: str, voice: str) -> bytes:
+    if engine == "elevenlabs":
+        audio, _ = llm.speech(
+            NARRATION_ALIAS, chunk, voice, timeout=600, extra={"response_format": "mp3_44100_192"}
+        )
+        return audio
+    audio, _ = llm.speech("tts", chunk, voice)
+    return audio
+
+
+def run_tts(project_id: str, voice: str, engine: str = "gemini", text: str | None = None) -> None:
+    """engine "gemini": a draft read of the whole script. engine "elevenlabs": the real narration, read from
+    `text` (the script's narration, as the creator approved it) by their ElevenLabs voice ID."""
     pid = uuid.UUID(project_id)
     with get_sessionmaker()() as db:
         p = db.get(Project, pid)
         if p is None:
             return
         try:
-            script = latest_asset(db, pid, AssetKind.script)
-            if script is None:
-                raise RuntimeError("upload the script first")
-            text = get_storage().path(script.storage_key).read_text("utf-8-sig")
-            chunks = script_to_speech_text(text)
+            if engine == "elevenlabs":
+                chunks = _chunks([t.strip() for t in re.split(r"\n\s*\n", text or "") if t.strip()])
+            else:
+                script = latest_asset(db, pid, AssetKind.script)
+                if script is None:
+                    raise RuntimeError("upload the script first")
+                chunks = script_to_speech_text(get_storage().path(script.storage_key).read_text("utf-8-sig"))
             if not chunks:
                 raise RuntimeError("the script has no narratable text")
             root = get_storage().root / "tmp"
@@ -73,7 +143,7 @@ def run_tts(project_id: str, voice: str) -> None:
                 work = Path(wd)
                 parts = []
                 for i, chunk in enumerate(chunks):
-                    audio, _ = llm.speech("tts", chunk, voice)
+                    audio = _speak(engine, chunk, voice)
                     raw = work / f"c{i}.bin"
                     raw.write_bytes(audio)
                     wav = work / f"c{i}.wav"
@@ -84,8 +154,13 @@ def run_tts(project_id: str, voice: str) -> None:
                 out = work / "draft-narration.wav"
                 media._run(["ffmpeg", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", str(work / "list.txt"),
                             "-c", "copy", str(out)])  # fmt: skip
-                asset = finalize(db, p, AssetKind.audio, out, f"draft-narration-{voice.lower()}.wav")
-                asset.meta = {**asset.meta, "tts_voice": voice, "tts": True}
+                name = (
+                    "narration-elevenlabs.wav"
+                    if engine == "elevenlabs"
+                    else f"draft-narration-{voice.lower()}.wav"
+                )
+                asset = finalize(db, p, AssetKind.audio, out, name)
+                asset.meta = {**asset.meta, "tts_voice": voice, "tts": True, "tts_engine": engine}
             p.ingest_step, p.error = None, None
             db.commit()
         except Exception as e:  # noqa: BLE001
@@ -93,5 +168,6 @@ def run_tts(project_id: str, voice: str) -> None:
             db.rollback()
             p = db.get(Project, pid)
             p.ingest_step = None
-            p.error = f"Draft narration failed: {type(e).__name__}: {e}"[:2000]
+            what = "Narration" if engine == "elevenlabs" else "Draft narration"
+            p.error = f"{what} failed: {type(e).__name__}: {e}"[:2000]
             db.commit()

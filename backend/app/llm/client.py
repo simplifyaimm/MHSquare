@@ -113,6 +113,20 @@ def ensure_budget_key(daily_usd: float) -> dict[str, Any]:
     return {"created": True}
 
 
+def sync_key_models() -> bool:
+    """Let the mhsquare virtual key use every current alias (new aliases are added by updates). The budget is
+    left as it is. Best effort: False when there is no key or LiteLLM isn't reachable."""
+    existing = settings_store.virtual_key()
+    if not existing:
+        return False
+    try:
+        r = httpx.post(_url("/key/update"), headers=_master_headers(), timeout=10,
+                       json={"key": existing, "models": [s.alias for s in MODEL_SLOTS]})  # fmt: skip
+    except httpx.HTTPError:
+        return False
+    return r.status_code < 400
+
+
 def test_alias(alias: str) -> dict[str, Any]:
     """Tiny paid call through the proxy to prove an LLM alias + key work. Reasoning models (OpenAI GPT-5,
     DeepSeek V4) spend hidden tokens before answering, so a 1-token cap fails on them: allow a small margin."""
