@@ -23,7 +23,8 @@ export function ProjectSetupPage() {
   if (p.status !== "draft" && p.status !== "failed") return <Navigate to={`/projects/${id}`} replace />;
 
   const has = (k: string) => p.assets.some((a) => a.kind === k);
-  const done = [has("script"), has("audio") || has("facecam"), true, true, false];
+  const version = !!p.source_project_id; // Hinglish version: the script is optional, the narration required
+  const done = [has("script") || version, has("audio") || has("facecam"), true, true, false];
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6">
@@ -61,7 +62,20 @@ export function ProjectSetupPage() {
 
       <Card>
         <CardContent className="flex flex-col gap-6">
-          {step === 0 && (
+          {step === 0 && version && (
+            <>
+              <VersionNote p={p} />
+              <UploadSlot
+                projectId={p.id}
+                kind="script"
+                accept=".md,.txt"
+                label="Hinglish script (optional)"
+                hint="Helps line the English shots up with your Hinglish narration and is used for the YouTube details. Without it the English script is used."
+                assets={p.assets.filter((a) => a.kind === "script")}
+              />
+            </>
+          )}
+          {step === 0 && !version && (
             <>
               <UploadSlot
                 projectId={p.id}
@@ -112,6 +126,20 @@ export function ProjectSetupPage() {
   );
 }
 
+function VersionNote({ p }: { p: Project }) {
+  return (
+    <p className="rounded-lg border border-accent/30 bg-accent/10 p-3 text-sm">
+      Hinglish version of{" "}
+      <Link to={`/projects/${p.source_project_id}`} className="text-accent hover:underline">
+        the English video
+      </Link>
+      . Upload your Hinglish narration (next step) and, if you have it, the Hinglish script. After the usual
+      audio clean-up and cut review, the English shots are matched to your narration and re-rendered at its
+      timing: the visuals and their on-screen text stay the same, and no AI cost per shot.
+    </p>
+  );
+}
+
 function NarrationStep({ p }: { p: Project }) {
   const patch = usePatchProject(p.id);
   const [offset, setOffset] = useState(String(p.facecam_offset_ms));
@@ -125,11 +153,15 @@ function NarrationStep({ p }: { p: Project }) {
         accept=".wav,.m4a,.mp3,.webm"
         record
         scriptUrl={scriptUrl}
-        label="Narration audio (optional with a talking-head video)"
+        label={
+          p.source_project_id
+            ? "Hinglish narration audio"
+            : "Narration audio (optional with a talking-head video)"
+        }
         hint="Your recorded voice-over. It gets cleaned and normalised to −14 LUFS. Skip it if you upload a talking-head video below: its own sound is used."
         assets={p.assets.filter((a) => a.kind === "audio")}
       />
-      <DraftNarration p={p} />
+      {!p.source_project_id && <DraftNarration p={p} />}
       <UploadSlot
         projectId={p.id}
         kind="facecam"
@@ -256,7 +288,9 @@ function StartStep({ p, ready }: { p: Project; ready: boolean }) {
       )}
       {!ready && (
         <p className="text-sm text-warning">
-          Upload the script and the narration audio or a talking-head video first.
+          {p.source_project_id
+            ? "Upload the Hinglish narration audio first."
+            : "Upload the script and the narration audio or a talking-head video first."}
         </p>
       )}
       <Button

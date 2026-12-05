@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, Clapperboard, ImageIcon, Loader2, RotateCcw, Trash2, Wand2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Clapperboard,
+  ImageIcon,
+  Languages,
+  Loader2,
+  RotateCcw,
+  Trash2,
+  Wand2,
+} from "lucide-react";
 import { CreativeDirection } from "@/components/CreativeDirection";
 import { CutsReview } from "@/components/CutsReview";
 import { ProjectStatusChip } from "@/components/ProjectStatusChip";
@@ -13,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   fmtMs,
+  useCreateVersion,
   useDeleteProject,
   useProject,
   useStartIngest,
@@ -61,7 +72,17 @@ export function ProjectDetailPage() {
           {CONTENT_TYPE_LABEL[p.content_type] ?? p.content_type}
           {p.pillar ? ` · ${p.pillar}` : ""}
         </span>
+        {p.source_project_id && (
+          <Link
+            to={`/projects/${p.source_project_id}`}
+            className="rounded-full bg-accent/15 px-2.5 py-0.5 text-xs text-accent hover:underline"
+            title="Shots come from the English video, re-timed to this narration"
+          >
+            Hinglish · from the English video
+          </Link>
+        )}
         {p.status === "planned" && <MarkFinal pid={p.id} />}
+        {p.status === "planned" && !p.source_project_id && <HinglishButton p={p} />}
         <Link to={`/projects/${p.id}/covers`}>
           <Button size="sm" variant="ghost">
             <ImageIcon size={14} /> Covers
@@ -106,7 +127,9 @@ export function ProjectDetailPage() {
       {!["cuts_review", "planning", "planned", "ready"].includes(p.status) && <PipelineSteps p={p} />}
       {p.status === "failed" && <FailedCard p={p} />}
       {p.status === "cuts_review" && <CutsReview project={p} />}
-      {(p.status === "ready" || p.status === "planning") && <CreativeDirection p={p} />}
+      {(p.status === "ready" || p.status === "planning") && !p.source_project_id && (
+        <CreativeDirection p={p} />
+      )}
       {(p.status === "ready" || p.status === "planning") && <PlanCard p={p} />}
       {p.status === "planned" && <ShotBoard projectId={p.id} />}
       {(p.status === "planned" || p.status === "ready") && <YouTubeDetails p={p} />}
@@ -278,25 +301,63 @@ function ReadyView({ p }: { p: Project }) {
   );
 }
 
+function HinglishButton({ p }: { p: Project }) {
+  const make = useCreateVersion(p.id);
+  const navigate = useNavigate();
+  const existing = p.versions?.hinglish;
+  if (existing)
+    return (
+      <Link to={`/projects/${existing}`}>
+        <Button size="sm" variant="ghost">
+          <Languages size={14} /> Hinglish version
+        </Button>
+      </Link>
+    );
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={make.isPending}
+      title="Same shots, re-timed to your Hinglish narration (no AI cost per shot)"
+      onClick={() => make.mutate(undefined, { onSuccess: (v) => navigate(`/projects/${v.id}/setup`) })}
+    >
+      <Languages size={14} /> Make Hinglish version
+    </Button>
+  );
+}
+
 function PlanCard({ p }: { p: Project }) {
   const plan = usePlan(p.id);
   const planning = p.status === "planning";
+  const version = !!p.source_project_id;
   return (
     <Card className="border-accent/40">
       <CardContent className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="font-medium">Plan the shot list</div>
+            <div className="font-medium">{version ? "Match the English shots" : "Plan the shot list"}</div>
             <p className="text-sm text-muted">
-              One AI pass over the final transcript and your script, following the creative direction above:
-              every moment gets a visual — brand scene templates, custom animations, text cards
-              {p.assets.some((a) => a.kind === "facecam_final") ? ", face-cam" : ""}. You can edit everything
-              before generating.
+              {version ? (
+                "One small AI pass finds where each English shot's idea is said in your Hinglish narration. The shots keep their visuals and are re-rendered at the new timing, with no AI cost per shot. You can still edit any shot."
+              ) : (
+                <>
+                  One AI pass over the final transcript and your script, following the creative direction
+                  above: every moment gets a visual — brand scene templates, custom animations, text cards
+                  {p.assets.some((a) => a.kind === "facecam_final") ? ", face-cam" : ""}. You can edit
+                  everything before generating.
+                </>
+              )}
             </p>
           </div>
           <Button size="lg" onClick={() => plan.mutate()} disabled={planning || plan.isPending}>
             {planning ? <Loader2 size={16} className="animate-spin" /> : <Wand2 size={16} />}
-            {planning ? "Planning… (about a minute)" : "Plan shots"}
+            {planning
+              ? version
+                ? "Matching…"
+                : "Planning… (about a minute)"
+              : version
+                ? "Match shots"
+                : "Plan shots"}
           </Button>
         </div>
         {p.error && <p className="text-sm text-danger">{p.error}</p>}

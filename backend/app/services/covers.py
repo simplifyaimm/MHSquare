@@ -22,12 +22,11 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
 from app.llm import client as llm
-from app.models import Asset, AssetKind, Project
+from app.models import Asset, Project
 from app.models.style import BrandAsset
-from app.services import routing, style
+from app.services import routing, style, versions
 from app.services.generation import icons as I
 from app.services.generation import renderer
-from app.services.ingest.pipeline import latest_asset
 from app.services.planner import extract_json
 from app.services.storage import get_storage
 
@@ -282,10 +281,9 @@ def generate(project_id: str, formats: list[str], headshot_id: str | None, n: in
         meta = dict(p.plan_meta or {})
         try:
             profile = style.active(db)
-            script = latest_asset(db, pid, AssetKind.script)
-            if script is None:
+            text = versions.script_text(db, p)
+            if not text.strip():
                 raise RuntimeError("upload or choose a script first")
-            text = get_storage().path(script.storage_key).read_text("utf-8-sig")
             headshot = db.get(BrandAsset, uuid.UUID(headshot_id)) if headshot_id and photo else None
             if headshot is None and photo:
                 headshot = db.scalar(select(BrandAsset).where(BrandAsset.kind == "headshot", BrandAsset.status == "ready")

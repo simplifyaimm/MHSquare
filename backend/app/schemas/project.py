@@ -71,6 +71,9 @@ class ProjectOut(BaseModel):
     direction: dict | None = None
     publish: dict | None = None
     style_profile_version: int | None
+    language: str = "en"
+    source_project_id: uuid.UUID | None = None
+    versions: dict[str, uuid.UUID] = {}  # language → the version project made from this one
     created_at: datetime
     updated_at: datetime
     assets: list[AssetOut] = []

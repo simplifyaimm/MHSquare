@@ -22,6 +22,7 @@ from app.schemas.project import (
     UploadInit,
     UploadOut,
 )
+from app.services import versions
 from app.services.ingest import cuts as cutlib
 from app.services.ingest import pipeline, uploads
 from app.services.storage import get_storage
@@ -42,7 +43,7 @@ def _asset_out(a: Asset) -> AssetOut:
     )  # fmt: skip
 
 
-def _project_out(p: Project) -> ProjectOut:
+def _project_out(p: Project, made: dict | None = None) -> ProjectOut:
     return ProjectOut(
         id=p.id, name=p.name, status=p.status, ingest_step=p.ingest_step, error=p.error,
         resolution=p.resolution, fps=p.fps, style_notes=p.style_notes,
@@ -52,6 +53,7 @@ def _project_out(p: Project) -> ProjectOut:
         direction=p.direction,
         publish=p.publish,
         style_profile_version=p.style_profile_version,
+        language=p.language or "en", source_project_id=p.source_project_id, versions=made or {},
         created_at=p.created_at, updated_at=p.updated_at,
         assets=[_asset_out(a) for a in sorted(p.assets, key=lambda a: a.created_at) if a.kind in VISIBLE_KINDS],
     )  # fmt: skip
@@ -90,7 +92,25 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
 
 @router.get("/projects/{project_id}", response_model=ProjectOut)
 def get_project(project_id: uuid.UUID, db: Session = Depends(get_db)):
-    return _project_out(_get_project(db, project_id))
+    p = _get_project(db, project_id)
+    return _project_out(p, versions.versions_of(db, p))
+
+
+class VersionIn(BaseModel):
+    language: Literal["hinglish"] = "hinglish"
+
+
+@router.post(
+    "/projects/{project_id}/versions", response_model=ProjectOut, status_code=status.HTTP_201_CREATED
+)
+def create_version(project_id: uuid.UUID, body: VersionIn, db: Session = Depends(get_db)):
+    """A Hinglish version of a planned English project (or the existing one): upload its narration, then "plan"
+    re-times the English shots to it."""
+    try:
+        v = versions.create(db, _get_project(db, project_id), body.language)
+    except versions.VersionError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
+    return _project_out(v)
 
 
 @router.patch("/projects/{project_id}", response_model=ProjectOut)
@@ -437,10 +457,9 @@ def generate_publish(project_id: uuid.UUID, db: Session = Depends(get_db)):
     from app.services import style as S
 
     p = _get_project(db, project_id)
-    script = pipeline.latest_asset(db, p.id, AssetKind.script)
-    if script is None:
+    text = versions.script_text(db, p)
+    if not text.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Upload the script first")
-    text = get_storage().path(script.storage_key).read_text("utf-8-sig")
     try:
         p.publish = PUB.generate(db, p, S.active(db), text)
     except PUB.PublishError as e:

@@ -11,10 +11,10 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import get_current_user
 from app.core.media_urls import signed_brand_url, signed_media_url
-from app.models import Asset, AssetKind, Project
+from app.models import Asset, Project
 from app.models.style import BrandAsset
+from app.services import versions
 from app.services.ingest import media
-from app.services.ingest.pipeline import latest_asset
 from app.services.storage import get_storage
 from app.workers import tasks
 
@@ -110,7 +110,7 @@ def make_covers(project_id: uuid.UUID, body: CoversIn, db: Session = Depends(get
     p = db.get(Project, project_id)
     if p is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
-    if latest_asset(db, p.id, AssetKind.script) is None:
+    if not versions.script_text(db, p).strip():  # a language version may use its English project's script
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Upload or choose a script first")
     p.plan_meta = {**(p.plan_meta or {}), "covers": {"status": "running"}}
     db.commit()

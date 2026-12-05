@@ -128,6 +128,7 @@ FREEZE_CSS ="*,*::before,*::after{animation:none!important;transition:none!impor
 
 def build_page(req: dict) -> str:
     w, h = int(req["width"]), int(req["height"])
+    k = min(max(float(req.get("time_scale") or 1.0), 0.25), 4.0)  # >1: the scene plays faster (re-timed shot)
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <script>{DETERMINISM}</script>
 <style>html,body{{margin:0;padding:0;width:{w}px;height:{h}px;overflow:hidden;background:#000}}
@@ -147,6 +148,7 @@ window.__mhTimeline = window.__scene || gsap.globalTimeline;
 window.__mhTimeline.pause();
 gsap.globalTimeline.pause();
 window.__mhSeek = (sec) => {{
+  sec = sec * {k};
   window.__mhSetTime(sec * 1000);
   window.__mhTimeline.seek(sec, false);
   if (window.__mhTimeline !== gsap.globalTimeline) gsap.globalTimeline.seek(sec, false);

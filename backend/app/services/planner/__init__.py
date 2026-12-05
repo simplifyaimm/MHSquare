@@ -278,6 +278,13 @@ def run_planning(project_id: str) -> None:
         if p is None:
             return
         try:
+            if (
+                p.source_project_id
+            ):  # a language version re-times the English shots instead of planning new ones
+                from app.services import versions
+
+                versions.match(db, p)
+                return
             _plan(db, p)
             if has_demo(_script_text(db, p)):  # a live demo becomes a believable screen recording
                 from app.services.planner import demo

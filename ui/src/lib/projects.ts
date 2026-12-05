@@ -42,6 +42,10 @@ export type Project = {
   direction: import("./direction").Direction | null;
   publish?: import("./publish").Publish | null;
   style_profile_version: number | null;
+  // "hinglish": a language version of `source_project_id` (its shots are the English ones, re-timed)
+  language: string;
+  source_project_id: string | null;
+  versions: Record<string, string>;
   created_at: string;
   updated_at: string;
   assets: Asset[];
@@ -241,4 +245,17 @@ export function fmtBytes(n: number) {
   if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
   if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+/** The Hinglish version of a planned English project (created once; later calls return the same one). */
+export function useCreateVersion(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api<Project>(`/projects/${id}/versions`, {
+        method: "POST",
+        body: JSON.stringify({ language: "hinglish" }),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["projects"] }),
+  });
 }

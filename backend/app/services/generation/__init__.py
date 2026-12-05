@@ -144,7 +144,8 @@ def _shot_character_ids(p: Project, shot: Shot) -> list[str]:
 
 def _render_scene(p: Project, sc: S.Scene, theme: str, svgs: dict[str, str], duration_ms: int,
                   extra_html: str = "", extra_css: str = "", probe: str | None = "fail",
-                  profile: StyleProfile | None = None, qa_frames: list[float] | None = None) -> renderer.RenderResult:  # fmt: skip
+                  profile: StyleProfile | None = None, qa_frames: list[float] | None = None,
+                  time_scale: float = 1.0) -> renderer.RenderResult:  # fmt: skip
     """Render on the content type's canvas with the brand theme + injected footer (Style Profile)."""
     profile = profile or _profile_for(p)
     cv = style.canvas(profile, p)
@@ -155,7 +156,7 @@ def _render_scene(p: Project, sc: S.Scene, theme: str, svgs: dict[str, str], dur
         js=GP.RUNTIME_JS + "\n" + icon_runtime() + "\n" + sc.js,
         theme_css=style.theme_css(profile, p, theme, cv),
         width=cv.stage_w, height=cv.stage_h, fps=p.fps, duration_ms=duration_ms, scale=scale,
-        probe={"safe_zones": cv.safe_zones, "mode": probe} if probe else None, qa_frames=qa_frames,
+        probe={"safe_zones": cv.safe_zones, "mode": probe} if probe else None, qa_frames=qa_frames, time_scale=time_scale,
     )  # fmt: skip
 
 
@@ -474,6 +475,36 @@ def _best_take(db: Session, shot: Shot) -> Take | None:
     return done[-1] if done else None
 
 
+TIME_SCALE = (
+    0.5,
+    2.0,
+)  # a re-timed scene plays at most twice as fast / half as fast; past that it holds or cuts
+
+
+def source_scene(db: Session, p: Project, shot: Shot, take: Take) -> tuple[S.Scene, str, float, Take] | None:
+    """A language version (Hinglish) re-uses the English shot's finished scene: same code, played faster or slower
+    so it fits this shot's narration — no AI call. Only while the shot is unchanged (same prompt and type) and the
+    take has no feedback note; an edited shot is generated normally."""
+    if not p.source_project_id or take.feedback_note:
+        return None
+    sid = ((p.plan_meta or {}).get("source_shots") or {}).get(str(shot.id))
+    src = db.get(Shot, uuid.UUID(sid)) if sid else None
+    if (
+        src is None
+        or src.prompt != shot.prompt
+        or src.visual_type != shot.visual_type
+        or src.theme != shot.theme
+    ):
+        return None
+    t = _best_take(db, src)
+    if t is None or not t.code:
+        return None
+    templated = (T.parse(src.prompt) is not None
+                 or routing.resolve(src.visual_type, src.override_model).generator == "template")  # fmt: skip
+    k = min(max(src.duration_ms / max(shot.duration_ms, 1), TIME_SCALE[0]), TIME_SCALE[1])
+    return S.Scene(**json.loads(t.code)), _template_theme(src) if templated else src.theme, round(k, 4), t
+
+
 def queue_shot(db: Session, shot: Shot, note: str | None = None, keep_seed: bool = False) -> Take:
     """Create the next Take (pending) and mark the shot queued. The worker fills it in."""
     attempt = max((t.attempt for t in shot.takes), default=0) + 1
@@ -539,6 +570,9 @@ def run_take(take_id: str) -> None:
         db.commit()
 
         feedback = take.feedback_note or ""
+        reuse = source_scene(db, p, shot, take) if route.generator in ("html_animation", "template") else None
+        if reuse:
+            feedback += f"|reuse:{reuse[3].id}:{reuse[2]}"  # its own cache entry: same code, different timing
         key = cache_key(visual_type=shot.visual_type, model=route.model, prompt=shot.prompt + "|" + shot.theme,
                         style_version=int((p.style_guide or {}).get("version", 0)), refs_hash="",
                         seed=take.seed, duration_ms=shot.duration_ms, resolution=p.resolution,
@@ -557,7 +591,16 @@ def run_take(take_id: str) -> None:
         try:
             with tempfile.TemporaryDirectory(dir=_work_root()) as wd:
                 work = Path(wd)
-                if route.generator == "html_animation" and T.parse(shot.prompt):
+                if reuse:  # language version: the English scene, re-timed (no AI call)
+                    sc, theme, k, src_take = reuse
+                    take.model = "reuse:" + (src_take.model or "")
+                    take.code = json.dumps(sc.as_dict())
+                    svgs = (p.style_guide or {}).get("character_svgs") or {}
+                    r = _render_scene(p, sc, theme, svgs, shot.duration_ms, probe="warn", time_scale=k)
+                    take.meta = {**(take.meta or {}), "reused_take": str(src_take.id), "time_scale": k,
+                                 "render_s": r.info.get("render_s")}  # fmt: skip
+                    video, thumb = r.video, r.thumb
+                elif route.generator == "html_animation" and T.parse(shot.prompt):
                     take.model = "template:" + T.parse(shot.prompt)[0]  # deterministic, no AI call
                     sc = template_scene(db, p, shot)
                     take.code = json.dumps(sc.as_dict())

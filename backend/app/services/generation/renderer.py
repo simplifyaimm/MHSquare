@@ -64,13 +64,14 @@ class RenderResult:
 
 def render(*, html: str, css: str, js: str, theme_css: str, width: int, height: int, fps: int,
            duration_ms: int, scale: float = 1.0, probe: dict | None = None,
-           qa_frames: list[float] | None = None) -> RenderResult:  # fmt: skip
+           qa_frames: list[float] | None = None, time_scale: float = 1.0) -> RenderResult:  # fmt: skip
     s = get_settings()
     job = uuid.uuid4().hex[:24]
     body = {
         "job_id": job, "html": html, "css": css, "js": js, "theme_css": theme_css,
         "width": width, "height": height, "fps": fps, "duration_ms": duration_ms, "scale": scale, "probe": probe,
         "qa_frames": qa_frames or [],
+        "time_scale": time_scale,  # >1 plays the timeline faster (a re-timed language version)
     }  # fmt: skip
     r = _post_render(body, RENDER_TIMEOUT_S)
     if r.status_code != 200:

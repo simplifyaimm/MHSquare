@@ -75,6 +75,9 @@ export function ProjectsPage() {
                       {p.topic_kind && (
                         <span className="rounded bg-surface-2 px-1.5 py-0.5">{p.topic_kind}</span>
                       )}
+                      {p.language === "hinglish" && (
+                        <span className="rounded bg-accent/15 px-1.5 py-0.5 text-accent">Hinglish</span>
+                      )}
                     </div>
                     <div className="mt-auto flex justify-between pr-8 font-mono text-xs text-muted">
                       <span>{ms ? fmtMs(ms) : "—"}</span>

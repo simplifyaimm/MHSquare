@@ -106,7 +106,9 @@ def _store_waveform(db: Session, p: Project, audio_path: Path, stage: str) -> No
 
 
 def check_ready_for_ingest(db: Session, p: Project) -> None:
-    if not latest_asset(db, p.id, AssetKind.script):
+    if (
+        not latest_asset(db, p.id, AssetKind.script) and not p.source_project_id
+    ):  # optional for a language version
         raise IngestError("Upload the script first")
     if not latest_asset(db, p.id, AssetKind.audio) and not latest_asset(db, p.id, AssetKind.facecam):
         raise IngestError("Upload the narration audio or a talking-head video first")

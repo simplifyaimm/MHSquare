@@ -77,6 +77,11 @@ class Project(Base):
     )  # YouTube title/description/tags/chapters
     style_profile_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     facecam_offset_ms: Mapped[int] = mapped_column(Integer, default=0)
+    # "en", or "hinglish" for a language version: its shots are the source project's, re-timed to its own narration
+    language: Mapped[str] = mapped_column(String(16), default="en", server_default="en")
+    source_project_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     ingest_settings: Mapped[dict] = mapped_column(JSON, default=lambda: dict(DEFAULT_INGEST_SETTINGS))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

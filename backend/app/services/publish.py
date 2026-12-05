@@ -110,7 +110,7 @@ def fit_tags(tags: list[str]) -> list[str]:
 SYSTEM = """You write the YouTube details for one video of the channel "{brand}" — “{tagline}”.
 
 Voice: plain, accurate, warm teacher. No hype, no clickbait, no invented numbers or promises, no ALL CAPS (except
-acronyms like RAG, API), no emojis in titles. English only.
+acronyms like RAG, API), no emojis in titles. {language_rule}
 
 Write:
 - titles: 5 options. Each at most 70 characters (aim for 45–65). The main search keyword within the first 40
@@ -136,6 +136,15 @@ CHAPTERS_LONG = (
     "Each chapter at least 30 seconds."
 )
 CHAPTERS_SHORT = "[] (a Short has no chapters)."
+
+LANGUAGE_RULES = {
+    "en": "English only.",
+    # the Hinglish channel: how its viewers write and search (Hindi and English mixed, in Latin letters)
+    "hinglish": ("Hinglish: Hindi and English mixed the way Indian viewers talk and search, written in Latin "
+                 "letters (never Devanagari), English tech terms kept as they are (e.g. \"ChatGPT Internet Se Kaise "
+                 "Search Karta Hai\"). Titles, hook, learn, chapters and the pinned comment in Hinglish; tags mix "
+                 "Hinglish and English search phrases."),
+}  # fmt: skip
 
 
 def fmt_ts(ms: int, long_video: bool) -> str:
@@ -205,7 +214,9 @@ def generate(db: Session, p: Project, profile: StyleProfile, script: str) -> dic
     shots = list(db.scalars(select(Shot).where(Shot.project_id == p.id).order_by(Shot.index)))
     brand = profile.brand or {}
     cover = _cover_headline(db, p, "short" if short else "youtube") or "(no cover chosen yet)"
+    language_rule = LANGUAGE_RULES.get(p.language or "en", LANGUAGE_RULES["en"])
     system = SYSTEM.format(brand=brand.get("name", ""), tagline=brand.get("tagline", ""), cover=cover,
+                           language_rule=language_rule,
                            chapters_rule=CHAPTERS_SHORT if short or not shots else CHAPTERS_LONG)  # fmt: skip
     pillar = ((brand.get("pillars") or {}).get(p.pillar or "", {}) or {}).get("label", p.pillar or "—")
     from app.services.direction import brief
