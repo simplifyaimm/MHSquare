@@ -342,3 +342,11 @@ def test_blueprint_css_only_touches_the_flow_diagram():
     assert 'class="tp-svg tp-seq"' in flow.html and 'class="tp-stepno request"' in flow.html
     steps = T.build("steps", {"steps": [{"label": "One"}, {"label": "Two"}, {"label": "Three"}]}, ctx(**LONG))
     assert "tp-seq" not in steps.html and "tp-stepno" not in steps.html
+
+
+def test_a_long_stat_value_is_drawn_smaller_not_cut():
+    sc = T.build("stat", {"value": "OAI-SearchBot", "label": "OpenAI's own crawler"}, ctx())
+    assert "OAI-SearchBot<" in sc.html and "…" not in sc.html
+    size = int(re.search(r'id="v" style="font-size:(\d+)px', sc.html).group(1))
+    assert size < 260 and size * 0.5 * len("OAI-SearchBot") <= 1920 - 240
+    assert "font-size:260px" in T.build("stat", {"value": "3×", "label": "faster"}, ctx()).html

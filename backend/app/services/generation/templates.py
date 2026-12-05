@@ -257,7 +257,7 @@ class Chat(_P):
 
 
 class Stat(Head):
-    value: str = Field(min_length=1, max_length=12)
+    value: str = Field(min_length=1, max_length=16)  # longer values are drawn smaller, never cut
     label: str = Field(min_length=1, max_length=40)
     sub: str = Field("", max_length=64)
     icon: str = ""
@@ -1294,7 +1294,10 @@ _NUM = re.compile(r"^([^\d]*)([\d][\d,]*\.?\d*)(.*)$")
 def build_stat(p: Stat, ctx: Ctx) -> S.Scene:
     b = Beats(ctx)
     icon = f'<div class="tp-ic" style="margin:0 auto 10px">{_icon(ctx, p.icon)}</div>' if p.icon else ""
-    big = f'<div class="tp-big" id="v">{e(p.value)}</div>'
+    x, y, w, h = ctx.box(bool(p.title or p.eyebrow))
+    room = (w - 260) / 2 if p.before else w  # with a "before" value the new one gets about half the row
+    size = min(260, int(room * 0.9 / (0.5 * len(p.value))))  # the head font is ~0.5 em per character
+    big = f'<div class="tp-big" id="v" style="font-size:{size}px;white-space:nowrap">{e(p.value)}</div>'
     if p.before:
         old = (f'<div style="display:flex;flex-direction:column;align-items:center;gap:8px" id="old">'
                f'<div class="tp-big old">{e(p.before)}</div><div class="mh-meta">{e(p.before_label)}</div></div>'
