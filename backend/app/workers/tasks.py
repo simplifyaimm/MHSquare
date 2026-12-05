@@ -29,6 +29,11 @@ def ingest_transcribe(project_id: str, stage: str) -> None:
     pipeline.step_transcribe(project_id, stage)
 
 
+@celery_app.task(name="ingest.transcribe_cloud")  # main worker: ElevenLabs Scribe needs the API key
+def ingest_transcribe_cloud(project_id: str, stage: str) -> None:
+    pipeline.step_transcribe(project_id, stage)
+
+
 @celery_app.task(name="ingest.apply_cuts")
 def ingest_apply_cuts(project_id: str) -> None:
     pipeline.step_apply_cuts(project_id)
@@ -104,6 +109,7 @@ def dispatch_takes(chains: list[list[str]]) -> None:
 
 pipeline.register_dispatch("start", lambda pid: ingest_start.delay(pid))
 pipeline.register_dispatch("transcribe", lambda pid, stage: ingest_transcribe.delay(pid, stage))
+pipeline.register_dispatch("transcribe_cloud", lambda pid, stage: ingest_transcribe_cloud.delay(pid, stage))
 pipeline.register_dispatch("apply_cuts", lambda pid: ingest_apply_cuts.delay(pid))
 planner.register_dispatch("plan", lambda pid: plan_run.delay(pid))
 

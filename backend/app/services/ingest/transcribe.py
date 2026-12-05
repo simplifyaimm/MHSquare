@@ -100,6 +100,54 @@ class WhisperXTranscriber:
         )
 
 
+SCRIBE_URL = "https://api.elevenlabs.io/v1/speech-to-text"
+SCRIBE_MODELS = ("scribe_v2", "scribe_v1")  # newest first; an unknown model id falls through to the next
+
+
+class ScribeError(RuntimeError):
+    pass
+
+
+class ScribeTranscriber:
+    """ElevenLabs Scribe (cloud): used for Hinglish narrations, which local WhisperX transcribes poorly on CPU
+    (whole stretches skipped, ~50 min for 11 min of audio). Runs in the main worker (it holds the API keys); the
+    language is auto-detected so mixed Hindi/English comes through as spoken."""
+
+    def transcribe(self, audio: Path, language: str | None = None) -> TranscriptResult:
+        import httpx
+
+        from app.llm import settings_store
+
+        key = settings_store.read_raw().get("ELEVENLABS_API_KEY", "")
+        if not key:
+            raise ScribeError("Add your ElevenLabs API key in Settings → Providers to transcribe Hinglish")
+        data, used = None, ""
+        for model in SCRIBE_MODELS:
+            with audio.open("rb") as f:
+                r = httpx.post(SCRIBE_URL, headers={"xi-api-key": key},
+                               data={"model_id": model, "timestamps_granularity": "word", "diarize": "false",
+                                     "tag_audio_events": "false"},
+                               files={"file": (audio.name, f)}, timeout=1200)  # fmt: skip
+            if r.status_code in (400, 404, 422) and "model" in r.text.lower() and model != SCRIBE_MODELS[-1]:
+                log.warning("scribe model %s refused (%s); trying the next", model, r.status_code)
+                continue
+            if r.status_code != 200:
+                raise ScribeError(f"ElevenLabs speech-to-text failed (HTTP {r.status_code}): {r.text[:300]}")
+            data, used = r.json(), model
+            break
+        words = [
+            {"w": w["text"].strip(), "start_ms": int(float(w["start"]) * 1000),
+             "end_ms": int(float(w["end"]) * 1000), "score": 1.0}
+            for w in (data or {}).get("words", [])
+            if w.get("type", "word") == "word" and (w.get("text") or "").strip() and w.get("start") is not None
+        ]  # fmt: skip
+        if not words:
+            raise ScribeError("ElevenLabs returned no words for this audio")
+        return TranscriptResult(words=words, language=(data or {}).get("language_code") or language,
+                                text=" ".join(w["w"] for w in words),
+                                meta={"engine": "elevenlabs-scribe", "model": used})  # fmt: skip
+
+
 class FakeTranscriber:
     """Deterministic: returns `FakeTranscriber.script` words spread over the audio (tests/dev)."""
 

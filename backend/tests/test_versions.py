@@ -99,3 +99,59 @@ def test_hinglish_version_retimes_the_english_shots_without_ai(fakes, ready_proj
         assert V.script_text(db, db.get(Project, uuid.UUID(v["id"]))) == V.script_text(
             db, db.get(Project, uuid.UUID(pid))
         )
+
+
+def test_scribe_transcribes_hinglish_and_falls_back_to_an_older_model(tmp_path, monkeypatch):
+    import httpx
+
+    from app.llm import settings_store
+    from app.services.ingest import transcribe as TR
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"RIFF")
+    sent = []
+
+    def post(url, *, headers, data, files, timeout):
+        sent.append(data["model_id"])
+        assert (
+            url == TR.SCRIBE_URL
+            and headers == {"xi-api-key": "k-123"}
+            and data["timestamps_granularity"] == "word"
+        )
+        if data["model_id"] == "scribe_v2":
+            return httpx.Response(422, json={"detail": "invalid model_id"})
+        return httpx.Response(200, json={"language_code": "hin", "words": [
+            {"text": "Robin", "start": 0.0, "end": 0.4, "type": "word"}, {"text": " ", "type": "spacing"},
+            {"text": "ChatGPT", "start": 0.5, "end": 1.0, "type": "word"},
+            {"text": "mein", "start": 1.1, "end": 1.3, "type": "word"}]})  # fmt: skip
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(settings_store, "read_raw", lambda: {"ELEVENLABS_API_KEY": "k-123"})
+    r = TR.ScribeTranscriber().transcribe(audio)
+    assert sent == ["scribe_v2", "scribe_v1"] and r.meta["model"] == "scribe_v1" and r.language == "hin"
+    assert [(w["w"], w["start_ms"], w["end_ms"]) for w in r.words] == [
+        ("Robin", 0, 400), ("ChatGPT", 500, 1000), ("mein", 1100, 1300)]  # fmt: skip
+
+    monkeypatch.setattr(settings_store, "read_raw", lambda: {})
+    import pytest
+
+    with pytest.raises(TR.ScribeError, match="ElevenLabs API key"):
+        TR.ScribeTranscriber().transcribe(audio)
+
+
+def test_a_hinglish_narration_is_sent_to_the_cloud_transcriber(monkeypatch):
+    from app.services.ingest import pipeline
+
+    calls = []
+    monkeypatch.setitem(pipeline._dispatch, "transcribe", lambda pid, st: calls.append(("local", st)))
+    monkeypatch.setitem(pipeline._dispatch, "transcribe_cloud", lambda pid, st: calls.append(("cloud", st)))
+    with get_sessionmaker()() as db:
+        en = Project(name="en", status=ProjectStatus.planned)
+        db.add(en)
+        db.commit()
+        v = V.create(db, en, "hinglish")
+        assert v.ingest_settings["engine"] == "scribe" and v.ingest_settings["language"] == "hi"
+        ids = (str(en.id), str(v.id))
+    pipeline._transcribe(ids[0], "raw")
+    pipeline._transcribe(ids[1], "final")
+    assert calls == [("local", "raw"), ("cloud", "final")]

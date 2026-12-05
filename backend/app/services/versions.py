@@ -50,6 +50,9 @@ def create(db: Session, src: Project, language: str) -> Project:
         "asr"
     ]  # Hinglish is transcribed as Hindi (English words come through)
     settings["fillers"] = list(dict.fromkeys([*settings.get("fillers", []), *HINDI_FILLERS]))
+    settings["engine"] = (
+        "scribe"  # ElevenLabs Scribe: local Whisper skips stretches of Hinglish and is very slow
+    )
     p = Project(
         name=f"{src.name} · {LANGUAGES[language]['label']}"[:200], resolution=src.resolution, fps=src.fps,
         content_type=src.content_type, pillar=src.pillar, topic_kind=src.topic_kind,

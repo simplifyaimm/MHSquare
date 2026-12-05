@@ -175,9 +175,30 @@ def step_cleanup(project_id: str) -> None:
                 clean = replace_derived(db, p, AssetKind.audio_clean, out, "wav", "audio/wav", meta)
             _store_waveform(db, p, storage.path(clean.storage_key), "clean")
             _set(db, p, ProjectStatus.ingesting, IngestStep.transcribe_raw)
-        _dispatch["transcribe"](project_id, "raw")
+        _transcribe(project_id, "raw")
     except Exception as e:  # noqa: BLE001
         _fail(pid, e)
+
+
+def _cloud(p: Project) -> bool:
+    return (p.ingest_settings or {}).get("engine") == "scribe"
+
+
+def _transcriber(p: Project):
+    from app.core.config import get_settings
+    from app.services.ingest.transcribe import ScribeTranscriber
+
+    if _cloud(p) and get_settings().transcriber != "fake":
+        return ScribeTranscriber()
+    return get_transcriber()
+
+
+def _transcribe(project_id: str, stage: str) -> None:
+    """Local WhisperX (transcriber container) or, for a Hinglish narration, ElevenLabs Scribe (main worker)."""
+    with get_sessionmaker()() as db:
+        p = db.get(Project, uuid.UUID(project_id))
+        cloud = p is not None and _cloud(p)
+    _dispatch["transcribe_cloud" if cloud else "transcribe"](project_id, stage)
 
 
 def step_transcribe(project_id: str, stage: str) -> None:
@@ -194,7 +215,7 @@ def step_transcribe(project_id: str, stage: str) -> None:
                 raise IngestError(f"missing {kind}")
             path = get_storage().path(src.storage_key)
             lang = (p.ingest_settings or {}).get("language")
-            result = get_transcriber().transcribe(path, lang)
+            result = _transcriber(p).transcribe(path, lang)
             version = 1 if stage == "raw" else 2
             db.execute(delete(Transcript).where(Transcript.project_id == pid, Transcript.version == version))
             db.add(
@@ -265,6 +286,6 @@ def step_apply_cuts(project_id: str) -> None:
                     vmeta = media.media_meta(vout) | {"offset_ms": p.facecam_offset_ms}
                     replace_derived(db, p, AssetKind.facecam_final, vout, "mp4", "video/mp4", vmeta)
             _set(db, p, ProjectStatus.finalizing, IngestStep.transcribe_final)
-        _dispatch["transcribe"](project_id, "final")
+        _transcribe(project_id, "final")
     except Exception as e:  # noqa: BLE001
         _fail(pid, e)
