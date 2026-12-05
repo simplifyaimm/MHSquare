@@ -96,6 +96,7 @@ export function CoversPage() {
               aria-label="Creator photo"
             >
               <option value="">{ready.length ? "Latest creator photo" : "No photo (icons only)"}</option>
+              {ready.length > 0 && <option value="none">No photo (faceless video)</option>}
               {ready.map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.original_name}
@@ -123,7 +124,14 @@ export function CoversPage() {
             <Button
               disabled={!fm.length || running || m.generate.isPending}
               onClick={() =>
-                m.generate.mutate({ formats: fm, headshot_id: photo || null, count, note, engine })
+                m.generate.mutate({
+                  formats: fm,
+                  headshot_id: photo && photo !== "none" ? photo : null,
+                  photo: photo !== "none",
+                  count,
+                  note,
+                  engine,
+                })
               }
             >
               {running ? <Loader2 size={16} className="animate-spin" /> : <ImageIcon size={16} />}

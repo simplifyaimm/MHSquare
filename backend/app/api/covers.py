@@ -92,6 +92,7 @@ class CoversIn(BaseModel):
     note: str = Field("", max_length=1000)
     # "ai": an image model designs the cover (your real photo composited on top); "template": the free brand layout
     engine: Literal["ai", "template"] = "ai"
+    photo: bool = True  # False: a faceless cover (no creator photo, no people drawn), for faceless videos
 
 
 def _cover_out(a: Asset) -> dict:
@@ -114,7 +115,7 @@ def make_covers(project_id: uuid.UUID, body: CoversIn, db: Session = Depends(get
     p.plan_meta = {**(p.plan_meta or {}), "covers": {"status": "running"}}
     db.commit()
     tasks.covers_generate.delay(str(p.id), list(body.formats), str(body.headshot_id) if body.headshot_id else None,
-                                body.count, body.note, body.engine)  # fmt: skip
+                                body.count, body.note, body.engine, body.photo)  # fmt: skip
     return {"status": "running"}
 
 

@@ -130,7 +130,10 @@ def test_ai_cover_generation_flow(logged_in, monkeypatch):
             return json.dumps({"concepts": [CONCEPT, {**CONCEPT, "headline": ["Don't switch", "yet"]}]}), \
                 client.CallResult(alias=alias, cost_usd=0.01)  # fmt: skip
 
+        prompts = []
+
         def fake_image(alias, prompt, *, size, **kw):
+            prompts.append(prompt)
             w, h_ = map(int, size.split("x"))
             return png(w, h_), client.CallResult(alias="image-gen", cost_usd=0.04)
 
@@ -144,6 +147,18 @@ def test_ai_cover_generation_flow(logged_in, monkeypatch):
         heads = {x["headline"] for x in d["covers"]}
         assert heads == {"JAVA IS ENOUGH", "DON'T SWITCH YET"}
         assert all(x["engine"] == "ai" and x["concept"]["visual"]["kind"] == "hub" for x in d["covers"])
+        # a faceless video: no photo even though one is ready, and the image model is told to draw nobody
+        prompts.clear()
+        r = c.post(
+            f"/api/projects/{pid}/covers",
+            json={"count": 1, "formats": ["youtube"], "photo": False},
+            headers=h,
+        )
+        d = c.get(f"/api/projects/{pid}/covers").json()
+        assert r.status_code == 202 and d["status"]["status"] == "done" and not d["status"]["with_photo"]
+        assert prompts and all(
+            "FACELESS" in p and "the full width" in p and "presenter" not in p for p in prompts
+        )
     finally:
         celery_app.conf.task_always_eager = False
         with get_sessionmaker()() as db:

@@ -156,10 +156,11 @@ def covers_generate(
     n: int,
     note: str = "",
     engine: str = "template",
+    photo: bool = True,
 ) -> None:
     from app.services import covers
 
-    covers.generate(project_id, formats, headshot_id, n, note, engine)
+    covers.generate(project_id, formats, headshot_id, n, note, engine, photo)
 
 
 # ---------------------------------------------------------------- shorts / reels from the long video

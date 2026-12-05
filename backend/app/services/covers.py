@@ -273,7 +273,7 @@ def person_b64(headshot: BrandAsset | None, max_h: int = 1100) -> str | None:
 
 
 def generate(project_id: str, formats: list[str], headshot_id: str | None, n: int, note: str = "",
-             engine: str = "template") -> None:  # fmt: skip
+             engine: str = "template", photo: bool = True) -> None:  # fmt: skip
     pid = uuid.UUID(project_id)
     with get_sessionmaker()() as db:
         p = db.get(Project, pid)
@@ -286,8 +286,8 @@ def generate(project_id: str, formats: list[str], headshot_id: str | None, n: in
             if script is None:
                 raise RuntimeError("upload or choose a script first")
             text = get_storage().path(script.storage_key).read_text("utf-8-sig")
-            headshot = db.get(BrandAsset, uuid.UUID(headshot_id)) if headshot_id else None
-            if headshot is None:
+            headshot = db.get(BrandAsset, uuid.UUID(headshot_id)) if headshot_id and photo else None
+            if headshot is None and photo:
                 headshot = db.scalar(select(BrandAsset).where(BrandAsset.kind == "headshot", BrandAsset.status == "ready")
                                      .order_by(BrandAsset.created_at.desc()))  # fmt: skip
             batch = uuid.uuid4().hex[:8]

@@ -227,6 +227,9 @@ def image_prompt(c: Concept, fmt: str, accent: str, person: bool) -> str:
                  "given. The headline and the diagram's short labels are the ONLY text: no subline, no badges, no "
                  "pills, no captions, no logo text, no watermark, no fake UI text.")  # fmt: skip
     visual = _visual_prompt(c.visual, accent)
+    if not person:  # a faceless video gets a faceless cover: the diagram carries it, nobody is drawn
+        style_txt += (" FACELESS: no people anywhere — no face, head, hands, silhouette, avatar or character; the "
+                      "headline and the diagram fill the frame.")  # fmt: skip
     if fmt == "youtube":
         pct = round(PHOTO_ZONE * 100)
         reserve = (f"RIGHT {pct}% OF THE WIDTH: keep it completely EMPTY — only dark background with a soft rim glow "

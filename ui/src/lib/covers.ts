@@ -90,6 +90,7 @@ export function useCoverMutations(pid: string) {
       mutationFn: (b: {
         formats: string[];
         headshot_id: string | null;
+        photo: boolean;
         count: number;
         note: string;
         engine: CoverEngine;
