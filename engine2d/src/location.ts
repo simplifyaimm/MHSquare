@@ -265,10 +265,185 @@ function mansionHall(W: number, H: number, time: TimeOfDay, dress: Dressing[], p
   return { worldW, H, floorY, far, mid, near, tint: TIME_TINT[time], night };
 }
 
+function car(x: number, base: number, body: string, night: boolean): string {
+  // a big sedan, side view, facing right
+  let s = P(`M ${r1(x)} ${r1(base - 40)} L ${r1(x)} ${r1(base - 110)} Q ${r1(x + 10)} ${r1(base - 130)} ${r1(x + 70)} ${r1(base - 134)} L ${r1(x + 150)} ${r1(base - 200)} Q ${r1(x + 250)} ${r1(base - 220)} ${r1(x + 360)} ${r1(base - 200)} L ${r1(x + 440)} ${r1(base - 140)} Q ${r1(x + 520)} ${r1(base - 130)} ${r1(x + 530)} ${r1(base - 100)} L ${r1(x + 530)} ${r1(base - 40)} Z`, body);
+  s += P(`M ${r1(x + 165)} ${r1(base - 140)} L ${r1(x + 190)} ${r1(base - 190)} Q ${r1(x + 250)} ${r1(base - 202)} ${r1(x + 290)} ${r1(base - 192)} L ${r1(x + 290)} ${r1(base - 140)} Z`, night ? "#2b3b5c" : "#9cc9e2");
+  s += P(`M ${r1(x + 305)} ${r1(base - 140)} L ${r1(x + 305)} ${r1(base - 190)} Q ${r1(x + 350)} ${r1(base - 188)} ${r1(x + 410)} ${r1(base - 140)} Z`, night ? "#2b3b5c" : "#9cc9e2");
+  s += line(x + 20, base - 100, x + 510, base - 100, shade(body, 0.25), 3);
+  s += rect(x + 505, base - 110, 25, 16, night ? "#ffe08a" : "#f4efd6", ' rx="4"');
+  for (const wx of [x + 110, x + 420]) s += circle(wx, base - 38, 40, "#1a1a1a") + circle(wx, base - 38, 18, "#b8b8b8");
+  return s;
+}
+
+function kitchen(W: number, H: number, time: TimeOfDay, dress: Dressing[], pal: Record<string, string>): BuiltLocation {
+  const worldW = W * 1.2,
+    floorY = H * 0.88;
+  const night = time === "night";
+  const wall = pal.wall ?? "#f1e3c4",
+    tile = pal.tile ?? "#d8ecec",
+    counter = pal.counter ?? "#7a7f86",
+    wood = pal.wood ?? "#8a5a34";
+  let far = rect(0, 0, worldW, H, wall);
+  // tiled splash-back behind the counter
+  const cy = floorY - 330;
+  far += rect(0, cy - 230, worldW, 230, tile);
+  for (let x = 0; x < worldW; x += 60) far += line(x, cy - 230, x, cy, shade(tile, -0.1), 2);
+  for (let y = cy - 230; y < cy; y += 60) far += line(0, y, worldW, y, shade(tile, -0.1), 2);
+  // window
+  const wx = worldW * 0.55;
+  far += windowGrill(wx, H * 0.08, 240, 180, wood, night ? "#1b2550" : SKY[time], night);
+  // open shelf with steel utensils
+  far += rect(worldW * 0.12, H * 0.14, 380, 14, wood) + rect(worldW * 0.12, H * 0.27, 380, 14, wood);
+  for (let i = 0; i < 6; i++) far += P(`M ${r1(worldW * 0.12 + 20 + i * 60)} ${r1(H * 0.14)} q 22 -60 44 0 Z`, i % 2 ? "#c9cdd2" : "#aab0b6");
+  for (let i = 0; i < 7; i++) far += rect(worldW * 0.12 + 16 + i * 52, H * 0.27 - 56, 36, 56, ["#e8b04a", "#c7362f", "#f1e6cf"][i % 3], ' rx="6"');
+  let mid = rect(0, floorY, worldW, H - floorY, "#b9a184");
+  for (let x = 0; x < worldW; x += 120) mid += line(x, floorY, x - 50, H, shade("#b9a184", -0.12), 3);
+  // counter along the back
+  mid += rect(0, cy, worldW * 0.8, 24, counter) + rect(0, cy + 24, worldW * 0.8, floorY - cy - 24, wood);
+  for (let x = 40; x < worldW * 0.8; x += 200) mid += rect(x, cy + 50, 170, floorY - cy - 80, shade(wood, 0.08), ' rx="6"') + circle(x + 150, cy + 130, 6, "#d9c39a");
+  // gas stove with a pressure cooker and a kadhai
+  const sx = worldW * 0.3;
+  mid += rect(sx, cy - 30, 260, 30, "#2b2b2b", ' rx="6"') + rect(sx + 40, cy - 110, 80, 80, "#c9cdd2", ' rx="10"') + rect(sx + 70, cy - 130, 20, 22, "#3a3a3a");
+  mid += P(`M ${r1(sx + 150)} ${r1(cy - 30)} Q ${r1(sx + 200)} ${r1(cy - 90)} ${r1(sx + 250)} ${r1(cy - 30)} Z`, "#3a3a3a");
+  // gas cylinder under the counter end and a fridge at the right
+  mid += rect(worldW * 0.82, floorY - 520, 170, 520, "#e9edf0", ' rx="14"') + line(worldW * 0.82 + 24, floorY - 470, worldW * 0.82 + 24, floorY - 380, "#9aa3a8", 6);
+  mid += line(worldW * 0.82, floorY - 330, worldW * 0.82 + 170, floorY - 330, "#c9cdd2", 3);
+  if (dress.includes("diwali_lights")) mid += lights(0, worldW, H * 0.04, 30, "kt");
+  const near = plantPot(worldW - 60, H + 30, 1, "#a0522d", "#3f8a3a");
+  return { worldW, H, floorY, far, mid, near, tint: TIME_TINT[time], night };
+}
+
+function cityStreet(W: number, H: number, time: TimeOfDay, dress: Dressing[], pal: Record<string, string>): BuiltLocation {
+  const worldW = W * 1.4,
+    floorY = H * 0.86;
+  const night = time === "night";
+  let far = sky(worldW, H, time);
+  // distant towers
+  for (let i = 0; i < 9; i++) {
+    const bx = worldW * (i / 9), bh = H * (0.35 + rand("tw", i) * 0.25), bw = 150 + rand("tww", i) * 80;
+    far += rect(bx, floorY - 260 - bh, bw, bh + 260, shade(night ? "#2c3550" : "#9db0c4", -0.05 * (i % 3)));
+    for (let y = floorY - 240 - bh; y < floorY - 300; y += 46)
+      for (let x = bx + 18; x < bx + bw - 24; x += 38) far += rect(x, y, 20, 24, night ? (rand("lw", x * y) > 0.5 ? "#ffe08a" : "#3a4566") : "#d8e6f2");
+  }
+  // shop fronts
+  const shops = ["#c7362f", "#1f8a8a", "#e8b04a", "#5a3720", "#3f6a4f"];
+  let mid = "";
+  for (let i = 0; i < 5; i++) {
+    const x = worldW * (i * 0.2) + 10, w = worldW * 0.2 - 20;
+    mid += rect(x, floorY - 420, w, 420, shade(shops[i], 0.35)) + rect(x, floorY - 420, w, 70, shops[i]);
+    mid += rect(x + 30, floorY - 330, w - 60, 250, night ? "#ffe9a8" : "#cfe3ee") + rect(x + 30, floorY - 80, w - 60, 10, shade(shops[i], -0.2));
+    mid += P(`M ${r1(x)} ${r1(floorY - 350)} L ${r1(x + w)} ${r1(floorY - 350)} L ${r1(x + w - 20)} ${r1(floorY - 300)} L ${r1(x + 20)} ${r1(floorY - 300)} Z`, i % 2 ? "#f2a72e" : "#f6f3ec");
+  }
+  // footpath and road
+  mid += rect(0, floorY - 10, worldW, 40, "#bdb5a8") + rect(0, floorY + 30, worldW, H - floorY - 30, "#4a4a4f");
+  for (let x = 40; x < worldW; x += 220) mid += rect(x, floorY + 100, 120, 10, "#f2f2f2");
+  mid += car(worldW * 0.58, floorY + 90, pal.car ?? "#15171c", night);
+  const near = rect(worldW * 0.08, floorY - 640, 16, 670, "#3a3f47") + P(`M ${r1(worldW * 0.08 + 8)} ${r1(floorY - 640)} q 80 -10 110 30`, "none", ' stroke="#3a3f47" stroke-width="12" fill="none"') +
+    rect(worldW * 0.08 + 96, floorY - 616, 50, 18, night ? "#ffe08a" : "#d8d8d8", ' rx="6"') + (night ? circle(worldW * 0.08 + 121, floorY - 560, 120, "#ffe08a", ' opacity="0.15"') : "");
+  if (dress.includes("diwali_lights")) mid += lights(0, worldW, floorY - 430, 30, "cs");
+  return { worldW, H, floorY, far, mid, near, tint: TIME_TINT[time], night };
+}
+
+function villageStreet(W: number, H: number, time: TimeOfDay, dress: Dressing[], pal: Record<string, string>): BuiltLocation {
+  const worldW = W * 1.4,
+    floorY = H * 0.86;
+  const night = time === "night";
+  const mud = pal.wall ?? "#d9a46a";
+  let far = sky(worldW, H, time);
+  for (let i = 0; i < 8; i++) far += tree(worldW * (0.04 + i * 0.13) + rand("vt", i) * 40, floorY - 300, 280 + rand("vth", i) * 120, night ? "#1f3b2c" : "#5d9a4a");
+  let mid = "";
+  for (let i = 0; i < 4; i++) {
+    const x = worldW * (0.03 + i * 0.25), w = 360;
+    mid += rect(x, floorY - 330, w, 330, shade(mud, -0.06 * (i % 2)));
+    mid += P(`M ${r1(x - 40)} ${r1(floorY - 320)} L ${r1(x + w / 2)} ${r1(floorY - 470)} L ${r1(x + w + 40)} ${r1(floorY - 320)} Z`, "#b88a3e");
+    for (let k = 0; k < 8; k++) mid += line(x - 20 + k * 52, floorY - 330, x + w / 2, floorY - 460, "#8d6a2c", 3);
+    mid += door(x + w * 0.62, floorY, 90, 190, "#6b4426") + windowGrill(x + 50, floorY - 250, 80, 80, "#6b4426", "#3a2a22", night);
+  }
+  // dirt lane with a hand pump
+  mid += rect(0, floorY, worldW, H - floorY, pal.ground ?? "#c99a62");
+  for (let i = 0; i < 30; i++) mid += circle(rand("pb", i) * worldW, floorY + 20 + rand("pby", i) * (H - floorY - 30), 4 + rand("pbr", i) * 5, "#a8794a");
+  const hx = worldW * 0.48;
+  mid += rect(hx - 12, floorY - 150, 24, 150, "#4a5a6a") + rect(hx - 40, floorY - 160, 80, 20, "#4a5a6a") + line(hx + 30, floorY - 150, hx + 110, floorY - 190, "#4a5a6a", 10);
+  if (dress.includes("marigold")) mid += garland(worldW * 0.05, worldW * 0.3, floorY - 330, 40);
+  const near = tree(worldW * 0.96, H + 40, 420, night ? "#1f3b2c" : "#4f8a3e");
+  return { worldW, H, floorY, far, mid, near, tint: TIME_TINT[time], night };
+}
+
+function bedroom(W: number, H: number, time: TimeOfDay, dress: Dressing[], pal: Record<string, string>): BuiltLocation {
+  const worldW = W * 1.2,
+    floorY = H * 0.88;
+  const night = time === "night";
+  const wall = pal.wall ?? "#dfe5f0",
+    wood = pal.wood ?? "#7a4a2a",
+    sheet = pal.sheet ?? "#c94f6d";
+  let far = rect(0, 0, worldW, H, wall) + rect(0, H * 0.06, worldW, 14, shade(wall, -0.12));
+  far += windowGrill(worldW * 0.12, H * 0.16, 240, 220, wood, night ? "#1b2550" : SKY[time], night);
+  if (night) far += circle(worldW * 0.12 + 180, H * 0.16 + 60, 22, "#f4efd6");
+  far += rect(worldW * 0.5, H * 0.18, 150, 110, wood) + rect(worldW * 0.5 + 10, H * 0.18 + 10, 130, 90, "#f1e6cf") + circle(worldW * 0.5 + 75, H * 0.18 + 50, 24, "#8a5a3a");
+  let mid = rect(0, floorY, worldW, H - floorY, pal.floor ?? "#b58d68");
+  for (let x = 0; x < worldW; x += 150) mid += line(x, floorY, x - 60, H, shade("#b58d68", -0.12), 3);
+  // double bed against the back wall
+  const bx = worldW * 0.38;
+  mid += rect(bx, floorY - 330, 520, 200, wood, ' rx="18"') + rect(bx - 20, floorY - 170, 560, 110, sheet) + rect(bx - 20, floorY - 180, 560, 24, shade(sheet, 0.2));
+  mid += rect(bx + 40, floorY - 230, 150, 60, "#f6f3ec", ' rx="20"') + rect(bx + 330, floorY - 230, 150, 60, "#f6f3ec", ' rx="20"');
+  mid += rect(bx - 20, floorY - 60, 24, 60, wood) + rect(bx + 516, floorY - 60, 24, 60, wood);
+  // wardrobe and a bedside lamp
+  mid += rect(worldW * 0.82, floorY - 560, 230, 560, wood) + line(worldW * 0.82 + 115, floorY - 540, worldW * 0.82 + 115, floorY - 20, shade(wood, -0.25), 4);
+  mid += circle(worldW * 0.82 + 100, floorY - 300, 7, "#d9c39a") + circle(worldW * 0.82 + 130, floorY - 300, 7, "#d9c39a");
+  const lx = bx - 90;
+  mid += rect(lx - 50, floorY - 110, 100, 110, shade(wood, 0.1)) + rect(lx - 5, floorY - 190, 10, 80, "#3a2a22") + P(`M ${r1(lx - 40)} ${r1(floorY - 180)} L ${r1(lx + 40)} ${r1(floorY - 180)} L ${r1(lx + 26)} ${r1(floorY - 240)} L ${r1(lx - 26)} ${r1(floorY - 240)} Z`, night ? "#ffd780" : "#f1e6cf");
+  if (night) mid += circle(lx, floorY - 210, 120, "#ffd780", ' opacity="0.18"');
+  if (dress.includes("diwali_lights")) mid += lights(0, worldW, H * 0.1, 30, "bd");
+  return { worldW, H, floorY, far, mid, near: "", tint: TIME_TINT[time], night };
+}
+
+function office(W: number, H: number, time: TimeOfDay, dress: Dressing[], pal: Record<string, string>): BuiltLocation {
+  const worldW = W * 1.3,
+    floorY = H * 0.88;
+  const night = time === "night";
+  const wall = pal.wall ?? "#e6e2da",
+    glassTint = night ? "#1b2550" : SKY[time],
+    wood = pal.wood ?? "#5a3a24";
+  let far = rect(0, 0, worldW, H, wall);
+  // a glass wall with the city behind it
+  const gx = worldW * 0.08, gw = worldW * 0.5, gy = H * 0.08, gh = floorY - H * 0.08 - 260;
+  far += rect(gx, gy, gw, gh, glassTint);
+  for (let i = 0; i < 8; i++) {
+    const bx = gx + (gw / 8) * i, bh = gh * (0.35 + rand("ob", i) * 0.4);
+    far += rect(bx + 6, gy + gh - bh, gw / 8 - 12, bh, night ? "#2c3550" : "#a9bacb");
+    for (let y = gy + gh - bh + 14; y < gy + gh - 20; y += 34) far += rect(bx + 18, y, gw / 8 - 36, 14, night ? "#ffe08a" : "#e3edf5", ' opacity="0.8"');
+  }
+  for (let i = 0; i <= 4; i++) far += rect(gx + (gw / 4) * i - 6, gy, 12, gh, "#8b8f96");
+  far += rect(gx - 6, gy - 6, gw + 12, 12, "#8b8f96") + rect(gx - 6, gy + gh, gw + 12, 12, "#8b8f96");
+  // the cabin door with a nameplate (reveals)
+  const dx = worldW * 0.74;
+  far += rect(dx, floorY - 470, 200, 470, wood) + rect(dx + 30, floorY - 400, 140, 40, "#c9a24a", ' rx="4"') + line(dx + 50, floorY - 380, dx + 150, floorY - 380, "#3a2a1a", 4);
+  far += circle(dx + 170, floorY - 230, 9, "#c9a24a");
+  // company logo panel (fictional, no text)
+  far += circle(worldW * 0.66, H * 0.22, 54, pal.brand ?? "#1f5e8a") + P(`M ${r1(worldW * 0.66 - 30)} ${r1(H * 0.22 + 20)} L ${r1(worldW * 0.66)} ${r1(H * 0.22 - 30)} L ${r1(worldW * 0.66 + 30)} ${r1(H * 0.22 + 20)} Z`, "#f6f3ec");
+  let mid = rect(0, floorY, worldW, H - floorY, pal.floor ?? "#9aa0a6");
+  for (let x = 0; x < worldW; x += 180) mid += line(x, floorY, x - 70, H, shade("#9aa0a6", -0.1), 3);
+  // executive desk with a monitor, a chair behind it
+  const ex = worldW * 0.3;
+  mid += rect(ex + 160, floorY - 330, 120, 140, "#1f1f24", ' rx="16"') + rect(ex + 150, floorY - 200, 140, 30, "#1f1f24", ' rx="10"');
+  mid += rect(ex, floorY - 190, 460, 26, wood) + rect(ex + 20, floorY - 164, 420, 164, shade(wood, 0.08));
+  mid += rect(ex + 60, floorY - 290, 150, 96, "#2b2f36", ' rx="6"') + rect(ex + 68, floorY - 282, 134, 78, night ? "#4a6a9a" : "#9cc9e2") + rect(ex + 125, floorY - 194, 20, 6, "#2b2f36");
+  mid += rect(ex + 300, floorY - 214, 70, 24, "#f6f3ec") + rect(ex + 380, floorY - 220, 40, 30, "#c9a24a");
+  mid += plantPot(worldW * 0.95, floorY, 1, "#f6f3ec", "#3f8a3a");
+  if (dress.includes("diwali_lights")) mid += lights(0, worldW, H * 0.04, 30, "of");
+  return { worldW, H, floorY, far, mid, near: "", tint: TIME_TINT[time], night };
+}
+
 const TEMPLATES: Record<string, typeof villageCourtyard> = {
   village_courtyard: villageCourtyard,
   living_room: livingRoom,
   mansion_hall: mansionHall,
+  kitchen,
+  village_street: villageStreet,
+  city_street: cityStreet,
+  bedroom,
+  office,
 };
 
 export const LOCATION_TEMPLATES = Object.keys(TEMPLATES);

@@ -6,6 +6,7 @@ import { buildLocation, LOCATION_TEMPLATES } from "../src/location.ts";
 import { compile, frameAt, sceneSvg } from "../src/player.ts";
 import { EXPRESSION_NAMES, mouthFor, POSE_NAMES } from "../src/poses.ts";
 import { PROP_NAMES, PROPS } from "../src/props.ts";
+import { ALL_TEMPLATES } from "../src/types.ts";
 import type { CharacterTraits, Scene, SceneAssets } from "../src/types.ts";
 
 const dadi = {
@@ -127,7 +128,8 @@ test("the camera cuts from wide to a close-up", () => {
 });
 
 test("every template, pose, expression and prop renders", () => {
-  for (const tpl of LOCATION_TEMPLATES) {
+  assert.deepEqual([...LOCATION_TEMPLATES].sort(), [...ALL_TEMPLATES].sort(), "every advertised template is drawn");
+  for (const tpl of ALL_TEMPLATES) {
     const l = buildLocation({ name: tpl, template: tpl } as never, 1920, 1080, "night", ["diwali_lights", "marigold"]);
     assert.ok(l.far.length > 100 && l.worldW >= 1920, tpl);
   }
