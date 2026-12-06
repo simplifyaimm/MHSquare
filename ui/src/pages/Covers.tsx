@@ -20,7 +20,10 @@ export function CoversPage() {
   const isShort = p ? p.content_type !== "long_form" : false;
   const [formats, setFormats] = useState<string[] | null>(null);
   const fm = formats ?? (isShort ? ["short", "youtube"] : ["youtube", "short"]);
-  const [photo, setPhoto] = useState<string>("");
+  const [picked, setPhoto] = useState<string | null>(null);
+  // a faceless video (no talking-head recording) gets faceless covers unless a photo is picked
+  const faceless = !!p && !p.assets.some((a) => a.kind === "facecam");
+  const photo = picked ?? (faceless ? "none" : "");
   const [count, setCount] = useState(4);
   const [note, setNote] = useState("");
   const [engine, setEngine] = useState<CoverEngine>("ai");
@@ -96,7 +99,7 @@ export function CoversPage() {
               aria-label="Creator photo"
             >
               <option value="">{ready.length ? "Latest creator photo" : "No photo (icons only)"}</option>
-              {ready.length > 0 && <option value="none">No photo (faceless video)</option>}
+              {(ready.length > 0 || faceless) && <option value="none">No photo (faceless video)</option>}
               {ready.map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.original_name}
