@@ -407,3 +407,13 @@ def test_faceless_shorts_use_more_of_the_panel_and_lower_captions():
     assert faceless[1] < SH.STAGE_Y + SH.STAGE_H  # captions stay on the panel
     words = [{"w": "Hi", "start_ms": 0, "end_ms": 300}]
     assert f",{SH.H - faceless[1]},1" in SH.captions_ass(words, 0, 1000, "#e63946", with_face=False)
+
+
+def test_faceless_short_cover_prompt_has_no_photo_column():
+    from app.services import covers_ai as AI
+
+    p = AI.short_cover_prompt(
+        "Query Fan-Out", "Fan-Out", "question → 3 queries → index", "#48cae4", faceless=True
+    )
+    assert "FACELESS" in p and "no people" in p and "EMPTY" not in p and "photo" not in p
+    assert '"Query Fan-Out" in white' in p and "question → 3 queries" in p

@@ -925,7 +925,11 @@ def make_cover(short_id: str) -> None:
                 except Exception as ex:  # noqa: BLE001 — a missing recording or a failed cut-out falls back
                     log.warning("short %s: no video-frame photo (%s); using a headshot", clip.index, ex)
             head = None
-            if person is None:
+            # a faceless video (no talking-head recording) gets faceless Short covers: no headshot either
+            faceless = not db.scalar(
+                select(Asset.id).where(Asset.project_id == p.id, Asset.kind == AssetKind.facecam)
+            )
+            if person is None and not faceless:
                 # the sharp studio headshot whose expression/gesture fits this cover's plan
                 heads = list(db.scalars(select(BrandAsset).where(
                     BrandAsset.kind == "headshot", BrandAsset.status == "ready", BrandAsset.cutout_key.is_not(None))
@@ -959,7 +963,7 @@ def make_cover(short_id: str) -> None:
             db.add(a)
             db.flush()
             updates = {"cover_asset_id": str(a.id), "cover_status": "done", "cover_error": None,
-                       "cover_cost_usd": round(cost, 4), "cover_photo": frame_note or "studio headshot",
+                       "cover_cost_usd": round(cost, 4), "cover_photo": frame_note or ("none (faceless)" if faceless else "studio headshot"),
                        "cover_headshot": str(head.id) if head else None}  # fmt: skip
         except Exception as ex:  # noqa: BLE001
             log.exception("short cover failed")

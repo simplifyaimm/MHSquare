@@ -343,11 +343,29 @@ def cover_line(title: str, hook: str = "") -> str:
     return _clip(main or hook, SHORT_LINE_CHARS)
 
 
-def short_cover_prompt(line: str, highlight: str, visual: str, accent: str) -> str:
+def short_cover_prompt(line: str, highlight: str, visual: str, accent: str, faceless: bool = False) -> str:
     """One line of text, a diagram and (composited later) the creator's photo — nothing else: more text read as
-    clutter at the size a Short's cover is seen."""
+    clutter at the size a Short's cover is seen. `faceless`: no photo; the diagram fills the width, nobody drawn."""
     hot = highlight if highlight and highlight.lower() in line.lower().split() else ""
     x0, y0, x1, y1 = (round(v * 100) for v in SHORT_PHOTO_BOX)
+    if faceless:
+        return (
+            "Design a premium vertical 9:16 cover (YouTube Shorts / Instagram Reels) for a developer-education "
+            f"channel. Dark near-black background with subtle {accent}-tinted light and depth, crisp neon accents, "
+            "premium and modern, very high contrast, readable as a small thumbnail.\n\n"
+            f'TOP (the top 13% of the height, full width): ONE line of text only — a huge heavy condensed headline: "{line}"'
+            " in white"
+            + (f', the word "{hot}" in bold {accent}' if hot else "")
+            + ". If it is too long for one line, use two lines; never shorten or change the words.\n\n"
+            "BELOW, centred and using most of the width down to near the bottom: ONE large clear diagram of this "
+            f"idea: {visual or line}. A vertical flow of 3–5 big glowing icon tiles joined by {accent} arrows (or a "
+            "small hub / comparison if that shows the idea better). Each tile has a 1–2 word label (a concrete noun "
+            "such as Data, Model, API, Tickets — never a phrase from this description); the key tile is highlighted "
+            f"in {accent}.\n\n"
+            "The headline and the diagram's short labels are the ONLY text: no subline, no badges, no pills, no cards "
+            "with sentences, no handle, no footer, no tagline, no watermark. Spell every text EXACTLY as given.\n\n"
+            "FACELESS: no people anywhere — no face, head, hands, silhouette, avatar or character."
+        )
     return (
         "Design a premium vertical 9:16 cover (YouTube Shorts / Instagram Reels) for a developer-education channel. "
         f"Dark near-black background with subtle {accent}-tinted light and depth, crisp neon accents, premium and "
@@ -488,7 +506,8 @@ def draw_short_cover(cover: dict, line: str, project: Project, profile, person_p
     """`line`: the cover's one line of text; `accent`: the series colour (one per series, so a series reads as a
     block in the grid); `framing`: close-up / mid / wide crop of the photo; `variation`: one small layout touch."""
     accent = accent if accent and re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else style.accent(profile, project)
-    prompt = short_cover_prompt(line, cover.get("highlight") or "", cover.get("visual") or "", accent)
+    prompt = short_cover_prompt(line, cover.get("highlight") or "", cover.get("visual") or "", accent,
+                                faceless=person_png is None)  # fmt: skip
     if variation:
         prompt += f"\n\nOne small variation for this cover (keep the layout system): {variation}"
     best, cost, alias, state = None, 0.0, IMAGE_ALIAS, {}
