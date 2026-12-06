@@ -349,8 +349,21 @@ function hair(t: CharacterTraits, m: Metrics, layer: "back" | "front"): string {
   const dark = shade(c, -0.18);
   const st = t.hair.style;
   const cap = (fringe: number, part = 0.15) =>
-    P(`M ${r1(-hw * 1.06)} ${r1(-hh * 0.46)} C ${r1(-hw * 1.14)} ${r1(-hh * 1.08)} ${r1(hw * 1.14)} ${r1(-hh * 1.08)} ${r1(hw * 1.06)} ${r1(-hh * 0.46)} C ${r1(hw * 0.95)} ${r1(-hh * (0.62 + fringe))} ${r1(hw * 0.5)} ${r1(-hh * (0.72 + fringe))} ${r1(hw * part)} ${r1(-hh * (0.8 + fringe * 0.5))} C ${r1(-hw * 0.3)} ${r1(-hh * (0.72 + fringe))} ${r1(-hw * 0.9)} ${r1(-hh * (0.66 + fringe))} ${r1(-hw * 1.06)} ${r1(-hh * 0.46)} Z`, c);
+    P(`M ${r1(-hw * 1.06)} ${r1(-hh * 0.46)} C ${r1(-hw * 1.16)} ${r1(-hh * 1.3)} ${r1(hw * 1.16)} ${r1(-hh * 1.3)} ${r1(hw * 1.06)} ${r1(-hh * 0.46)} C ${r1(hw * 0.95)} ${r1(-hh * (0.62 + fringe))} ${r1(hw * 0.5)} ${r1(-hh * (0.72 + fringe))} ${r1(hw * part)} ${r1(-hh * (0.8 + fringe * 0.5))} C ${r1(-hw * 0.3)} ${r1(-hh * (0.72 + fringe))} ${r1(-hw * 0.9)} ${r1(-hh * (0.66 + fringe))} ${r1(-hw * 1.06)} ${r1(-hh * 0.46)} Z`, c);
+  // hair volume behind the head (long styles): a dome a little larger than the skull, down to the ears
+  const volume = P(`M ${r1(-hw * 1.12)} ${r1(-hh * 0.3)} C ${r1(-hw * 1.24)} ${r1(-hh * 1.34)} ${r1(hw * 1.24)} ${r1(-hh * 1.34)} ${r1(hw * 1.12)} ${r1(-hh * 0.3)} Z`, dark);
   if (layer === "back") {
+    if (["bun", "braid", "ponytail", "open_long", "bob"].includes(st)) {
+      const extra = hairBack(st, hw, hh, c, dark);
+      return volume + extra;
+    }
+    return "";
+  }
+  return hairFront(st, hw, hh, c, cap);
+}
+
+function hairBack(st: string, hw: number, hh: number, c: string, dark: string): string {
+  {
     switch (st) {
       case "bun":
         return circle(-hw * 0.1, -hh * 1.0, hw * 0.42, c) + circle(-hw * 0.1, -hh * 1.0, hw * 0.26, dark);
@@ -369,12 +382,16 @@ function hair(t: CharacterTraits, m: Metrics, layer: "back" | "front"): string {
         return "";
     }
   }
+}
+
+function hairFront(st: string, hw: number, hh: number, c: string, cap: (fringe: number, part?: number) => string): string {
+  const dark = shade(c, -0.18);
   switch (st) {
     case "bun":
     case "braid":
     case "ponytail":
     case "open_long":
-      return cap(0.02, -0.05) + line(-hw * 0.05, -hh * 1.04, -hw * 0.02, -hh * 0.82, shade(c, -0.35), 2.5);
+      return cap(0.02, -0.05) + line(-hw * 0.04, -hh * 0.98, -hw * 0.02, -hh * 0.84, shade(c, -0.3), 2);
     case "bob":
       return cap(0.12, 0.3);
     case "short":
