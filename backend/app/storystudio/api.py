@@ -1,0 +1,467 @@
+"""Story Studio API: cast & locations library, voice casting/audition, stories and their review-gated stages."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import mimetypes
+import re
+import time
+import uuid
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.media import parse_range
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.core.deps import get_current_user
+from app.llm.tts import TtsError, VoiceRef, sarvam
+from app.services.storage import get_storage
+from app.storystudio import casting, library, scene_check
+from app.storystudio import pipeline as P
+from app.storystudio.models import STAGES, Story, StoryCharacter, StoryLine, StoryLocation, StoryScene
+
+router = APIRouter(prefix="/story", tags=["story"], dependencies=[Depends(get_current_user)])
+media_router = APIRouter(prefix="/story", tags=["story-media"])  # signed links, no session (like /media)
+PREFIX = "storystudio/"
+SLUG = r"^[a-z][a-z0-9_]{0,39}$"
+
+
+# ------------------------------------------------------------------ signed media
+
+
+def _sig(key: str, exp: int) -> str:
+    mac = hmac.new(get_settings().secret_key.encode(), f"story:{key}:{exp}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac[:24]).decode().rstrip("=")
+
+
+def url(key: str | None, download: str | None = None) -> str | None:
+    if not key:
+        return None
+    exp = int(time.time()) + get_settings().media_url_ttl_s
+    u = f"/api/story/media?k={quote(key)}&exp={exp}&sig={_sig(key, exp)}"
+    return u + (f"&dl={quote(download)}" if download else "")
+
+
+@media_router.get("/media")
+def get_media(request: Request, k: str = Query(..., max_length=300), exp: int = Query(...),
+              sig: str = Query(..., max_length=64),
+              dl: str | None = Query(None, max_length=120, pattern=r"^[\w .()&-]+$")):  # fmt: skip
+    if (
+        not k.startswith(PREFIX)
+        or ".." in k
+        or exp < time.time()
+        or not hmac.compare_digest(_sig(k, exp), sig)
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid or expired media link")
+    storage = get_storage()
+    if not storage.exists(k):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    size = storage.size(k)
+    mime = mimetypes.guess_type(k)[0] or "application/octet-stream"
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+               "Content-Disposition": f'attachment; filename="{dl}"' if dl else "inline"}  # fmt: skip
+    try:
+        rng = parse_range(request.headers.get("range"), size)
+    except ValueError:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    start, end = rng or (0, size - 1)
+    return StreamingResponse(storage.iter_range(k, start, end), status_code=206 if rng else 200, media_type=mime,
+                             headers={**headers, "Content-Length": str(end - start + 1),
+                                      **({"Content-Range": f"bytes {start}-{end}/{size}"} if rng else {})})  # fmt: skip
+
+
+# ------------------------------------------------------------------ library
+
+
+def _char_out(c: StoryCharacter) -> dict:
+    return {"id": str(c.id), "slug": c.slug, "name": c.name, "traits": c.traits, "voice": c.voice, "bible": c.bible,
+            "locked": c.locked, "version": c.version}  # fmt: skip
+
+
+def _loc_out(loc: StoryLocation) -> dict:
+    return {
+        "id": str(loc.id),
+        "slug": loc.slug,
+        "name": loc.name,
+        "template": loc.template,
+        "params": loc.params,
+    }
+
+
+@router.get("/library")
+def library_view(db: Session = Depends(get_db)):
+    sch = scene_check.schema("scene")
+    return {
+        "characters": [_char_out(c) for c in P.cast_of(db, "story")],
+        "locations": [_loc_out(loc) for loc in P.locations_of(db, "story")],
+        "sarvam_configured": sarvam.configured(),
+        "voices": sarvam.SarvamProvider().list_voices("hi-IN"),
+        "survey": casting.survey_data(),
+        "templates": sch.get("x-location-templates", []),
+        "character_schema": scene_check.schema("character"),
+    }
+
+
+@router.get("/engine2d.js")
+def engine_bundle():
+    return Response(
+        P.bundle_js(), media_type="application/javascript", headers={"Cache-Control": "private, max-age=300"}
+    )
+
+
+@router.post("/library/seed")
+def seed(db: Session = Depends(get_db)):
+    return {"added": library.seed(db)}
+
+
+class CharacterBody(BaseModel):
+    slug: str = Field(pattern=SLUG)
+    name: str = Field(min_length=1, max_length=40)
+    traits: dict
+    voice: dict = Field(default_factory=dict)
+    bible: dict = Field(default_factory=dict)
+    locked: bool = False
+
+
+def _check_voice(v: dict) -> dict:
+    if not v:
+        return {}
+    if v.get("provider", "sarvam") != "sarvam":
+        raise HTTPException(422, "only Sarvam voices are enabled")
+    known = {(x["model"], x["speaker"]) for x in sarvam.SarvamProvider().list_voices()}
+    if (v.get("model"), v.get("speaker")) not in known:
+        raise HTTPException(422, f"unknown voice {v.get('model')} / {v.get('speaker')}")
+    s = {
+        k: float(x)
+        for k, x in (v.get("settings") or {}).items()
+        if k in ("pitch", "pace", "loudness", "temperature")
+    }
+    return {"provider": "sarvam", "model": v["model"], "speaker": v["speaker"], "settings": s}
+
+
+@router.put("/characters")
+def save_character(body: CharacterBody, db: Session = Depends(get_db)):
+    traits = {**body.traits, "name": body.name}
+    errs = scene_check.check_character(traits)
+    if errs:
+        raise HTTPException(422, "; ".join(errs[:5]))
+    c = db.scalar(select(StoryCharacter).where(StoryCharacter.slug == body.slug))
+    if c is None:
+        c = StoryCharacter(channel="story", slug=body.slug)
+        db.add(c)
+    elif c.locked and (c.traits != traits) and body.locked:
+        raise HTTPException(409, f"{c.name} is locked: unlock to change the look")
+    elif c.traits != traits:
+        c.version = (c.version or 1) + 1
+    c.name, c.traits, c.voice, c.bible, c.locked = (
+        body.name,
+        traits,
+        _check_voice(body.voice),
+        body.bible,
+        body.locked,
+    )
+    db.commit()
+    return _char_out(c)
+
+
+@router.delete("/characters/{slug}", status_code=204)
+def delete_character(slug: str, db: Session = Depends(get_db)):
+    c = db.scalar(select(StoryCharacter).where(StoryCharacter.slug == slug))
+    if c is None:
+        raise HTTPException(404, "Not found")
+    if c.locked:
+        raise HTTPException(409, "unlock the character first")
+    db.delete(c)
+    db.commit()
+
+
+class LocationBody(BaseModel):
+    slug: str = Field(pattern=SLUG)
+    name: str = Field(min_length=1, max_length=80)
+    template: str
+    params: dict = Field(default_factory=dict)
+
+
+@router.put("/locations")
+def save_location(body: LocationBody, db: Session = Depends(get_db)):
+    if body.template not in scene_check.schema("scene").get("x-location-templates", []):
+        raise HTTPException(422, f"unknown template {body.template}")
+    loc = db.scalar(select(StoryLocation).where(StoryLocation.slug == body.slug))
+    if loc is None:
+        loc = StoryLocation(channel="story", slug=body.slug)
+        db.add(loc)
+    loc.name, loc.template, loc.params = body.name, body.template, body.params
+    db.commit()
+    return _loc_out(loc)
+
+
+# ------------------------------------------------------------------ voices
+
+
+class AuditionBody(BaseModel):
+    text: str = Field("", max_length=400)
+    voice: dict | None = None  # try a voice before saving it
+
+
+@router.post("/characters/{slug}/audition")
+def audition(slug: str, body: AuditionBody, db: Session = Depends(get_db)):
+    """Speak a line in the character's (or a candidate) voice. Cached: the same line + voice is free."""
+    c = db.scalar(select(StoryCharacter).where(StoryCharacter.slug == slug))
+    if c is None:
+        raise HTTPException(404, "Not found")
+    v = _check_voice(body.voice) if body.voice else c.voice
+    if not v:
+        raise HTTPException(422, "no voice to audition")
+    text = body.text.strip() or casting.TEST_LINE
+    try:
+        row, cached = P.speak(
+            db, text, VoiceRef("sarvam", v["speaker"], v["model"], v.get("settings") or {}), "hi-IN"
+        )
+    except TtsError as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY if e.kind != "needs_edit" else 422, str(e)) from e
+    db.commit()
+    return {"url": url(row.audio_key), "cached": cached, "cost_usd": 0.0 if cached else row.cost_usd}
+
+
+@router.post("/casting/survey", status_code=202)
+def run_survey():
+    """Measure every candidate voice's pitch once (≈₹8 for all), so auto-cast can pick by register."""
+    from app.storystudio import tasks
+
+    if not sarvam.configured():
+        raise HTTPException(409, "Add the Sarvam API key in Settings → AI providers first")
+    tasks.story_survey.delay()
+    return {"status": "running"}
+
+
+@router.post("/casting/auto")
+def auto_cast(force: bool = False, db: Session = Depends(get_db)):
+    chars = [c for c in P.cast_of(db, "story") if force or not (c.voice or {}).get("speaker")]
+    chars = [c for c in chars if not c.locked or not (c.voice or {}).get("speaker")]
+    voices = casting.auto_cast([{"slug": c.slug, "traits": c.traits, "voice": {}} for c in chars])
+    for c in chars:
+        if c.slug in voices:
+            c.voice = voices[c.slug]
+    db.commit()
+    return {"cast": {c.slug: c.voice for c in chars}}
+
+
+# ------------------------------------------------------------------ stories
+
+
+class StoryBody(BaseModel):
+    title: str = Field("", max_length=160)
+    target_s: int = Field(720, ge=20, le=3600)
+    brief: str = Field("", max_length=2000)
+    budget_usd: float = Field(4.0, gt=0, le=50)
+
+
+def _get(db: Session, story_id: uuid.UUID) -> Story:
+    st = db.get(Story, story_id)
+    if st is None:
+        raise HTTPException(404, "Story not found")
+    return st
+
+
+def _story_out(db: Session, st: Story, full: bool = True) -> dict:
+    out = {"id": str(st.id), "title": st.title, "target_s": st.target_s, "brief": st.brief, "stage": st.stage,
+           "stages": st.stages, "cost_usd": round(st.cost_usd or 0, 4), "budget_usd": st.budget_usd,
+           "finished": st.finished, "created_at": st.created_at.isoformat() if st.created_at else None,
+           "final_url": url(st.final_key), "animatic_url": url(st.animatic_key)}  # fmt: skip
+    if not full:
+        return out
+    lines = db.scalars(
+        select(StoryLine).where(StoryLine.story_id == st.id).order_by(StoryLine.scene_index, StoryLine.index)
+    )
+    scenes = db.scalars(select(StoryScene).where(StoryScene.story_id == st.id).order_by(StoryScene.index))
+    out.update(
+        premises=st.premises, premise=st.premise, outline=st.outline, screenplay=st.screenplay, judge=st.judge,
+        fingerprint=st.fingerprint, meta=st.meta,
+        final_download=url(st.final_key, download=f"{_safe(st.title)}.mp4"),
+        srt_url=url(st.srt_key, download=f"{_safe(st.title)}.hi.srt"),
+        lines=[{"key": ln.key, "scene": ln.scene_index, "speaker": ln.speaker, "text": ln.text, "emotion": ln.emotion,
+                "action": ln.action, "status": ln.status, "error": ln.error, "duration_ms": ln.duration_ms,
+                "url": url(ln.audio_key)} for ln in lines],
+        scenes=[{"index": s.index, "source": s.source, "errors": s.errors, "note": s.note, "status": s.status,
+                 "duration_ms": (s.scene_json or {}).get("duration_ms", 0), "scene_json": s.scene_json,
+                 "animatic_url": url(s.animatic_key), "final_url": url(s.final_key)} for s in scenes],
+        estimates={stg: P.estimate_usd(db, st, stg) for stg in STAGES},
+    )  # fmt: skip
+    return out
+
+
+def _safe(title: str) -> str:
+    return re.sub(r"[^\w .()&-]", "", title or "story")[:80].strip() or "story"
+
+
+@router.get("/stories")
+def list_stories(db: Session = Depends(get_db)):
+    rows = db.scalars(select(Story).order_by(Story.created_at.desc()).limit(200))
+    return [_story_out(db, st, full=False) for st in rows]
+
+
+@router.post("/stories", status_code=201)
+def create_story(body: StoryBody, db: Session = Depends(get_db)):
+    st = Story(channel="story", title=body.title, target_s=body.target_s, brief=body.brief,
+               budget_usd=body.budget_usd, stages=P.initial_stages(), meta={})  # fmt: skip
+    db.add(st)
+    db.commit()
+    return _story_out(db, st)
+
+
+@router.get("/stories/{story_id}")
+def get_story(story_id: uuid.UUID, db: Session = Depends(get_db)):
+    return _story_out(db, _get(db, story_id))
+
+
+@router.patch("/stories/{story_id}")
+def update_story(story_id: uuid.UUID, body: StoryBody, db: Session = Depends(get_db)):
+    st = _get(db, story_id)
+    st.title, st.target_s, st.brief, st.budget_usd = (
+        body.title or st.title,
+        body.target_s,
+        body.brief,
+        body.budget_usd,
+    )
+    db.commit()
+    return _story_out(db, st)
+
+
+@router.delete("/stories/{story_id}", status_code=204)
+def delete_story(story_id: uuid.UUID, db: Session = Depends(get_db)):
+    st = _get(db, story_id)
+    if any(P.status(st, s) == "running" for s in STAGES):
+        raise HTTPException(409, "a stage is running")
+    P.cleanup_story(st)
+    db.delete(st)
+    db.commit()
+
+
+class RunBody(BaseModel):
+    only: list[str] | None = Field(None, max_length=500)
+
+
+@router.post("/stories/{story_id}/stages/{stage}/run", status_code=202)
+def run_stage(story_id: uuid.UUID, stage: str, body: RunBody | None = None, db: Session = Depends(get_db)):
+    from app.storystudio import tasks
+
+    st = _get(db, story_id)
+    try:
+        P.check_can_run(st, stage)
+    except P.GateError as e:
+        raise HTTPException(409, str(e)) from e
+    if stage == "voice" and not sarvam.configured():
+        raise HTTPException(409, "Add the Sarvam API key in Settings → AI providers first")
+    if any(P.status(st, s) == "running" for s in STAGES):
+        raise HTTPException(409, "another stage of this story is running")
+    P.mark(st, stage, "running", error=None)
+    st.stage = stage
+    db.commit()
+    tasks.story_stage.delay(str(st.id), stage, (body or RunBody()).only)
+    return {"status": "running"}
+
+
+@router.post("/stories/{story_id}/stages/{stage}/approve")
+def approve(story_id: uuid.UUID, stage: str, db: Session = Depends(get_db)):
+    st = _get(db, story_id)
+    try:
+        P.approve(st, stage)
+    except P.GateError as e:
+        raise HTTPException(409, str(e)) from e
+    db.commit()
+    return _story_out(db, st)
+
+
+@router.post("/stories/{story_id}/stages/{stage}/reopen")
+def reopen(story_id: uuid.UUID, stage: str, db: Session = Depends(get_db)):
+    st = _get(db, story_id)
+    try:
+        P.reopen(st, stage)
+    except P.GateError as e:
+        raise HTTPException(409, str(e)) from e
+    db.commit()
+    return _story_out(db, st)
+
+
+class ChooseBody(BaseModel):
+    index: int | None = Field(None, ge=0, le=9)
+    custom: str | None = Field(None, max_length=2000)
+
+
+@router.post("/stories/{story_id}/premise")
+def choose(story_id: uuid.UUID, body: ChooseBody, db: Session = Depends(get_db)):
+    st = _get(db, story_id)
+    if P.status(st, "premise") not in ("review", "ready", "failed"):
+        raise HTTPException(409, "re-open the premise stage first")
+    try:
+        P.choose_premise(st, body.index, body.custom)
+    except P.GateError as e:
+        raise HTTPException(422, str(e)) from e
+    if P.status(st, "premise") != "review":
+        P.mark(st, "premise", "review", error=None)
+    db.commit()
+    return _story_out(db, st)
+
+
+class LineEdit(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    emotion: str | None = None
+    action: str | None = None
+
+
+@router.put("/stories/{story_id}/lines/{key}")
+def edit_line(story_id: uuid.UUID, key: str, body: LineEdit, db: Session = Depends(get_db)):
+    """Edit one line (screenplay review, or after audition). Its audio is redone on the next Voice run."""
+    st = _get(db, story_id)
+    if P.status(st, "screenplay") == "approved" and P.status(st, "voice") == "approved":
+        raise HTTPException(409, "re-open Voice to edit lines")
+    m = re.fullmatch(r"s(\d{2})_l(\d{2})", key)
+    if not m:
+        raise HTTPException(404, "Not found")
+    i, j = int(m.group(1)) - 1, int(m.group(2)) - 1
+    sp = dict(st.screenplay)
+    try:
+        ln = dict(sp["scenes"][i]["lines"][j])
+    except (KeyError, IndexError) as e:
+        raise HTTPException(404, "Not found") from e
+    ln["text"] = body.text.strip()
+    if body.emotion:
+        if body.emotion not in P._enum("expression"):
+            raise HTTPException(422, "unknown emotion")
+        ln["emotion"] = body.emotion
+    if body.action:
+        if body.action not in P._enum("pose"):
+            raise HTTPException(422, "unknown action")
+        ln["action"] = body.action
+    scenes = [dict(s) for s in sp["scenes"]]
+    scenes[i]["lines"] = [*scenes[i]["lines"][:j], ln, *scenes[i]["lines"][j + 1 :]]
+    sp["scenes"] = scenes
+    st.screenplay = sp
+    P.sync_lines(db, st)
+    db.commit()
+    return _story_out(db, st)
+
+
+class NoteBody(BaseModel):
+    note: str = Field("", max_length=1000)
+
+
+@router.post("/stories/{story_id}/scenes/{index}/redo")
+def redo_scene(story_id: uuid.UUID, index: int, body: NoteBody, db: Session = Depends(get_db)):
+    """Mark a scene for re-staging with a director's note; run Scenes with only=[sNN] to redo just it."""
+    st = _get(db, story_id)
+    sid = f"s{index + 1:02d}"
+    meta = dict(st.meta or {})
+    notes = dict(meta.get("scene_notes", {}))
+    notes[sid] = body.note.strip()
+    meta["scene_notes"] = notes
+    st.meta = meta
+    db.commit()
+    return {"scene": sid, "note": notes[sid]}

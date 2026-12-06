@@ -45,6 +45,11 @@ class Settings(BaseSettings):
 
     media_url_ttl_s: int = 60 * 60 * 6
 
+    # Story Studio
+    engine2d_dir: str = "/opt/engine2d"  # bundle (engine2d.js) + schema/*.schema.json, baked into the image
+    sarvam_url: str = "https://api.sarvam.ai"  # tests point this at a fake server
+    inr_per_usd: float = 88.0  # Sarvam bills in rupees; spend is shown in dollars
+
     @field_validator("secret_key")
     @classmethod
     def _not_placeholder(cls, v: str) -> str:

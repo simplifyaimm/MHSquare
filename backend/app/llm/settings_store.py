@@ -89,6 +89,14 @@ PROVIDERS: tuple[Provider, ...] = (
         "elevenlabs/",
         "https://elevenlabs.io/app/settings/api-keys",
     ),
+    # not a LiteLLM provider: the worker calls Sarvam directly (MHSQUARE_ prefix → saving never restarts LiteLLM)
+    Provider(
+        "sarvam",
+        "Sarvam AI (Hindi voices: Bulbul)",
+        "MHSQUARE_SARVAM_API_KEY",
+        "sarvam/",
+        "https://dashboard.sarvam.ai/",
+    ),
 )
 
 # Suggested IDs (free text is allowed; Settings → "Test" verifies one). Vision = can run the frame QA review.

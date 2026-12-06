@@ -8,7 +8,7 @@ celery_app = Celery(
     "mhsquare",
     broker=_s.redis_url,
     backend=_s.redis_url,
-    include=["app.workers.tasks", "app.kidsniche.tasks"],
+    include=["app.workers.tasks", "app.kidsniche.tasks", "app.storystudio.tasks"],
 )
 celery_app.conf.update(
     task_acks_late=True,  # a crashed worker's task is redelivered

@@ -75,7 +75,7 @@ services:
     restart: unless-stopped
 
   api:
-    build: { context: ./backend, target: app }
+    build: { context: ./backend, target: app, additional_contexts: { engine2d: ./engine2d } }
     environment: *backend-env
     volumes:
       - storage:/data/storage
@@ -96,7 +96,7 @@ services:
     restart: unless-stopped
 
   worker:
-    build: { context: ./backend, target: app }
+    build: { context: ./backend, target: app, additional_contexts: { engine2d: ./engine2d } }
     command: ["celery", "-A", "app.workers.celery_app", "worker", "-l", "info", "--concurrency", "4"]
     environment: *backend-env
     volumes:
@@ -116,7 +116,7 @@ services:
     restart: unless-stopped
 
   transcriber:
-    build: { context: ./backend, target: ml }
+    build: { context: ./backend, target: ml, additional_contexts: { engine2d: ./engine2d } }
     environment:
       <<: *backend-env
       MHSQUARE_WHISPER_MODEL: ${MHSQUARE_WHISPER_MODEL:-small}

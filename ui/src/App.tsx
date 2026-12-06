@@ -13,6 +13,8 @@ import { SettingsPage } from "./pages/Settings";
 import { TopicsPage } from "./pages/Topics";
 import { KidsBiblePage, KidsHomePage, KidsWorkspacePage } from "./kidsniche/pages";
 import { HomeRedirect } from "./kidsniche/section";
+import { StoriesHomePage, StoryCastPage } from "./storystudio/pages";
+import { StoryWorkspacePage } from "./storystudio/workspace";
 
 export function App() {
   return (
@@ -38,6 +40,9 @@ export function App() {
         <Route path="/kids" element={<KidsHomePage />} />
         <Route path="/kids/bible" element={<KidsBiblePage />} />
         <Route path="/kids/episodes/:id" element={<KidsWorkspacePage />} />
+        <Route path="/stories" element={<StoriesHomePage />} />
+        <Route path="/stories/cast" element={<StoryCastPage />} />
+        <Route path="/stories/:id" element={<StoryWorkspacePage />} />
       </Route>
       <Route path="*" element={<HomeRedirect />} />
     </Routes>

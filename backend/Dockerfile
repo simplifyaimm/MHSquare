@@ -2,6 +2,17 @@
 # Targets:
 #   app  — api + worker (default)
 #   ml   — transcriber worker: app + WhisperX (CPU torch); consumes the "transcribe" queue
+# ---------------------------------------------------------------- engine2d (Story Studio renderer bundle)
+# Built from the repo-level engine2d/ (compose: additional_contexts.engine2d).
+FROM node:22-slim AS engine2d-build
+WORKDIR /e2d
+COPY --from=engine2d package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY --from=engine2d tsconfig.json ./
+COPY --from=engine2d src ./src
+COPY --from=engine2d schema ./schema
+RUN npm run build
+
 FROM python:3.12-slim AS base
 
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
@@ -40,6 +51,8 @@ CMD ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "transcribe", "-l
 
 # ---------------------------------------------------------------- app (default)
 FROM base AS app
+COPY --from=engine2d-build /e2d/dist/engine2d.js /opt/engine2d/engine2d.js
+COPY --from=engine2d-build /e2d/schema /opt/engine2d/schema
 COPY . .
 RUN mkdir -p /data/storage && chown -R app:app /data /app
 USER app

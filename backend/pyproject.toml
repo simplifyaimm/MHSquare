@@ -17,6 +17,7 @@ dependencies = [
   "pyyaml==6.0.2",
   "python-multipart==0.0.20",
   "pillow==12.3.0",
+  "jsonschema==4.25.1",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +38,7 @@ known-first-party = ["app", "tests"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S105", "S106", "S603", "S607"]
 "app/services/**" = ["S603", "S607"]  # ffmpeg/ffprobe via argument lists, never a shell
+"app/storystudio/audio.py" = ["S603", "S607"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

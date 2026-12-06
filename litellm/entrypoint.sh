@@ -15,6 +15,7 @@ load_env_file() {
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
+    [[ "${BASH_REMATCH[1]}" == MHSQUARE_* ]] && continue   # the app's own settings (e.g. the Sarvam key) stay out of the proxy
     [ -n "${BASH_REMATCH[2]}" ] && export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
   done < "$1"
 }

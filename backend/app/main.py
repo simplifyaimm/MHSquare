@@ -12,6 +12,7 @@ from app.core.logging import setup_logging
 from app.kidsniche import api as kids_api
 from app.kidsniche import api_pipeline as kids_pipeline_api
 from app.kidsniche import media as kids_media
+from app.storystudio import api as story_api
 
 
 @asynccontextmanager
@@ -58,6 +59,8 @@ def create_app() -> FastAPI:
     api.include_router(kids_api.router)  # Kids Studio (separate module)
     api.include_router(kids_pipeline_api.router)
     api.include_router(kids_media.router)  # signed links only, no session needed (like /media)
+    api.include_router(story_api.router)  # Story Studio (separate module)
+    api.include_router(story_api.media_router)
     app.include_router(api)
     return app
 

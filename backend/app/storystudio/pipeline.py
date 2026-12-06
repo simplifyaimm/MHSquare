@@ -1,0 +1,717 @@
+"""Story Studio pipeline: premise → outline → screenplay (judged) → voice → scenes (+ animatic) → final.
+
+Text goes through LiteLLM (the planner chain); voices through the TTS adapter (Sarvam), cached per line;
+pictures are drawn by engine2d in the sandboxed motion renderer, so a re-render costs nothing."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import tempfile
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.core.db import get_sessionmaker
+from app.llm import client
+from app.llm.errors import ErrorKind, LLMError
+from app.llm.tts import TtsError, VoiceRef, cache_key, sarvam
+from app.services import routing
+from app.services.generation import renderer
+from app.services.planner import extract_json
+from app.services.storage import get_storage
+from app.storystudio import audio, originality, scene_check
+from app.storystudio import prompts as PR
+from app.storystudio.models import (
+    STAGES,
+    Story,
+    StoryCharacter,
+    StoryLine,
+    StoryLocation,
+    StoryScene,
+    TtsCache,
+)
+
+log = logging.getLogger(__name__)
+
+OPEN = {"ready", "running", "review", "failed", "paused"}
+JUDGE_MIN = 7
+ANIMATIC = (854, 480, 24)  # the renderer takes 24/25/30/50/60 fps
+CHUNK_MS = 110_000  # the renderer caps one job at 120 s: longer scenes render in chunks
+FINAL = (1920, 1080, 30)
+FIRST_LINE_MS, GAP_MS, TURN_MS, TAIL_MS = 700, 300, 450, 1100
+
+
+class GateError(ValueError):
+    pass
+
+
+class Paused(RuntimeError):
+    """A provider is out of credit / over budget: resumable."""
+
+
+# ------------------------------------------------------------------ stage gates
+
+
+def initial_stages() -> dict:
+    return {s: {"status": "ready" if i == 0 else "locked"} for i, s in enumerate(STAGES)}
+
+
+def status(st: Story, stage: str) -> str:
+    return (st.stages or {}).get(stage, {}).get("status", "locked")
+
+
+def mark(st: Story, stage: str, new_status: str, **extra) -> None:
+    s = {k: dict(v) for k, v in (st.stages or initial_stages()).items()}
+    s.setdefault(stage, {}).update(status=new_status, **extra)
+    st.stages = s
+
+
+def check_can_run(st: Story, stage: str) -> None:
+    if stage not in STAGES:
+        raise GateError(f"unknown stage {stage}")
+    if status(st, stage) == "locked":
+        raise GateError(f"approve “{STAGES[STAGES.index(stage) - 1]}” first")
+    if status(st, stage) == "running":
+        raise GateError(f"“{stage}” is already running")
+    if status(st, stage) == "approved":
+        raise GateError(f"“{stage}” is approved: re-open it to run it again")
+
+
+def approve(st: Story, stage: str) -> None:
+    if status(st, stage) != "review":
+        raise GateError(f"“{stage}” has nothing to approve (status: {status(st, stage)})")
+    if stage == "premise" and not st.premise:
+        raise GateError("pick a premise first")
+    mark(st, stage, "approved", approved_at=datetime.now(UTC).isoformat())
+    i = STAGES.index(stage)
+    if i + 1 < len(STAGES):
+        if status(st, STAGES[i + 1]) == "locked":
+            mark(st, STAGES[i + 1], "ready")
+        st.stage = STAGES[i + 1]
+    else:
+        st.finished = True
+
+
+def reopen(st: Story, stage: str) -> None:
+    if status(st, stage) != "approved":
+        raise GateError(f"“{stage}” is not approved")
+    mark(st, stage, "review")
+    for later in STAGES[STAGES.index(stage) + 1 :]:
+        if status(st, later) != "locked":
+            mark(st, later, "locked", stale=True)
+    st.stage, st.finished = stage, False
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _key(st: Story, *parts: str) -> str:
+    return "/".join(["storystudio", str(st.id), *parts])
+
+
+def _put(key: str, src: Path) -> str:
+    get_storage().put_file(key, src)
+    return key
+
+
+def _path(key: str) -> Path:
+    return get_storage().path(key)
+
+
+def _enum(name: str) -> list[str]:
+    s = scene_check.schema("scene")
+    return s["properties"]["cast"]["items"]["properties"][name]["enum"]
+
+
+def cast_of(db: Session, channel: str) -> list[StoryCharacter]:
+    return list(
+        db.scalars(
+            select(StoryCharacter).where(StoryCharacter.channel == channel).order_by(StoryCharacter.slug)
+        )
+    )
+
+
+def locations_of(db: Session, channel: str) -> list[StoryLocation]:
+    return list(
+        db.scalars(select(StoryLocation).where(StoryLocation.channel == channel).order_by(StoryLocation.slug))
+    )
+
+
+def _cast_text(chars: list[StoryCharacter]) -> str:
+    return "\n".join(
+        f"- {c.slug}: {c.name}, {c.traits.get('gender')} {c.traits.get('age')}; {c.bible.get('personality', '')}"
+        for c in chars
+    )
+
+
+def _past(db: Session, st: Story) -> list[dict]:
+    rows = db.scalars(select(Story).where(Story.channel == st.channel, Story.finished.is_(True), Story.id != st.id)
+                      .order_by(Story.updated_at.desc()).limit(originality.RECENT))  # fmt: skip
+    return [{**r.fingerprint, "title": r.title, "logline": r.premise.get("logline", "")} for r in rows]
+
+
+def _record(st: Story, stage: str, cost: float) -> None:
+    st.cost_usd = round((st.cost_usd or 0) + cost, 6)
+    meta = dict(st.meta or {})
+    costs = dict(meta.get("costs", {}))
+    costs[stage] = round(costs.get(stage, 0) + cost, 6)
+    meta["costs"] = costs
+    st.meta = meta
+
+
+def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8000, temperature: float = 0.8,
+         validate=None) -> dict:  # fmt: skip
+    """One JSON reply; on a parse/validation error, one retry with the errors."""
+    if (st.cost_usd or 0) >= st.budget_usd:
+        raise Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
+    cfg = routing.load()
+    msgs = [{"role": "user", "content": prompt}]
+    for attempt in range(2):
+        try:
+            text, res = client.chat(cfg.planner.model, msgs, system=PR.SYSTEM, fallbacks=cfg.planner.fallbacks,
+                                    max_tokens=max_tokens, temperature=temperature)  # fmt: skip
+        except LLMError as e:
+            if e.kind == ErrorKind.budget:
+                raise Paused(str(e)) from e
+            raise
+        _record(st, stage, res.cost_usd)
+        db.commit()
+        try:
+            data = extract_json(text)
+            errs = validate(data) if validate else []
+        except (ValueError, KeyError, TypeError) as e:
+            data, errs = None, [f"not valid JSON: {e}"]
+        if not errs:
+            return data
+        if attempt == 0:
+            msgs += [{"role": "assistant", "content": text}, {"role": "user", "content": PR.fix(errs)}]
+    raise ValueError("the model's reply was still invalid: " + "; ".join(errs[:5]))
+
+
+# ------------------------------------------------------------------ text stages
+
+
+def run_premise(db: Session, st: Story) -> None:
+    chars = cast_of(db, st.channel)
+    past = _past(db, st)
+    recent = "\n".join(f"- {p['title']}: {p.get('logline', '')} [twist: {p.get('twist_type')}, ending: "
+                       f"{p.get('ending_type')}]" for p in past[:12])  # fmt: skip
+    banned = "Overused formulas (avoid unless the angle is genuinely new): " + "; ".join(
+        f["about"] for f in originality.FORMULAS
+    )
+    n = 6 if st.target_s <= 90 else 10
+    data = _llm(db, st, "premise", PR.premise(n, st.target_s, st.brief, _cast_text(chars), recent, banned),
+                validate=lambda d: [] if d.get("premises") else ["no premises"])  # fmt: skip
+    out = []
+    for p in data["premises"][:10]:
+        p["originality"] = originality.check(p, past)
+        out.append(p)
+    st.premises = out
+
+
+def choose_premise(st: Story, index: int | None, custom: str | None) -> None:
+    if custom:
+        st.premise = {"title": "", "logline": custom.strip(), "custom": True}
+    else:
+        if index is None or not (0 <= index < len(st.premises or [])):
+            raise GateError("no such premise")
+        st.premise = dict(st.premises[index])
+    st.title = st.premise.get("title") or st.title
+
+
+def run_outline(db: Session, st: Story) -> None:
+    chars, locs = cast_of(db, st.channel), locations_of(db, st.channel)
+    slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
+    bible = "; ".join(f"{c.slug}: {json.dumps(c.bible, ensure_ascii=False)}" for c in chars if c.bible)
+
+    def valid(d):
+        errs = []
+        for i, b in enumerate(d.get("beats") or []):
+            if b.get("location") not in lslugs:
+                errs.append(f"beat {i}: unknown location {b.get('location')!r}")
+            errs += [f"beat {i}: unknown character {c!r}" for c in b.get("characters", []) if c not in slugs]
+        return errs or ([] if d.get("beats") else ["no beats"])
+
+    st.outline = _llm(db, st, "outline", PR.outline(st.premise, st.target_s, _cast_text(chars), ", ".join(sorted(lslugs)),
+                                                    bible), validate=valid)  # fmt: skip
+    st.title = st.outline.get("title") or st.title
+
+
+def _screenplay_errors(
+    d: dict, slugs: set[str], lslugs: set[str], emotions: list[str], actions: list[str]
+) -> list[str]:
+    errs = []
+    scenes = d.get("scenes") or []
+    if not scenes:
+        return ["no scenes"]
+    for i, sc in enumerate(scenes):
+        errs += _scene_errors(sc, i, slugs, lslugs, emotions, actions)
+    return errs[:20]
+
+
+def _scene_errors(sc: dict, i: int, slugs, lslugs, emotions, actions) -> list[str]:
+    errs = []
+    if sc.get("location") not in lslugs:
+        errs.append(f"scene {i}: unknown location {sc.get('location')!r}")
+    if sc.get("time") not in ("morning", "noon", "evening", "night"):
+        errs.append(f"scene {i}: time must be morning|noon|evening|night")
+    cast = sc.get("cast") or []
+    if not 1 <= len(cast) <= 4:
+        errs.append(f"scene {i}: 1–4 characters")
+    errs += [f"scene {i}: unknown character {c!r}" for c in cast if c not in slugs]
+    if not sc.get("lines"):
+        errs.append(f"scene {i}: no lines")
+    for j, ln in enumerate(sc.get("lines") or []):
+        if ln.get("speaker") not in cast:
+            errs.append(f"scene {i} line {j}: speaker {ln.get('speaker')!r} is not in the scene's cast")
+        if not str(ln.get("text", "")).strip():
+            errs.append(f"scene {i} line {j}: empty text")
+        if ln.get("emotion") not in emotions:
+            errs.append(f"scene {i} line {j}: emotion must be one of {', '.join(emotions)}")
+        if ln.get("action") not in actions:
+            errs.append(f"scene {i} line {j}: action must be one of {', '.join(actions)}")
+    return errs
+
+
+def run_screenplay(db: Session, st: Story) -> None:
+    chars, locs = cast_of(db, st.channel), locations_of(db, st.channel)
+    slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
+    emotions, actions = _enum("expression"), _enum("pose")
+    sp = _llm(db, st, "screenplay",
+              PR.screenplay(st.premise, st.outline, st.target_s, _cast_text(chars), ", ".join(sorted(lslugs)),
+                            ", ".join(emotions), ", ".join(actions)),
+              max_tokens=16000, validate=lambda d: _screenplay_errors(d, slugs, lslugs, emotions, actions))  # fmt: skip
+    judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s), temperature=0.2,
+                 validate=lambda d: [] if isinstance(d.get("scores"), dict) else ["missing scores"])  # fmt: skip
+    rewrites = 0
+    if min(judge["scores"].values(), default=10) < JUDGE_MIN:
+        for w in judge.get("weak_scenes") or []:
+            i = w.get("index")
+            if not isinstance(i, int) or not 0 <= i < len(sp["scenes"]) or rewrites >= 3:
+                continue
+            new = _llm(db, st, "screenplay", PR.rewrite_scene(sp, i, w.get("why", ""), ", ".join(emotions), ", ".join(actions)),
+                       validate=lambda d, i=i: _scene_errors(d, i, slugs, lslugs, emotions, actions))  # fmt: skip
+            sp["scenes"][i] = new
+            rewrites += 1
+        if rewrites:
+            judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s), temperature=0.2,
+                         validate=lambda d: [] if isinstance(d.get("scores"), dict) else ["missing scores"])  # fmt: skip
+    judge["rewrites"] = rewrites
+    st.screenplay, st.judge = sp, judge
+    st.title = sp.get("title") or st.title
+    st.fingerprint = {**(sp.get("fingerprint") or {}), "logline": st.premise.get("logline", "")}
+    sync_lines(db, st)
+
+
+def sync_lines(db: Session, st: Story) -> None:
+    """(Re)build StoryLine rows from the screenplay, keeping audio for lines whose speaker+text are unchanged."""
+    old = {
+        (ln.speaker, ln.text): ln for ln in db.scalars(select(StoryLine).where(StoryLine.story_id == st.id))
+    }
+    db.execute(delete(StoryLine).where(StoryLine.story_id == st.id))
+    for i, sc in enumerate(st.screenplay.get("scenes", [])):
+        for j, ln in enumerate(sc.get("lines", [])):
+            prev = old.get((ln["speaker"], ln["text"].strip()))
+            row = StoryLine(story_id=st.id, key=f"s{i + 1:02d}_l{j + 1:02d}", scene_index=i, index=j, speaker=ln["speaker"],
+                            text=ln["text"].strip(), emotion=ln.get("emotion", "neutral"), action=ln.get("action", ""))  # fmt: skip
+            if prev and prev.status == "done":
+                for f in ("status", "cache_key", "audio_key", "duration_ms", "env"):
+                    setattr(row, f, getattr(prev, f))
+            db.add(row)
+    db.flush()
+
+
+# ------------------------------------------------------------------ voice
+
+
+def voice_of(c: StoryCharacter) -> VoiceRef:
+    v = c.voice or {}
+    if not v.get("speaker"):
+        raise TtsError("needs_edit", f"{c.name} has no voice yet — cast one in the Cast tab")
+    return VoiceRef(
+        v.get("provider", "sarvam"),
+        v["speaker"],
+        v.get("model") or sarvam.DEFAULT_MODEL,
+        v.get("settings") or {},
+    )
+
+
+def speak(db: Session, text: str, voice: VoiceRef, language: str) -> tuple[TtsCache, bool]:
+    """Synthesize (or reuse) one line → (cache row, was_cached). Audio is normalised 24 kHz mono WAV."""
+    ck = cache_key(voice, language, text)
+    hit = db.get(TtsCache, ck)
+    if hit and get_storage().exists(hit.audio_key):
+        return hit, True
+    res = sarvam.provider(voice.provider).synthesize(text, voice, language)
+    with tempfile.TemporaryDirectory() as td:
+        raw, norm = Path(td) / "raw.wav", Path(td) / "line.wav"
+        raw.write_bytes(res.audio)
+        audio.normalise(raw, norm)
+        key = f"storystudio/tts/{ck}.wav"
+        dur = audio_ms(norm)
+        _put(key, norm)  # moves the file
+    row = hit or TtsCache(cache_key=ck)
+    row.audio_key, row.duration_ms, row.chars, row.cost_usd = key, dur, res.chars_billed, res.cost_usd
+    db.merge(row)
+    db.flush()
+    return db.get(TtsCache, ck), False
+
+
+def audio_ms(p: Path) -> int:
+    import wave
+
+    with wave.open(str(p)) as w:
+        return round(w.getnframes() * 1000 / w.getframerate())
+
+
+def run_voice(db: Session, st: Story, only: list[str] | None = None) -> None:
+    chars = {c.slug: c for c in cast_of(db, st.channel)}
+    lines = db.scalars(
+        select(StoryLine).where(StoryLine.story_id == st.id).order_by(StoryLine.scene_index, StoryLine.index)
+    ).all()
+    failed = []
+    for ln in lines:
+        if only and ln.key not in only:
+            continue
+        try:
+            c = chars.get(ln.speaker)
+            if c is None:
+                raise TtsError("needs_edit", f"unknown speaker {ln.speaker}")
+            voice = voice_of(c)
+            ck = cache_key(voice, st.language, ln.text)
+            if ln.status == "done" and ln.cache_key == ck and not only:
+                continue
+            if (st.cost_usd or 0) + sarvam.cost_usd(len(ln.text), voice.model) > st.budget_usd:
+                raise Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
+            row, cached = speak(db, ln.text, voice, st.language)
+            if not cached:
+                _record(st, "voice", row.cost_usd)
+                ln.cost_usd = row.cost_usd
+            ln.cache_key, ln.audio_key, ln.duration_ms = row.cache_key, row.audio_key, row.duration_ms
+            ln.env = audio.envelope(audio.samples(_path(row.audio_key).read_bytes()))
+            ln.status, ln.error = "done", None
+        except TtsError as e:
+            if e.kind in ("quota", "auth"):
+                db.commit()
+                raise Paused(str(e)) from e
+            ln.status = "needs_edit" if e.kind == "needs_edit" else "needs_voice"
+            ln.error = str(e)[:500]
+            failed.append(ln.key)
+        db.commit()
+    if failed:
+        raise RuntimeError(f"{len(failed)} line(s) need attention: {', '.join(failed[:8])}")
+
+
+# ------------------------------------------------------------------ scenes
+
+
+def _lines_by_scene(db: Session, st: Story) -> dict[int, list[StoryLine]]:
+    out: dict[int, list[StoryLine]] = {}
+    for ln in db.scalars(
+        select(StoryLine).where(StoryLine.story_id == st.id).order_by(StoryLine.scene_index, StoryLine.index)
+    ):
+        out.setdefault(ln.scene_index, []).append(ln)
+    return out
+
+
+SINGLE = {"closeup", "medium", "reaction"}  # shots that frame one character
+
+
+def frame_speakers(scene: dict) -> dict:
+    """Whoever speaks must be on screen: if a line starts while the camera holds a single shot of someone else,
+    cut to the speaker (or re-aim a camera event placed just before the line). Applied to LLM and auto scenes."""
+    tl = sorted(scene["timeline"], key=lambda e: e["t"])
+    out: list[dict] = []
+    cur: dict = {}
+    for ev in tl:
+        if "camera" in ev:
+            cur = ev["camera"]
+        elif "line" in ev and cur.get("shot") in SINGLE and cur.get("target") != ev["speaker"]:
+            recent = next((e for e in reversed(out) if "camera" in e and ev["t"] - e["t"] < 1200), None)
+            if recent is not None:
+                recent["camera"] = {**recent["camera"], "target": ev["speaker"], "shot": "medium"}
+                recent["camera"].pop("move", None)
+                cur = recent["camera"]
+            else:
+                cam = {"t": max(0, ev["t"] - 120), "camera": {"shot": "medium", "target": ev["speaker"]}}
+                out.append(cam)
+                cur = cam["camera"]
+        out.append(ev)
+    scene["timeline"] = sorted(out, key=lambda e: e["t"])
+    return scene
+
+
+def auto_scene(i: int, sc: dict, lines: list[StoryLine], poses: list[str], expressions: list[str]) -> dict:
+    """The deterministic director: a valid, decent Scene JSON from the screenplay and the audio lengths."""
+    cast = list(dict.fromkeys(sc["cast"]))
+    n = len(cast)
+    span = {1: (0.5, 0.5), 2: (0.38, 0.62), 3: (0.3, 0.7)}.get(n, (0.2, 0.8))
+    xs = [span[0] + (span[1] - span[0]) * k / max(1, n - 1) for k in range(n)]
+    entries = [{"char": c, "x": round(xs[k], 3), "facing": "right" if xs[k] < 0.5 or n == 1 else "left",
+                "pose": "stand", "expression": "neutral"} for k, c in enumerate(cast)]  # fmt: skip
+    opening = "two_shot" if n == 2 else "wide" if n > 2 else "medium"
+    tl: list[dict] = [
+        {"t": 0, "camera": {"shot": opening, "target": cast[0], "move": "push_in", "duration": 2600}}
+    ]
+    t, last_cam, prev = FIRST_LINE_MS, 0, None
+    talk = ["talk_gesture_1", "talk_gesture_2"]
+    for k, ln in enumerate(lines):
+        if prev is not None:
+            t += TURN_MS if ln.speaker != prev else GAP_MS
+        strong = ln.emotion in ("sad", "angry", "shocked", "crying", "worried", "laughing")
+        if k and t - last_cam >= 2500:
+            shot = "closeup" if strong else ("medium" if n == 1 or k % 3 else opening)
+            tl.append({"t": max(0, t - 150), "camera": {"shot": shot, "target": ln.speaker}})
+            last_cam = t
+        pose = ln.action if ln.action in poses else talk[k % 2]
+        expr = ln.emotion if ln.emotion in expressions else "neutral"
+        others = [c for c in cast if c != ln.speaker]
+        ev = {"t": t, "line": ln.key, "speaker": ln.speaker, "pose": pose, "expression": expr}
+        if others:
+            ev["look_at"] = others[0]
+        tl.append(ev)
+        if strong and others and ln.duration_ms > 1800 and t + ln.duration_ms - last_cam >= 2500:
+            tl.append({"t": t + ln.duration_ms - 600, "camera": {"shot": "reaction", "target": others[0]}})
+            last_cam = t + ln.duration_ms - 600
+        t += ln.duration_ms
+        prev = ln.speaker
+    dur = t + TAIL_MS
+    tl.append({"t": dur - 450, "transition": "fade", "duration": 400})
+    scene = {"scene_id": f"s{i + 1:02d}", "location": {"asset": sc["location"], "time": sc["time"]},
+             "duration_ms": dur, "cast": entries, "props": [], "timeline": tl}  # fmt: skip
+    return frame_speakers(scene)
+
+
+def scene_assets(db: Session, st: Story, scene: dict, lines: list[StoryLine]) -> dict:
+    chars = {
+        c.slug: c.traits for c in cast_of(db, st.channel) if c.slug in {e["char"] for e in scene["cast"]}
+    }
+    locs = {loc.slug: {"name": loc.name, "template": loc.template, **(loc.params or {})} for loc in locations_of(db, st.channel)
+            if loc.slug == scene["location"]["asset"]}  # fmt: skip
+    starts = {ev["line"]: ev["t"] for ev in scene["timeline"] if "line" in ev}
+    return {"characters": chars, "locations": locs,
+            "lines": {ln.key: {"start_ms": starts.get(ln.key, 0), "duration_ms": ln.duration_ms, "env": ln.env} for ln in lines},
+            "subtitles": {ln.key: ln.text for ln in lines}}  # fmt: skip
+
+
+def build_scene(
+    db: Session, st: Story, i: int, sc: dict, lines: list[StoryLine], note: str = ""
+) -> StoryScene:
+    poses, expressions = _enum("pose"), _enum("expression")
+    chars = {c.slug for c in cast_of(db, st.channel)}
+    locs = {loc.slug for loc in locations_of(db, st.channel)}
+    durs = {ln.key: ln.duration_ms for ln in lines}
+    draft = auto_scene(i, sc, lines, poses, expressions)
+    source, scene, errs = "auto", draft, []
+    if note or st.meta.get("llm_scenes", True):
+        try:
+            sj = _llm(db, st, "scenes",
+                      PR.scene_json(sc, [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text} for ln in lines],
+                                    draft, ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note),
+                      temperature=0.4,
+                      validate=lambda d: scene_check.check_scene(d, characters=chars, locations=locs, lines=durs))  # fmt: skip
+            scene, source = frame_speakers(sj), "llm"
+        except Paused:
+            raise
+        except Exception as e:  # noqa: BLE001 - the deterministic director always works
+            errs = [f"LLM scene fell back to the auto director: {e}"[:300]]
+    final_errs = scene_check.check_scene(scene, characters=chars, locations=locs, lines=durs)
+    if final_errs:
+        raise ValueError(f"scene {i + 1}: " + "; ".join(final_errs[:5]))
+    row = db.scalar(select(StoryScene).where(StoryScene.story_id == st.id, StoryScene.index == i))
+    if row is None:
+        row = StoryScene(story_id=st.id, index=i)
+        db.add(row)
+    row.scene_json, row.errors, row.source, row.note, row.status = scene, errs, source, note, "built"
+    row.animatic_key = row.final_key = None
+    # the scene's dialogue track
+    placements = [(next(ev["t"] for ev in scene["timeline"] if ev.get("line") == ln.key), _path(ln.audio_key).read_bytes())
+                  for ln in lines]  # fmt: skip
+    with tempfile.TemporaryDirectory() as td:
+        track = Path(td) / "track.wav"
+        audio.mix_track(placements, scene["duration_ms"], track)
+        row.audio_key = _put(_key(st, f"scene{i + 1:02d}", "track.wav"), track)
+    db.flush()
+    return row
+
+
+def _props() -> list[str]:
+    return scene_check.schema("scene")["properties"]["props"]["items"]["properties"]["asset"]["enum"]
+
+
+def bundle_js() -> str:
+    d = scene_check.engine_dir()
+    p = d / "engine2d.js" if (d / "engine2d.js").exists() else d / "dist" / "engine2d.js"
+    return p.read_text("utf-8")
+
+
+def scene_js(scene: dict, assets: dict, w: int, h: int, fade_in_ms: int = 300, offset_ms: int = 0) -> str:
+    """Mount the scene; `offset_ms` shifts the clock so a chunk of a long scene starts mid-way."""
+    play = (f"E2D.play(document.getElementById('stage'), {json.dumps(scene, ensure_ascii=False)}, "
+            f"{json.dumps(assets, ensure_ascii=False)}, {w}, {h}, false, {fade_in_ms})")  # fmt: skip
+    if not offset_ms:
+        return f"{bundle_js()}\nwindow.__scene = {play};"
+    off = offset_ms / 1000
+    return (f"{bundle_js()}\nconst __e2d = {play};\n"
+            f"window.__scene = {{seek: (s) => __e2d.seek(s + {off}), pause: () => __e2d.pause(), "
+            f"duration: () => __e2d.duration() - {off}}};")  # fmt: skip
+
+
+def render_scene(db: Session, st: Story, row: StoryScene, lines: list[StoryLine], quality: str) -> str:
+    w, h, fps = ANIMATIC if quality == "animatic" else FINAL
+    scene = row.scene_json
+    assets = scene_assets(db, st, scene, lines)
+    total = scene["duration_ms"]
+    with tempfile.TemporaryDirectory() as td:
+        parts = []
+        for n, start in enumerate(range(0, total, CHUNK_MS)):
+            dur = min(CHUNK_MS, total - start)
+            js = scene_js(scene, assets, w, h, fade_in_ms=300 if start == 0 else 0, offset_ms=start)
+            res = renderer.render(
+                html="", css="", js=js, theme_css="", width=w, height=h, fps=fps, duration_ms=dur
+            )
+            d = Path(td) / f"c{n}"
+            d.mkdir()
+            parts.append(renderer.collect(res, d)[0])
+        video = parts[0]
+        if len(parts) > 1:
+            lst = Path(td) / "parts.txt"
+            lst.write_text("".join(f"file '{p}'\n" for p in parts), "utf-8")
+            video = Path(td) / "joined.mp4"
+            audio._ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(video))
+        out = Path(td) / "out.mp4"
+        audio._ffmpeg("-i", str(video), "-i", str(_path(row.audio_key)), "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                      "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest", str(out))  # fmt: skip
+        key = _put(_key(st, f"scene{row.index + 1:02d}", f"{quality}.mp4"), out)
+    if quality == "animatic":
+        row.animatic_key = key
+    else:
+        row.final_key = key
+    db.commit()
+    return key
+
+
+def assemble(db: Session, st: Story, quality: str) -> str:
+    rows = db.scalars(select(StoryScene).where(StoryScene.story_id == st.id).order_by(StoryScene.index)).all()
+    keys = [r.animatic_key if quality == "animatic" else r.final_key for r in rows]
+    if not keys or not all(keys):
+        raise ValueError("some scenes have no render")
+    with tempfile.TemporaryDirectory() as td:
+        lst = Path(td) / "list.txt"
+        lst.write_text("".join(f"file '{_path(k)}'\n" for k in keys), "utf-8")
+        out = Path(td) / "episode.mp4"
+        audio._ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-c:v", "copy",
+                      "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                      "-movflags", "+faststart", str(out))  # fmt: skip
+        key = _put(_key(st, f"{quality}.mp4"), out)
+        if quality == "final":
+            srt = Path(td) / "episode.srt"
+            srt.write_text(make_srt(db, st, rows), "utf-8")
+            st.srt_key = _put(_key(st, "episode.hi.srt"), srt)
+    if quality == "animatic":
+        st.animatic_key = key
+    else:
+        st.final_key = key
+    return key
+
+
+def _ts(ms: int) -> str:
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def make_srt(db: Session, st: Story, rows: list[StoryScene]) -> str:
+    lines = {ln.key: ln for ln in db.scalars(select(StoryLine).where(StoryLine.story_id == st.id))}
+    out, n, offset = [], 1, 0
+    for r in rows:
+        for ev in r.scene_json["timeline"]:
+            ln = lines.get(ev.get("line", ""))
+            if ln:
+                a = offset + ev["t"]
+                out.append(f"{n}\n{_ts(a)} --> {_ts(a + ln.duration_ms)}\n{ln.text}\n")
+                n += 1
+        offset += r.scene_json["duration_ms"]
+    return "\n".join(out)
+
+
+def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
+    by = _lines_by_scene(db, st)
+    bad = [ln.key for ls in by.values() for ln in ls if ln.status != "done"]
+    if bad:
+        raise GateError(f"lines without audio: {', '.join(bad[:8])} — run Voice first")
+    notes = (st.meta or {}).get("scene_notes", {})
+    for i, sc in enumerate(st.screenplay["scenes"]):
+        sid = f"s{i + 1:02d}"
+        row = db.scalar(select(StoryScene).where(StoryScene.story_id == st.id, StoryScene.index == i))
+        if row and row.animatic_key and (not only or sid not in only):
+            continue
+        row = build_scene(db, st, i, sc, by.get(i, []), notes.get(sid, ""))
+        db.commit()
+        render_scene(db, st, row, by.get(i, []), "animatic")
+    db.execute(
+        delete(StoryScene).where(
+            StoryScene.story_id == st.id, StoryScene.index >= len(st.screenplay["scenes"])
+        )
+    )
+    assemble(db, st, "animatic")
+
+
+def run_final(db: Session, st: Story) -> None:
+    by = _lines_by_scene(db, st)
+    rows = db.scalars(select(StoryScene).where(StoryScene.story_id == st.id).order_by(StoryScene.index)).all()
+    for row in rows:  # one at a time: 1080p renders share the renderer with everything else
+        if not row.final_key:
+            render_scene(db, st, row, by.get(row.index, []), "final")
+    assemble(db, st, "final")
+
+
+RUNNERS = {"premise": run_premise, "outline": run_outline, "screenplay": run_screenplay, "voice": run_voice,
+           "scenes": run_scenes, "final": run_final}  # fmt: skip
+ITEM_STAGES = {"voice", "scenes"}
+
+
+def run_stage(story_id: str, stage: str, only: list[str] | None = None) -> None:
+    with get_sessionmaker()() as db:
+        st = db.get(Story, uuid.UUID(story_id))
+        if st is None:
+            return
+        try:
+            if stage in ITEM_STAGES:
+                RUNNERS[stage](db, st, only)
+            else:
+                RUNNERS[stage](db, st)
+            mark(st, stage, "review", error=None)
+            db.commit()
+        except Paused as e:
+            db.rollback()
+            st = db.get(Story, uuid.UUID(story_id))
+            mark(st, stage, "paused", error=str(e)[:1000])
+            db.commit()
+        except Exception as e:  # noqa: BLE001
+            log.exception("story stage %s failed", stage)
+            db.rollback()
+            st = db.get(Story, uuid.UUID(story_id))
+            mark(st, stage, "failed", error=f"{e}"[:2000])
+            db.commit()
+
+
+def estimate_usd(db: Session, st: Story, stage: str) -> float:
+    if stage == "voice":
+        chars = {c.slug: c for c in cast_of(db, st.channel)}
+        lines = db.scalars(
+            select(StoryLine).where(StoryLine.story_id == st.id, StoryLine.status != "done")
+        ).all()
+        return round(sum(sarvam.cost_usd(len(ln.text), (chars[ln.speaker].voice or {}).get("model", sarvam.DEFAULT_MODEL))
+                         for ln in lines if ln.speaker in chars), 4)  # fmt: skip
+    per_min = st.target_s / 60
+    return round({"premise": 0.08, "outline": 0.06, "screenplay": 0.15 * max(1, per_min) + 0.1,
+                  "scenes": 0.04 * max(1, per_min * 2), "final": 0.0}.get(stage, 0.0), 2)  # fmt: skip
+
+
+def cleanup_story(st: Story) -> None:
+    root = get_storage().path(f"storystudio/{st.id}")
+    shutil.rmtree(root, ignore_errors=True)

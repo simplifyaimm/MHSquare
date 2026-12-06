@@ -1,0 +1,259 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+
+/** Story Studio (backend: app/storystudio). Animated Hindi drama drawn by engine2d, voiced by Sarvam. */
+
+export const STAGES = ["premise", "outline", "screenplay", "voice", "scenes", "final"] as const;
+export type Stage = (typeof STAGES)[number];
+
+export const STAGE_LABEL: Record<Stage, string> = {
+  premise: "Premise",
+  outline: "Outline",
+  screenplay: "Screenplay",
+  voice: "Voices",
+  scenes: "Scenes & animatic",
+  final: "Final video",
+};
+
+export type StageState = {
+  status: "locked" | "ready" | "running" | "review" | "approved" | "failed" | "paused";
+  error?: string | null;
+  stale?: boolean;
+};
+
+export type Voice = {
+  provider?: string;
+  model: string;
+  speaker: string;
+  settings?: { pace?: number; pitch?: number; loudness?: number; temperature?: number };
+};
+
+export type Traits = {
+  name: string;
+  age: string;
+  gender: string;
+  build: string;
+  skin: string;
+  hair: { style: string; color: string };
+  face: Record<string, boolean>;
+  outfit: { type: string; color: string; color2: string; border?: string; pattern?: string };
+  accessories: string[];
+};
+
+export type StoryCharacter = {
+  id: string;
+  slug: string;
+  name: string;
+  traits: Traits;
+  voice: Voice | Record<string, never>;
+  bible: Record<string, unknown>;
+  locked: boolean;
+  version: number;
+};
+
+export type StoryLocation = { id: string; slug: string; name: string; template: string; params: object };
+
+type SchemaProp = { enum?: string[]; properties?: Record<string, SchemaProp>; items?: SchemaProp };
+export type Library = {
+  characters: StoryCharacter[];
+  locations: StoryLocation[];
+  sarvam_configured: boolean;
+  voices: { model: string; speaker: string }[];
+  survey: Record<string, { f0: number; gender: string }>;
+  templates: string[];
+  character_schema: {
+    properties: Record<string, SchemaProp>;
+    "x-palette": {
+      skin: Record<string, string>;
+      hair: Record<string, string>;
+      cloth: Record<string, string>;
+    };
+  };
+};
+
+export type Premise = {
+  title?: string;
+  title_en?: string;
+  genre?: string;
+  hook?: string;
+  logline: string;
+  twist_type?: string;
+  ending_type?: string;
+  moral?: string;
+  cast?: string[];
+  custom?: boolean;
+  originality?: { ok: boolean; reasons: string[]; closest: string | null; score: number };
+};
+
+export type ScreenplayLine = { speaker: string; text: string; emotion: string; action: string };
+export type ScreenplayScene = { location: string; time: string; cast: string[]; lines: ScreenplayLine[] };
+
+export type Line = {
+  key: string;
+  scene: number;
+  speaker: string;
+  text: string;
+  emotion: string;
+  action: string;
+  status: string;
+  error: string | null;
+  duration_ms: number;
+  url: string | null;
+};
+
+export type SceneRow = {
+  index: number;
+  source: string;
+  errors: string[];
+  note: string;
+  status: string;
+  duration_ms: number;
+  animatic_url: string | null;
+  final_url: string | null;
+};
+
+export type StorySummary = {
+  id: string;
+  title: string;
+  target_s: number;
+  brief: string;
+  stage: Stage;
+  stages: Record<Stage, StageState>;
+  cost_usd: number;
+  budget_usd: number;
+  finished: boolean;
+  created_at: string | null;
+  final_url: string | null;
+  animatic_url: string | null;
+};
+
+export type Story = StorySummary & {
+  premises: Premise[];
+  premise: Premise | Record<string, never>;
+  outline: {
+    title?: string;
+    beats?: { name: string; summary: string; seconds: number; location?: string }[];
+  };
+  screenplay: { title?: string; title_en?: string; scenes?: ScreenplayScene[] };
+  judge: {
+    scores?: Record<string, number>;
+    weak_scenes?: { index: number; why: string }[];
+    notes?: string;
+    rewrites?: number;
+  };
+  meta: { costs?: Record<string, number>; scene_notes?: Record<string, string> };
+  lines: Line[];
+  scenes: SceneRow[];
+  estimates: Record<Stage, number>;
+  final_download: string | null;
+  srt_url: string | null;
+};
+
+const running = (s?: { stages: Record<string, StageState> }) =>
+  !!s && Object.values(s.stages ?? {}).some((x) => x?.status === "running");
+
+export function useLibrary() {
+  return useQuery({ queryKey: ["story", "library"], queryFn: () => api<Library>("/story/library") });
+}
+
+export function useStories() {
+  return useQuery({
+    queryKey: ["story", "list"],
+    queryFn: () => api<StorySummary[]>("/story/stories"),
+    refetchInterval: (q) => (q.state.data?.some((s) => running(s)) ? 4000 : false),
+  });
+}
+
+export function useStory(id: string | undefined) {
+  return useQuery({
+    queryKey: ["story", id],
+    enabled: !!id,
+    queryFn: () => api<Story>(`/story/stories/${id}`),
+    refetchInterval: (q) => (running(q.state.data) ? 3000 : false),
+  });
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+function useStoryMutation<V>(fn: (v: V) => Promise<unknown>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: fn, onSuccess: () => qc.invalidateQueries({ queryKey: ["story"] }) });
+}
+
+export function useStoryMutations(id?: string) {
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["story"] });
+  const m = useStoryMutation;
+  return {
+    seed: m<void>(() => api("/story/library/seed", json("POST"))),
+    saveCharacter: m((c: Omit<StoryCharacter, "id" | "version">) => api("/story/characters", json("PUT", c))),
+    deleteCharacter: m((slug: string) => api(`/story/characters/${slug}`, { method: "DELETE" })),
+    autoCast: m((force: boolean) => api(`/story/casting/auto?force=${force}`, json("POST"))),
+    survey: m<void>(() => api("/story/casting/survey", json("POST"))),
+    create: useMutation({
+      mutationFn: (b: { title?: string; target_s: number; brief: string; budget_usd: number }) =>
+        api<Story>("/story/stories", json("POST", b)),
+      onSuccess: refresh,
+    }),
+    remove: m((sid: string) => api(`/story/stories/${sid}`, { method: "DELETE" })),
+    run: m((v: { stage: Stage; only?: string[] }) =>
+      api(`/story/stories/${id}/stages/${v.stage}/run`, json("POST", { only: v.only ?? null })),
+    ),
+    approve: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/approve`, json("POST"))),
+    reopen: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/reopen`, json("POST"))),
+    choose: m((v: { index?: number; custom?: string }) =>
+      api(`/story/stories/${id}/premise`, json("POST", v)),
+    ),
+    editLine: m((v: { key: string; text: string; emotion?: string; action?: string }) =>
+      api(`/story/stories/${id}/lines/${v.key}`, json("PUT", v)),
+    ),
+    sceneNote: m((v: { index: number; note: string }) =>
+      api(`/story/stories/${id}/scenes/${v.index}/redo`, json("POST", { note: v.note })),
+    ),
+  };
+}
+
+export async function audition(slug: string, voice?: Voice, text = "") {
+  return api<{ url: string; cached: boolean; cost_usd: number }>(
+    `/story/characters/${slug}/audition`,
+    json("POST", { text, voice: voice ?? null }),
+  );
+}
+
+/** engine2d, loaded once from the backend (the same bundle the renderer uses). */
+type E2DGlobal = {
+  previewScene: (
+    chars: Record<string, Traits>,
+    o?: { pose?: string; expression?: string; time?: string },
+  ) => {
+    scene: object;
+    assets: object;
+  };
+  play: (
+    el: HTMLElement,
+    scene: object,
+    assets: object,
+    w: number,
+    h: number,
+  ) => { seek: (s: number) => void };
+};
+let loading: Promise<E2DGlobal> | null = null;
+export function loadEngine(): Promise<E2DGlobal> {
+  const w = window as unknown as { E2D?: E2DGlobal };
+  if (w.E2D) return Promise.resolve(w.E2D);
+  loading ??= new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "/api/story/engine2d.js";
+    s.onload = () => (w.E2D ? resolve(w.E2D) : reject(new Error("engine2d did not load")));
+    s.onerror = () => {
+      loading = null;
+      reject(new Error("engine2d did not load"));
+    };
+    document.head.appendChild(s);
+  });
+  return loading;
+}
