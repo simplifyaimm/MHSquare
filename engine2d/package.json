@@ -1,0 +1,18 @@
+{
+  "name": "engine2d",
+  "private": true,
+  "version": "0.1.0",
+  "description": "mhsquare 2D story engine: parametric SVG characters and locations, Scene JSON player (deterministic, seekable).",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/bundle.ts --bundle --format=iife --global-name=E2D --target=es2020 --minify --outfile=dist/engine2d.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "schema": "node --experimental-strip-types scripts/schema.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "esbuild": "0.25.10",
+    "typescript": "5.9.3"
+  }
+}

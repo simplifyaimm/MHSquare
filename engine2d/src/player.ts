@@ -1,0 +1,461 @@
+// The Scene JSON player. `compile` reads a scene once; `frameAt(t)` is a pure function of time that gives every
+// joint angle, face part, camera and overlay value. `mount` applies frames to the SVG in a page.
+
+import type {
+  CameraMove,
+  CastEntry,
+  Expression,
+  Pose,
+  Scene,
+  SceneAssets,
+  ShotType,
+  TimelineEvent,
+} from "./types.ts";
+import { ENV_STEP_MS } from "./types.ts";
+import { buildCharacter, type BrowShape, type EyeShape, type Metrics, type MouthShape } from "./character.ts";
+import { buildLocation, type BuiltLocation } from "./location.ts";
+import { EXPRESSIONS, POSES, blendPose, mouthFor, type PoseAngles } from "./poses.ts";
+import { PROPS } from "./props.ts";
+import { clamp, easeInOut, lerp, rand } from "./rng.ts";
+
+export interface PlayerOptions {
+  width: number;
+  height: number;
+  subtitles?: boolean;
+  fadeInMs?: number;
+}
+
+interface LineSpan {
+  id: string;
+  speaker: string;
+  start: number;
+  end: number;
+  pose?: Pose;
+  expression?: Expression;
+  lookAt?: string;
+  env: number[];
+  text?: string;
+}
+
+interface Move {
+  t: number;
+  to: number;
+  dur: number;
+  walk: boolean;
+}
+
+interface CharTrack {
+  id: string;
+  cast: CastEntry;
+  m: Metrics;
+  scale: number;
+  moves: Move[];
+  faces: { t: number; facing: "left" | "right" }[];
+  poses: { t: number; pose: Pose; expression?: Expression }[];
+  lines: LineSpan[];
+  boundaries: number[];
+  blinks: number[];
+  phase: number;
+}
+
+export interface CharFrame {
+  x: number; // world px
+  y: number; // floor y (world px)
+  facing: 1 | -1;
+  scale: number;
+  angles: PoseAngles;
+  bob: number;
+  breathe: number;
+  headExtra: number;
+  eyes: EyeShape;
+  brows: BrowShape;
+  mouth: MouthShape;
+  tears: boolean;
+  blush: boolean;
+  speaking: boolean;
+}
+
+export interface Frame {
+  t: number;
+  camera: { cx: number; cy: number; z: number };
+  chars: Record<string, CharFrame>;
+  overlay: number; // black overlay opacity
+  wipe: number; // 0..1 wipe progress
+  subtitle: string;
+}
+
+export interface Compiled {
+  scene: Scene;
+  loc: BuiltLocation;
+  W: number;
+  H: number;
+  tracks: CharTrack[];
+  lines: LineSpan[];
+  cameras: { t: number; shot: ShotType; target?: string; move: CameraMove; dur: number }[];
+  transitions: { t: number; kind: string; dur: number }[];
+  opts: PlayerOptions;
+}
+
+const LINE_TAIL = 260; // a gesture holds a moment after its line ends
+const POSE_BLEND = 320;
+
+export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions): Compiled {
+  const W = opts.width,
+    H = opts.height;
+  const locSpec = assets.locations[scene.location.asset];
+  if (!locSpec) throw new Error(`unknown location ${scene.location.asset}`);
+  const loc = buildLocation(locSpec, W, H, scene.location.time, scene.location.dressing ?? []);
+  const events = [...scene.timeline].sort((a, b) => a.t - b.t);
+  const lines: LineSpan[] = [];
+  for (const e of events) {
+    if ("line" in e) {
+      const a = assets.lines[e.line];
+      if (!a) throw new Error(`no audio for line ${e.line}`);
+      lines.push({ id: e.line, speaker: e.speaker, start: e.t, end: e.t + a.duration_ms, pose: e.pose, expression: e.expression,
+                   lookAt: e.look_at, env: a.env, text: assets.subtitles?.[e.line] }); // prettier-ignore
+    }
+  }
+  const S = H / 1080;
+  const tracks: CharTrack[] = scene.cast.map((c) => {
+    const traits = assets.characters[c.char];
+    if (!traits) throw new Error(`unknown character ${c.char}`);
+    const { m } = buildCharacter(c.char, traits);
+    const moves: Move[] = [];
+    if (c.enter) moves.push({ t: 0, to: c.x, dur: 1800, walk: true });
+    const faces: CharTrack["faces"] = [];
+    const poses: CharTrack["poses"] = [];
+    for (const e of events) {
+      if ("move" in e && e.move.char === c.char) moves.push({ t: e.t, to: e.move.to_x, dur: Math.max(200, e.move.duration), walk: e.move.walk !== false });
+      if ("face" in e && e.face.char === c.char) faces.push({ t: e.t, facing: e.face.facing });
+      if ("pose" in e && typeof e.pose === "object" && e.pose.char === c.char) poses.push({ t: e.t, pose: e.pose.pose, expression: e.pose.expression });
+    }
+    const mine = lines.filter((l) => l.speaker === c.char);
+    const boundaries = new Set<number>([0]);
+    for (const l of mine) {
+      boundaries.add(l.start);
+      boundaries.add(l.end + LINE_TAIL);
+    }
+    for (const p of poses) boundaries.add(p.t);
+    for (const mv of moves) {
+      boundaries.add(mv.t);
+      boundaries.add(mv.t + mv.dur);
+    }
+    const blinks: number[] = [];
+    let b = 600 + rand(c.char, "b0") * 2000;
+    while (b < scene.duration_ms) {
+      blinks.push(b);
+      b += 2000 + rand(c.char, "b", blinks.length) * 4000;
+    }
+    return { id: c.char, cast: c, m, scale: S, moves, faces, poses, lines: mine,
+             boundaries: [...boundaries].sort((x, y) => x - y), blinks, phase: rand(c.char, "phase") * Math.PI * 2 }; // prettier-ignore
+  });
+  const cameras: Compiled["cameras"] = [];
+  const transitions: Compiled["transitions"] = [];
+  for (const e of events) {
+    if ("camera" in e) cameras.push({ t: e.t, shot: e.camera.shot, target: e.camera.target, move: e.camera.move ?? "none", dur: e.camera.duration ?? 3000 });
+    if ("transition" in e) transitions.push({ t: e.t, kind: e.transition, dur: (e as { duration?: number }).duration ?? 600 });
+  }
+  if (!cameras.length || cameras[0].t > 0) cameras.unshift({ t: 0, shot: "wide", move: "none", dur: 0 });
+  return { scene, loc, W, H, tracks, lines, cameras, transitions, opts };
+}
+
+// ------------------------------------------------------------------------------------------- per-character
+
+function xAt(tr: CharTrack, worldW: number, t: number): { x: number; moving?: Move; dir: number } {
+  let x = tr.cast.enter ? (tr.cast.enter === "left" ? -0.12 : 1.12) : tr.cast.x;
+  let moving: Move | undefined;
+  let dir = 0;
+  for (const mv of tr.moves) {
+    if (mv.t > t) break;
+    const from = x;
+    const k = clamp((t - mv.t) / mv.dur, 0, 1);
+    x = lerp(from, mv.to, mv.walk ? k : easeInOut(k));
+    if (k < 1) {
+      moving = mv;
+      dir = Math.sign(mv.to - from);
+    } else x = mv.to;
+  }
+  return { x: x * worldW, moving, dir };
+}
+
+function facingAt(tr: CharTrack, t: number, dir: number, others: Record<string, number>, selfX: number): 1 | -1 {
+  if (dir !== 0) return dir > 0 ? 1 : -1;
+  let f: 1 | -1 = tr.cast.facing === "left" ? -1 : 1;
+  for (const e of tr.faces) if (e.t <= t) f = e.facing === "left" ? -1 : 1;
+  const line = tr.lines.find((l) => l.start <= t && t < l.end + LINE_TAIL);
+  if (line?.lookAt && others[line.lookAt] !== undefined) f = others[line.lookAt] >= selfX ? 1 : -1;
+  return f;
+}
+
+function poseNameAt(tr: CharTrack, t: number, walking: boolean): Pose {
+  if (walking) return "walk";
+  const line = tr.lines.find((l) => l.start <= t && t < l.end + LINE_TAIL);
+  if (line?.pose) return line.pose;
+  let p: Pose = tr.cast.pose ?? "stand";
+  for (const e of tr.poses) if (e.t <= t) p = e.pose;
+  return p;
+}
+
+function expressionAt(tr: CharTrack, t: number): Expression {
+  let ex: Expression = tr.cast.expression ?? "neutral";
+  let at = -1;
+  for (const e of tr.poses) if (e.t <= t && e.expression && e.t >= at) { ex = e.expression; at = e.t; } // prettier-ignore
+  for (const l of tr.lines) if (l.start <= t && l.expression && l.start >= at) { ex = l.expression; at = l.start; } // prettier-ignore
+  return ex;
+}
+
+function charFrame(c: Compiled, tr: CharTrack, t: number, xs: Record<string, number>): CharFrame {
+  const { x, moving, dir } = xAt(tr, c.loc.worldW, t);
+  const walking = !!moving && moving.walk;
+  const facing = facingAt(tr, t, dir, xs, x);
+  // pose with a short blend from the previous one
+  const name = poseNameAt(tr, t, walking);
+  let b = 0;
+  for (const bt of tr.boundaries) if (bt <= t) b = bt;
+  const prev = b > 0 ? poseNameAt(tr, b - 1, (() => { const r = xAt(tr, c.loc.worldW, b - 1); return !!r.moving && r.moving.walk; })()) : name; // prettier-ignore
+  const k = easeInOut(clamp((t - b) / POSE_BLEND, 0, 1));
+  const angles = blendPose(POSES[prev], POSES[name], k);
+  let bob = 0;
+  let headExtra = 0;
+  const sec = t / 1000;
+  if (walking && moving) {
+    const ph = ((t - moving.t) / 520) * Math.PI;
+    angles.legF = 20 * Math.sin(ph);
+    angles.legB = -20 * Math.sin(ph);
+    angles.kneeF = Math.max(0, 26 * Math.sin(ph + 1.2));
+    angles.kneeB = Math.max(0, -26 * Math.sin(ph + 1.2));
+    angles.armF = { up: 10 + 10 * Math.sin(ph + Math.PI), el: 12 };
+    angles.armB = { up: 10 + 10 * Math.sin(ph), el: 12 };
+    bob = -5 * Math.abs(Math.sin(ph));
+  }
+  if (name === "wave") angles.armF = { up: angles.armF.up, el: angles.armF.el + 20 * Math.sin(sec * Math.PI * 3.4) };
+  if (name === "laugh") angles.lean += 2.2 * Math.sin(sec * Math.PI * 5);
+  if (name === "cry") headExtra += 1.4 * Math.sin(sec * Math.PI * 4);
+  const speakingLine = tr.lines.find((l) => l.start <= t && t < l.end);
+  const speaking = !!speakingLine;
+  headExtra += speaking ? 2.2 * Math.sin(sec * Math.PI * 2.3 + tr.phase) : 0.8 * Math.sin(sec * Math.PI * 0.4 + tr.phase);
+  const breathe = 1 + 0.007 * Math.sin(sec * Math.PI * 0.6 + tr.phase);
+  angles.lean += tr.m.stoop;
+  const ex = EXPRESSIONS[expressionAt(tr, t)];
+  let eyes: EyeShape = ex.eyes;
+  if (eyes === "open" || eyes === "wide" || eyes === "half") {
+    for (const bl of tr.blinks) {
+      const d = t - bl;
+      if (d >= 0 && d < 150) eyes = d < 40 || d > 110 ? "half" : "closed";
+    }
+  }
+  let mouth: MouthShape = ex.mouth;
+  if (speakingLine) {
+    const i = Math.floor((t - speakingLine.start) / ENV_STEP_MS);
+    // smoothing: average with the neighbours so the mouth doesn't flicker frame to frame
+    const env = speakingLine.env;
+    const v = env.length ? ((env[i] ?? 0) * 2 + (env[i - 1] ?? 0) + (env[i + 1] ?? 0)) / 4 : 0;
+    mouth = mouthFor(v);
+    if (mouth === "closed" && (ex.mouth === "smile" || ex.mouth === "frown")) mouth = ex.mouth;
+  }
+  return { x, y: c.loc.floorY, facing, scale: tr.scale, angles, bob, breathe, headExtra, eyes, brows: ex.brows, mouth,
+           tears: !!ex.tears, blush: !!ex.blush, speaking }; // prettier-ignore
+}
+
+// ------------------------------------------------------------------------------------------------- camera
+
+function headY(tr: CharTrack, cf: CharFrame): number {
+  const m = tr.m;
+  return cf.y + cf.scale * (m.hipY - m.torsoH - m.neck - m.headH * 0.5);
+}
+
+function frameShot(c: Compiled, shot: ShotType, target: string | undefined, chars: Record<string, CharFrame>, t: number): { cx: number; cy: number; z: number } {
+  const { W, H, loc } = c;
+  const ids = Object.keys(chars);
+  const tgt = target && chars[target] ? target : (c.lines.find((l) => l.start <= t && t < l.end)?.speaker ?? ids[0]);
+  const tr = c.tracks.find((x) => x.id === tgt);
+  const cf = chars[tgt];
+  const xsAll = ids.map((i) => chars[i].x);
+  switch (shot) {
+    case "wide": {
+      const z = 1;
+      return { cx: (Math.min(...xsAll) + Math.max(...xsAll)) / 2, cy: H / 2, z };
+    }
+    case "two_shot": {
+      const z = 1.32;
+      const others = ids.filter((i) => i !== tgt).sort((a, b) => Math.abs(chars[a].x - cf.x) - Math.abs(chars[b].x - cf.x));
+      const ox = others.length ? chars[others[0]].x : cf.x;
+      return { cx: (cf.x + ox) / 2, cy: loc.floorY - (H / z) * 0.43, z };
+    }
+    case "medium": {
+      const z = 1.8;
+      return { cx: cf.x + cf.facing * (W / z) * 0.1, cy: headY(tr!, cf) + (H / z) * 0.26, z };
+    }
+    case "closeup":
+    case "reaction": {
+      const z = shot === "closeup" ? 2.7 : 2.35;
+      return { cx: cf.x + cf.facing * (W / z) * 0.17, cy: headY(tr!, cf) + (H / z) * 0.08, z };
+    }
+  }
+}
+
+function cameraAt(c: Compiled, chars: Record<string, CharFrame>, t: number): { cx: number; cy: number; z: number } {
+  let cam = c.cameras[0];
+  for (const e of c.cameras) if (e.t <= t) cam = e;
+  let { cx, cy, z } = frameShot(c, cam.shot, cam.target, chars, t);
+  const k = easeInOut(clamp((t - cam.t) / Math.max(1, cam.dur), 0, 1));
+  const W = c.W,
+    H = c.H;
+  if (cam.move === "push_in") z *= 1 + 0.12 * k;
+  if (cam.move === "pull_out") z *= 1.12 - 0.12 * k;
+  if (cam.move === "pan_left") cx += (W / z) * 0.12 * (1 - 2 * k);
+  if (cam.move === "pan_right") cx -= (W / z) * 0.12 * (1 - 2 * k);
+  // keep the frame inside the location
+  const vw = W / z,
+    vh = H / z;
+  cx = clamp(cx, vw / 2, c.loc.worldW - vw / 2);
+  cy = clamp(cy, vh / 2, H - vh / 2);
+  if (cam.move === "shake" && t - cam.t < 500) {
+    const a = 1 - (t - cam.t) / 500;
+    cx += 9 * a * Math.sin(t * 0.09);
+    cy += 7 * a * Math.cos(t * 0.11);
+  }
+  return { cx, cy, z };
+}
+
+export function frameAt(c: Compiled, t: number): Frame {
+  // positions first (look_at needs them), then everything else
+  const xs: Record<string, number> = {};
+  for (const tr of c.tracks) xs[tr.id] = xAt(tr, c.loc.worldW, t).x;
+  const chars: Record<string, CharFrame> = {};
+  for (const tr of c.tracks) chars[tr.id] = charFrame(c, tr, t, xs);
+  const camera = cameraAt(c, chars, t);
+  let overlay = 0,
+    wipe = 0;
+  const fadeIn = c.opts.fadeInMs ?? 0;
+  if (fadeIn > 0 && t < fadeIn) overlay = 1 - t / fadeIn;
+  for (const tr of c.transitions) {
+    if (t < tr.t) continue;
+    const k = clamp((t - tr.t) / tr.dur, 0, 1);
+    if (tr.kind === "wipe") wipe = Math.max(wipe, k);
+    else if (tr.kind !== "cut") overlay = Math.max(overlay, k);
+  }
+  const line = c.lines.find((l) => l.start <= t && t < l.end + 150);
+  return { t, camera, chars, overlay, wipe, subtitle: c.opts.subtitles ? (line?.text ?? "") : "" };
+}
+
+// ------------------------------------------------------------------------------------------- SVG + DOM
+
+const PARALLAX = { far: 0.55, mid: 1, near: 1.3 };
+
+export function sceneSvg(c: Compiled, assets: SceneAssets): string {
+  const { W, H, loc } = c;
+  let chars = "";
+  for (const tr of c.tracks) chars += `<g id="${tr.id}">${buildCharacter(tr.id, assets.characters[tr.id]).svg}</g>`;
+  let props = "";
+  (c.scene.props ?? []).forEach((p, i) => {
+    if (p.held_by) return;
+    const y = p.y !== undefined ? p.y * H : loc.floorY;
+    props += `<g id="prop${i}" transform="translate(${p.x * loc.worldW},${y}) scale(${(p.scale ?? 1) * (H / 1080)})">${PROPS[p.asset] ?? ""}</g>`;
+  });
+  const tint = loc.tint.opacity > 0 ? `<rect width="${W}" height="${H}" fill="${loc.tint.color}" opacity="${loc.tint.opacity}"/>` : "";
+  const sub = c.opts.subtitles
+    ? `<g id="e2d-sub" style="display:none"><rect id="e2d-subbg" x="0" y="${H * 0.86}" rx="${H * 0.012}" height="${H * 0.075}" fill="#000" opacity="0.55"/><text id="e2d-subtx" x="${W / 2}" y="${H * 0.912}" text-anchor="middle" font-family="'Noto Sans Devanagari','Poppins',sans-serif" font-weight="600" font-size="${H * 0.042}" fill="#fff"></text></g>`
+    : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block">
+<g id="e2d-far">${loc.far}</g><g id="e2d-mid">${loc.mid}${props}${chars}</g><g id="e2d-near">${loc.near}</g>
+${tint}${sub}<rect id="e2d-wipe" x="0" y="0" width="0" height="${H}" fill="#000"/><rect id="e2d-black" width="${W}" height="${H}" fill="#000" opacity="0"/></svg>`;
+}
+
+const f2 = (v: number) => Math.round(v * 100) / 100;
+
+function layerTransform(c: Compiled, cam: Frame["camera"], f: number): string {
+  const z = 1 + (cam.z - 1) * f;
+  const cx = c.loc.worldW / 2 + (cam.cx - c.loc.worldW / 2) * f;
+  const cy = c.H / 2 + (cam.cy - c.H / 2) * f;
+  return `translate(${f2(c.W / 2)},${f2(c.H / 2)}) scale(${f2(z * 1000) / 1000}) translate(${f2(-cx)},${f2(-cy)})`;
+}
+
+export interface Mounted {
+  seek(sec: number): void;
+  pause(): void;
+  duration(): number;
+  frame(sec: number): Frame;
+}
+
+export function mount(root: HTMLElement, scene: Scene, assets: SceneAssets, opts: PlayerOptions): Mounted {
+  const c = compile(scene, assets, opts);
+  root.innerHTML = sceneSvg(c, assets);
+  const el = (id: string) => root.querySelector<SVGGElement>(`[id="${id}"]`);
+  const set = (e: Element | null, tf: string) => e && e.setAttribute("transform", tf);
+  const show = (e: Element | null, on: boolean) => e && ((e as SVGElement).style.display = on ? "" : "none");
+  // held props hang from the front hand
+  (scene.props ?? []).forEach((p, i) => {
+    if (!p.held_by) return;
+    const tr = c.tracks.find((x) => x.id === p.held_by);
+    const host = el(`${p.held_by}-elbowF`);
+    if (!tr || !host) return;
+    host.insertAdjacentHTML("beforeend", `<g id="held${i}" transform="translate(0,${tr.m.foreArm + tr.m.handR * 0.6})"><g transform="scale(${p.scale ?? 0.9})">${PROPS[p.asset] ?? ""}</g></g>`);
+  });
+  const layers = { far: el("e2d-far"), mid: el("e2d-mid"), near: el("e2d-near") };
+  const apply = (fr: Frame) => {
+    set(layers.far, layerTransform(c, fr.camera, PARALLAX.far));
+    set(layers.mid, layerTransform(c, fr.camera, PARALLAX.mid));
+    set(layers.near, layerTransform(c, fr.camera, PARALLAX.near));
+    for (const tr of c.tracks) {
+      const cf = fr.chars[tr.id];
+      const id = tr.id;
+      const a = cf.angles;
+      set(el(id), `translate(${f2(cf.x)},${f2(cf.y)}) scale(${f2(cf.scale * cf.facing * 1000) / 1000},${f2(cf.scale * 1000) / 1000})`);
+      const sitDrop = a.sit * tr.m.thigh * 0.62 + a.drop;
+      set(el(`${id}-root`), `translate(0,${f2(cf.bob + sitDrop)})`);
+      set(el(`${id}-lower`), a.sit > 0 ? `scale(1,${f2(1 - 0.45 * a.sit)})` : "");
+      set(el(`${id}-legF`), `translate(${f2(tr.m.hipW * 0.24)},0) rotate(${f2(-a.legF - a.sit * 0)}) scale(1,${f2(1 - 0.7 * a.sit)})`);
+      set(el(`${id}-legB`), `translate(${f2(-tr.m.hipW * 0.24)},0) rotate(${f2(-a.legB)}) scale(1,${f2(1 - 0.7 * a.sit)})`);
+      set(el(`${id}-kneeF`), `translate(0,${f2(tr.m.thigh)}) rotate(${f2(a.kneeF)})`);
+      set(el(`${id}-kneeB`), `translate(0,${f2(tr.m.thigh)}) rotate(${f2(a.kneeB)})`);
+      set(el(`${id}-torso`), `rotate(${f2(a.lean)}) scale(1,${f2(cf.breathe * 1000) / 1000})`);
+      const hy = -tr.m.torsoH - tr.m.neck;
+      const headTf = `translate(0,${f2(hy)}) rotate(${f2(a.head + cf.headExtra)})`;
+      set(el(`${id}-head`), headTf);
+      set(el(`${id}-headback`), headTf);
+      set(el(`${id}-armF`), `translate(${f2(tr.m.shoulderX)},${f2(tr.m.shoulderY)}) rotate(${f2(-a.armF.up)})`);
+      set(el(`${id}-elbowF`), `translate(0,${f2(tr.m.upperArm)}) rotate(${f2(a.armF.el)})`);
+      set(el(`${id}-armB`), `translate(${f2(-tr.m.shoulderX)},${f2(tr.m.shoulderY)}) rotate(${f2(a.armB.up)})`);
+      set(el(`${id}-elbowB`), `translate(0,${f2(tr.m.upperArm)}) rotate(${f2(-a.armB.el)})`);
+      const stick = el(`${id}-stick`);
+      if (stick) {
+        set(stick, `translate(0,${f2(tr.m.foreArm + tr.m.handR * 0.4)}) rotate(${f2(-(a.armB.up - a.armB.el + a.lean))})`);
+        show(stick, Math.abs(a.armB.up) < 35 && a.sit < 0.5);
+      }
+      for (const s of ["open", "half", "closed", "happy", "wide"]) show(el(`${id}-eyes-${s}`), s === cf.eyes);
+      for (const s of ["neutral", "raised", "angry", "sad", "worried"]) show(el(`${id}-brows-${s}`), s === cf.brows);
+      for (const s of ["closed", "small", "open", "wide", "o", "smile", "frown", "smirk", "laugh", "cry"]) show(el(`${id}-mouth-${s}`), s === cf.mouth);
+      show(el(`${id}-tears`), cf.tears);
+      show(el(`${id}-blush`), cf.blush);
+      // held props stay upright whatever the arm does
+      (scene.props ?? []).forEach((p, i) => {
+        if (p.held_by !== id) return;
+        const h = el(`held${i}`);
+        if (h) set(h, `translate(0,${f2(tr.m.foreArm + tr.m.handR * 0.6)}) rotate(${f2(a.armF.up - a.armF.el - a.lean)})`);
+      });
+    }
+    const black = el("e2d-black");
+    black?.setAttribute("opacity", String(f2(fr.overlay)));
+    el("e2d-wipe")?.setAttribute("width", String(f2(fr.wipe * c.W)));
+    const sub = el("e2d-sub");
+    if (sub) {
+      show(sub, !!fr.subtitle);
+      const tx = root.querySelector<SVGTextElement>("#e2d-subtx");
+      const bg = root.querySelector<SVGRectElement>("#e2d-subbg");
+      if (tx && fr.subtitle && tx.textContent !== fr.subtitle) {
+        tx.textContent = fr.subtitle;
+        const w = Math.min(c.W * 0.9, tx.getComputedTextLength() + c.H * 0.06);
+        bg?.setAttribute("x", String(f2((c.W - w) / 2)));
+        bg?.setAttribute("width", String(f2(w)));
+      }
+    }
+  };
+  apply(frameAt(c, 0));
+  return {
+    seek: (sec: number) => apply(frameAt(c, sec * 1000)),
+    pause: () => {},
+    duration: () => scene.duration_ms / 1000,
+    frame: (sec: number) => frameAt(c, sec * 1000),
+  };
+}

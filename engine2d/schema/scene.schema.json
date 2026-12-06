@@ -1,0 +1,501 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "engine2d/scene",
+  "title": "Scene JSON (engine2d)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "scene_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}$"
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "asset": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$"
+        },
+        "time": {
+          "enum": [
+            "morning",
+            "noon",
+            "evening",
+            "night"
+          ]
+        },
+        "dressing": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "diwali_lights",
+              "holi_colours",
+              "rain",
+              "marigold"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "asset",
+        "time"
+      ]
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 600000
+    },
+    "cast": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "char": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,39}$"
+          },
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "facing": {
+            "enum": [
+              "left",
+              "right"
+            ]
+          },
+          "pose": {
+            "enum": [
+              "stand",
+              "talk_gesture_1",
+              "talk_gesture_2",
+              "point",
+              "wave",
+              "namaste",
+              "hands_on_hips",
+              "arms_crossed",
+              "cry",
+              "laugh",
+              "shocked",
+              "sit",
+              "walk",
+              "bow",
+              "touch_feet",
+              "give_object",
+              "receive_object",
+              "think"
+            ]
+          },
+          "expression": {
+            "enum": [
+              "neutral",
+              "happy",
+              "sad",
+              "angry",
+              "shocked",
+              "worried",
+              "smug",
+              "crying",
+              "laughing"
+            ]
+          },
+          "enter": {
+            "enum": [
+              "left",
+              "right"
+            ]
+          }
+        },
+        "required": [
+          "char",
+          "x",
+          "facing"
+        ]
+      }
+    },
+    "props": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "asset": {
+            "enum": [
+              "chai_cup",
+              "kettle",
+              "phone",
+              "letter",
+              "money",
+              "suitcase",
+              "gift_box",
+              "plate",
+              "tiffin",
+              "diya",
+              "cake",
+              "chair",
+              "stool",
+              "charpai",
+              "bicycle",
+              "flowers"
+            ]
+          },
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "held_by": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,39}$"
+          },
+          "scale": {
+            "type": "number",
+            "minimum": 0.3,
+            "maximum": 3
+          }
+        },
+        "required": [
+          "asset",
+          "x"
+        ]
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "camera": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "shot": {
+                    "enum": [
+                      "wide",
+                      "two_shot",
+                      "medium",
+                      "closeup",
+                      "reaction"
+                    ]
+                  },
+                  "target": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                  },
+                  "move": {
+                    "enum": [
+                      "none",
+                      "push_in",
+                      "pull_out",
+                      "pan_left",
+                      "pan_right",
+                      "shake"
+                    ]
+                  },
+                  "duration": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 600000
+                  }
+                },
+                "required": [
+                  "shot"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "camera"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "line": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,39}$"
+              },
+              "speaker": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,39}$"
+              },
+              "pose": {
+                "enum": [
+                  "stand",
+                  "talk_gesture_1",
+                  "talk_gesture_2",
+                  "point",
+                  "wave",
+                  "namaste",
+                  "hands_on_hips",
+                  "arms_crossed",
+                  "cry",
+                  "laugh",
+                  "shocked",
+                  "sit",
+                  "walk",
+                  "bow",
+                  "touch_feet",
+                  "give_object",
+                  "receive_object",
+                  "think"
+                ]
+              },
+              "expression": {
+                "enum": [
+                  "neutral",
+                  "happy",
+                  "sad",
+                  "angry",
+                  "shocked",
+                  "worried",
+                  "smug",
+                  "crying",
+                  "laughing"
+                ]
+              },
+              "look_at": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,39}$"
+              }
+            },
+            "required": [
+              "t",
+              "line",
+              "speaker"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "pose": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "char": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                  },
+                  "pose": {
+                    "enum": [
+                      "stand",
+                      "talk_gesture_1",
+                      "talk_gesture_2",
+                      "point",
+                      "wave",
+                      "namaste",
+                      "hands_on_hips",
+                      "arms_crossed",
+                      "cry",
+                      "laugh",
+                      "shocked",
+                      "sit",
+                      "walk",
+                      "bow",
+                      "touch_feet",
+                      "give_object",
+                      "receive_object",
+                      "think"
+                    ]
+                  },
+                  "expression": {
+                    "enum": [
+                      "neutral",
+                      "happy",
+                      "sad",
+                      "angry",
+                      "shocked",
+                      "worried",
+                      "smug",
+                      "crying",
+                      "laughing"
+                    ]
+                  }
+                },
+                "required": [
+                  "char",
+                  "pose"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "pose"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "move": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "char": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                  },
+                  "to_x": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "walk": {
+                    "type": "boolean"
+                  },
+                  "duration": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 20000
+                  }
+                },
+                "required": [
+                  "char",
+                  "to_x",
+                  "duration"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "move"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "face": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "char": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                  },
+                  "facing": {
+                    "enum": [
+                      "left",
+                      "right"
+                    ]
+                  }
+                },
+                "required": [
+                  "char",
+                  "facing"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "face"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "sfx": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,39}$"
+              }
+            },
+            "required": [
+              "t",
+              "sfx"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "transition": {
+                "enum": [
+                  "cut",
+                  "fade",
+                  "dip_to_black",
+                  "wipe"
+                ]
+              },
+              "duration": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3000
+              }
+            },
+            "required": [
+              "t",
+              "transition"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "scene_id",
+    "location",
+    "duration_ms",
+    "cast",
+    "timeline"
+  ],
+  "x-location-templates": [
+    "village_courtyard",
+    "living_room",
+    "mansion_hall"
+  ]
+}

@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "engine2d/character",
+  "title": "Character traits (engine2d)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "age": {
+      "enum": [
+        "child",
+        "teen",
+        "adult",
+        "elder"
+      ]
+    },
+    "gender": {
+      "enum": [
+        "female",
+        "male"
+      ]
+    },
+    "build": {
+      "enum": [
+        "slim",
+        "average",
+        "heavy"
+      ]
+    },
+    "skin": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "hair": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": {
+          "enum": [
+            "bun",
+            "braid",
+            "ponytail",
+            "open_long",
+            "bob",
+            "short",
+            "side_part",
+            "curly",
+            "spiky",
+            "balding",
+            "bald"
+          ]
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      },
+      "required": [
+        "style",
+        "color"
+      ]
+    },
+    "face": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "moustache": {
+          "type": "boolean"
+        },
+        "beard": {
+          "type": "boolean"
+        },
+        "glasses": {
+          "type": "boolean"
+        },
+        "bindi": {
+          "type": "boolean"
+        },
+        "wrinkles": {
+          "type": "boolean"
+        },
+        "tilak": {
+          "type": "boolean"
+        }
+      },
+      "required": []
+    },
+    "outfit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "saree",
+            "salwar_kurta",
+            "kurta_pyjama",
+            "shirt_trousers",
+            "school_uniform",
+            "suit",
+            "lungi",
+            "sherwani",
+            "lehenga",
+            "office_wear",
+            "apron"
+          ]
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "color2": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "border": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "pattern": {
+          "enum": [
+            "plain",
+            "border",
+            "dots",
+            "stripes"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "color",
+        "color2"
+      ]
+    },
+    "accessories": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "dupatta",
+          "turban",
+          "shawl",
+          "walking_stick",
+          "bag",
+          "glasses",
+          "watch"
+        ]
+      },
+      "uniqueItems": true,
+      "maxItems": 4
+    }
+  },
+  "required": [
+    "name",
+    "age",
+    "gender",
+    "build",
+    "skin",
+    "hair",
+    "face",
+    "outfit",
+    "accessories"
+  ],
+  "x-palette": {
+    "skin": {
+      "fair": "#f3cfa9",
+      "wheat": "#e2b48a",
+      "medium": "#c98f62",
+      "tan": "#a9714a",
+      "deep": "#7d4f33"
+    },
+    "hair": {
+      "black": "#1f1613",
+      "dark_brown": "#3a2518",
+      "brown": "#5a3720",
+      "grey": "#9a9590",
+      "white": "#e8e4dc",
+      "henna": "#7a2f1c"
+    },
+    "cloth": {
+      "maroon": "#8c1c2b",
+      "red": "#c7362f",
+      "saffron": "#e8833a",
+      "marigold": "#f2a72e",
+      "mustard": "#d1a032",
+      "leaf": "#4e8f3a",
+      "bottle": "#1f5e45",
+      "teal": "#1f8a8a",
+      "peacock": "#1d5f8a",
+      "royal": "#2f4fa3",
+      "navy": "#1f2f55",
+      "lavender": "#8f7cc0",
+      "pink": "#df6f9a",
+      "rani": "#c2307a",
+      "cream": "#f1e6cf",
+      "white": "#f6f3ec",
+      "khaki": "#b39b6b",
+      "brown": "#7a5236",
+      "grey": "#7d838c",
+      "charcoal": "#33363d",
+      "black": "#1c1c20",
+      "sky": "#8ec5e6",
+      "mint": "#9fd4b6",
+      "peach": "#f2b48f"
+    }
+  }
+}

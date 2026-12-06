@@ -1,0 +1,116 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { buildCharacter } from "../src/character.ts";
+import { buildLocation, LOCATION_TEMPLATES } from "../src/location.ts";
+import { compile, frameAt, sceneSvg } from "../src/player.ts";
+import { EXPRESSION_NAMES, mouthFor, POSE_NAMES } from "../src/poses.ts";
+import { PROP_NAMES, PROPS } from "../src/props.ts";
+import type { CharacterTraits, Scene, SceneAssets } from "../src/types.ts";
+
+const dadi = {
+  name: "Dadi", age: "elder", gender: "female", build: "average", skin: "#c98f62",
+  hair: { style: "bun", color: "#e8e4dc" }, face: { glasses: true, bindi: true, wrinkles: true },
+  outfit: { type: "saree", color: "#f1e6cf", color2: "#8c1c2b", border: "#8c1c2b", pattern: "border" },
+  accessories: ["walking_stick"],
+} as CharacterTraits; // prettier-ignore
+const raju = {
+  name: "Raju", age: "child", gender: "male", build: "slim", skin: "#c98f62",
+  hair: { style: "spiky", color: "#1f1613" }, face: {},
+  outfit: { type: "school_uniform", color: "#f6f3ec", color2: "#1f2f55" },
+  accessories: ["bag"],
+} as CharacterTraits; // prettier-ignore
+
+function sample(): { scene: Scene; assets: SceneAssets } {
+  const env = Array.from({ length: 50 }, (_, i) => (i % 5) / 5); // 2 s of chatter
+  return {
+    scene: {
+      scene_id: "s1",
+      location: { asset: "home", time: "evening" },
+      duration_ms: 6000,
+      cast: [
+        { char: "dadi", x: 0.3, facing: "right", pose: "stand", expression: "neutral" },
+        { char: "raju", x: 0.7, facing: "left", pose: "stand", expression: "happy" },
+      ],
+      timeline: [
+        { t: 0, camera: { shot: "wide" } },
+        { t: 500, line: "l1", speaker: "dadi", pose: "talk_gesture_1", expression: "happy" },
+        { t: 3000, move: { char: "raju", to_x: 0.5, walk: true, duration: 1500 } },
+        { t: 3200, camera: { shot: "closeup", target: "raju" } },
+      ],
+    },
+    assets: {
+      characters: { dadi, raju },
+      locations: { home: { name: "home", template: "living_room" } },
+      lines: { l1: { start_ms: 500, duration_ms: 2000, env } },
+    },
+  };
+}
+
+test("every character has the rig groups the player animates", () => {
+  const { svg } = buildCharacter("dadi", dadi);
+  for (const part of ["root", "hips", "legB", "legF", "kneeB", "kneeF", "torso", "armB", "armF", "elbowB", "elbowF", "head", "headback", "tears", "blush", "stick"])
+    assert.ok(svg.includes(`id="dadi-${part}"`), part);
+  for (const m of ["closed", "small", "open", "wide"]) assert.ok(svg.includes(`id="dadi-mouth-${m}"`), m);
+});
+
+test("lip-sync levels map to mouth shapes", () => {
+  assert.equal(mouthFor(0), "closed");
+  assert.equal(mouthFor(0.2), "small");
+  assert.equal(mouthFor(0.4), "open");
+  assert.equal(mouthFor(0.9), "wide");
+});
+
+test("a frame is a pure function of time (seekable in any order)", () => {
+  const { scene, assets } = sample();
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const a = JSON.stringify(frameAt(c, 1234));
+  frameAt(c, 5000);
+  frameAt(c, 10);
+  const c2 = compile(scene, assets, { width: 1920, height: 1080 });
+  assert.equal(JSON.stringify(frameAt(c2, 1234)), a);
+});
+
+test("the speaker's mouth moves during a line and rests after it", () => {
+  const { scene, assets } = sample();
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const shapes = new Set<string>();
+  for (let t = 600; t < 2400; t += 40) shapes.add(frameAt(c, t).chars.dadi.mouth);
+  assert.ok(shapes.size >= 2, `mouth shapes during line: ${[...shapes]}`);
+  assert.equal(frameAt(c, 2000).chars.dadi.speaking, true);
+  assert.equal(frameAt(c, 5800).chars.dadi.speaking, false);
+  assert.equal(frameAt(c, 1000).chars.raju.speaking, false);
+});
+
+test("a walk moves the character to its mark and stops there", () => {
+  const { scene, assets } = sample();
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const x0 = frameAt(c, 2900).chars.raju.x;
+  const mid = frameAt(c, 3750).chars.raju.x;
+  const end = frameAt(c, 5500).chars.raju.x;
+  assert.ok(mid < x0 && end < mid, `${x0} ${mid} ${end}`);
+  assert.equal(frameAt(c, 5900).chars.raju.x, end);
+});
+
+test("the camera cuts from wide to a close-up", () => {
+  const { scene, assets } = sample();
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  assert.ok(frameAt(c, 4000).camera.z > frameAt(c, 1000).camera.z * 2);
+});
+
+test("every template, pose, expression and prop renders", () => {
+  for (const tpl of LOCATION_TEMPLATES) {
+    const l = buildLocation({ name: tpl, template: tpl } as never, 1920, 1080, "night", ["diwali_lights", "marigold"]);
+    assert.ok(l.far.length > 100 && l.worldW >= 1920, tpl);
+  }
+  const { scene, assets } = sample();
+  for (const pose of POSE_NAMES)
+    for (const expression of EXPRESSION_NAMES) {
+      scene.cast[0] = { ...scene.cast[0], pose, expression };
+      const c = compile(scene, assets, { width: 640, height: 360 });
+      const f = frameAt(c, 200).chars.dadi;
+      assert.ok(Number.isFinite(f.angles.armF.up) && Number.isFinite(f.x), `${pose}/${expression}`);
+    }
+  for (const p of PROP_NAMES) assert.ok(PROPS[p].startsWith("<"), p);
+  assert.ok(sceneSvg(compile(scene, assets, { width: 640, height: 360 }), assets).startsWith("<svg"));
+});
