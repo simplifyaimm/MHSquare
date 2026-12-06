@@ -45,7 +45,10 @@ DEFAULTS: dict[tuple[str, str], dict] = {
         "settings": {"pace": 1.05, "pitch": 0.15},
     },
 }
-NARRATOR = {"model": "bulbul:v4-flash", "speaker": "simran_hi_narration", "settings": {"pace": 0.95}}
+# the channel's storyteller: the deepest Hindi voice measured (89 Hz), made for dramatic stories
+NARRATOR = {"model": "bulbul:v4-flash", "speaker": "shubh_hi_stories_dramatic", "settings": {"pace": 0.95}}
+NARRATOR_SLUG = "narrator"
+NARRATOR_KEY = "storystudio/{channel}/narrator.json"
 ALTERNATES = {  # a second voice when two characters share a register
     ("male", "adult"): {"model": "bulbul:v3", "speaker": "rahul", "settings": {}},
     ("female", "adult"): {"model": "bulbul:v3", "speaker": "neha", "settings": {}},
@@ -131,3 +134,20 @@ def auto_cast(chars: list[dict]) -> dict[str, dict]:
         used.add(v["speaker"])
         out[c["slug"]] = v
     return out
+
+
+def narrator_voice(channel: str = "story") -> dict:
+    """The channel's narrator voice (Settings in the Cast tab); NARRATOR until changed."""
+    st = get_storage()
+    key = NARRATOR_KEY.format(channel=channel)
+    if st.exists(key):
+        with st.open(key) as f:
+            return json.load(f)
+    return {"provider": "sarvam", **json.loads(json.dumps(NARRATOR))}
+
+
+def save_narrator_voice(voice: dict, channel: str = "story") -> None:
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "narrator.json"
+        out.write_text(json.dumps(voice), "utf-8")
+        get_storage().put_file(NARRATOR_KEY.format(channel=channel), out)

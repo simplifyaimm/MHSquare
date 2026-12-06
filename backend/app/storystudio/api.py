@@ -23,7 +23,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_user
 from app.llm.tts import TtsError, VoiceRef, sarvam
 from app.services.storage import get_storage
-from app.storystudio import casting, library, scene_check
+from app.storystudio import casting, library, originality, scene_check
 from app.storystudio import pipeline as P
 from app.storystudio.models import STAGES, Story, StoryCharacter, StoryLine, StoryLocation, StoryScene
 
@@ -106,6 +106,9 @@ def library_view(db: Session = Depends(get_db)):
         "survey": casting.survey_data(),
         "templates": sch.get("x-location-templates", []),
         "character_schema": scene_check.schema("character"),
+        "narrator": casting.narrator_voice("story"),
+        "formats": {k: f["label"] for k, f in originality.FORMATS.items()},
+        "default_format": originality.DEFAULT_FORMAT,
     }
 
 
@@ -148,6 +151,8 @@ def _check_voice(v: dict) -> dict:
 
 @router.put("/characters")
 def save_character(body: CharacterBody, db: Session = Depends(get_db)):
+    if body.slug == casting.NARRATOR_SLUG:
+        raise HTTPException(422, "“narrator” is reserved for the storyteller's voice")
     traits = {**body.traits, "name": body.name}
     errs = scene_check.check_character(traits)
     if errs:
@@ -213,10 +218,14 @@ class AuditionBody(BaseModel):
 @router.post("/characters/{slug}/audition")
 def audition(slug: str, body: AuditionBody, db: Session = Depends(get_db)):
     """Speak a line in the character's (or a candidate) voice. Cached: the same line + voice is free."""
-    c = db.scalar(select(StoryCharacter).where(StoryCharacter.slug == slug))
-    if c is None:
-        raise HTTPException(404, "Not found")
-    v = _check_voice(body.voice) if body.voice else c.voice
+    if slug == casting.NARRATOR_SLUG:
+        own = casting.narrator_voice("story")
+    else:
+        c = db.scalar(select(StoryCharacter).where(StoryCharacter.slug == slug))
+        if c is None:
+            raise HTTPException(404, "Not found")
+        own = c.voice
+    v = _check_voice(body.voice) if body.voice else own
     if not v:
         raise HTTPException(422, "no voice to audition")
     text = body.text.strip() or casting.TEST_LINE
@@ -228,6 +237,20 @@ def audition(slug: str, body: AuditionBody, db: Session = Depends(get_db)):
         raise HTTPException(status.HTTP_502_BAD_GATEWAY if e.kind != "needs_edit" else 422, str(e)) from e
     db.commit()
     return {"url": url(row.audio_key), "cached": cached, "cost_usd": 0.0 if cached else row.cost_usd}
+
+
+class NarratorBody(BaseModel):
+    voice: dict
+
+
+@router.put("/narrator")
+def save_narrator(body: NarratorBody):
+    """The storyteller's voice for every story on the channel (narration lines are re-voiced on the next Voice run)."""
+    v = _check_voice(body.voice)
+    if not v:
+        raise HTTPException(422, "choose a voice")
+    casting.save_narrator_voice(v, "story")
+    return {"narrator": v}
 
 
 @router.post("/casting/survey", status_code=202)
@@ -261,6 +284,13 @@ class StoryBody(BaseModel):
     target_s: int = Field(720, ge=20, le=3600)
     brief: str = Field("", max_length=2000)
     budget_usd: float = Field(4.0, gt=0, le=50)
+    format: str | None = None  # originality.FORMATS; new stories default to originality.DEFAULT_FORMAT
+
+
+def _format(v: str | None) -> str | None:
+    if v is not None and v not in originality.FORMATS:
+        raise HTTPException(422, f"unknown format {v!r}")
+    return v
 
 
 def _get(db: Session, story_id: uuid.UUID) -> Story:
@@ -274,7 +304,7 @@ def _story_out(db: Session, st: Story, full: bool = True) -> dict:
     out = {"id": str(st.id), "title": st.title, "target_s": st.target_s, "brief": st.brief, "stage": st.stage,
            "stages": st.stages, "cost_usd": round(st.cost_usd or 0, 4), "budget_usd": st.budget_usd,
            "finished": st.finished, "created_at": st.created_at.isoformat() if st.created_at else None,
-           "final_url": url(st.final_key), "animatic_url": url(st.animatic_key)}  # fmt: skip
+           "final_url": url(st.final_key), "animatic_url": url(st.animatic_key), "format": P.fmt_of(st)}  # fmt: skip
     if not full:
         return out
     lines = db.scalars(
@@ -310,7 +340,8 @@ def list_stories(db: Session = Depends(get_db)):
 @router.post("/stories", status_code=201)
 def create_story(body: StoryBody, db: Session = Depends(get_db)):
     st = Story(channel="story", title=body.title, target_s=body.target_s, brief=body.brief,
-               budget_usd=body.budget_usd, stages=P.initial_stages(), meta={})  # fmt: skip
+               budget_usd=body.budget_usd, stages=P.initial_stages(),
+               meta={"format": _format(body.format) or originality.DEFAULT_FORMAT})  # fmt: skip
     db.add(st)
     db.commit()
     return _story_out(db, st)
@@ -330,6 +361,10 @@ def update_story(story_id: uuid.UUID, body: StoryBody, db: Session = Depends(get
         body.brief,
         body.budget_usd,
     )
+    if _format(body.format) and body.format != P.fmt_of(st):
+        if P.status(st, "premise") == "approved":
+            raise HTTPException(409, "the premise is approved: re-open it to change the format")
+        st.meta = {**(st.meta or {}), "format": body.format}
     db.commit()
     return _story_out(db, st)
 

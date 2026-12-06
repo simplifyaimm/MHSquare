@@ -75,6 +75,12 @@ class _Api:
     def post(self, u, **k):
         return self.c.post(u, headers=self.h, **k)
 
+    def put(self, u, **k):
+        return self.c.put(u, headers=self.h, **k)
+
+    def patch(self, u, **k):
+        return self.c.patch(u, headers=self.h, **k)
+
 
 @pytest.fixture
 def api(logged_in):
@@ -289,9 +295,13 @@ def test_story_gates(api, monkeypatch):
 def test_seeded_cast_has_distinct_voices(api):
     api.post("/api/story/library/seed")
     chars = api.get("/api/story/library").json()["characters"]
-    assert {c["slug"] for c in chars} >= {"dadi", "dadaji", "papa", "maa", "raju", "pinki"}
-    speakers = [c["voice"]["speaker"] for c in chars]
+    assert {c["slug"] for c in chars} >= {"dadi", "dadaji", "papa", "maa", "raju", "pinki", "vikram", "kavya"}
+    # one person in two looks (vikram / vikram_ceo) keeps one voice; everyone else sounds different
+    people = {c["bible"].get("same_person_as", c["slug"]) if c["slug"].endswith("_ceo") else c["slug"]: c
+              for c in chars}  # fmt: skip
+    speakers = [c["voice"]["speaker"] for c in people.values()]
     assert len(set(speakers)) == len(speakers)
+    assert {c["slug"]: c["voice"]["speaker"] for c in chars}["vikram_ceo"] == "kabir"
 
 
 def test_engine_bundle_is_served(api):
@@ -310,3 +320,112 @@ def test_speaker_is_always_on_screen():
             cur = ev["camera"]
         elif "line" in ev and cur.get("shot") in P.SINGLE:
             assert cur["target"] == ev["speaker"], (ev, cur)
+
+
+# ------------------------------------------------------------------ narration + formats
+
+
+def test_narrator_lines_play_over_the_focus_character():
+    lines = _lines(("narrator", 6000, "sad", "think"), ("raju", 1500, "shocked", "shocked"),
+                   ("narrator", 2500, "happy", "laugh"))  # fmt: skip
+    sc = {**SC, "lines": [{"speaker": "narrator", "focus": "raju"}, {"speaker": "raju"},
+                          {"speaker": "narrator", "focus": "dadi"}]}  # fmt: skip
+    scene = P.auto_scene(0, sc, lines, P._enum("pose"), P._enum("expression"))
+    errs = scene_check.check_scene(scene, characters={"dadi", "raju"}, locations={"living_room"},
+                                   lines={ln.key: ln.duration_ms for ln in lines})  # fmt: skip
+    assert errs == []
+    tl = scene["timeline"]
+    assert [e["speaker"] for e in tl if "line" in e] == ["narrator", "raju", "narrator"]
+    acted = [e["pose"] for e in tl if isinstance(e.get("pose"), dict)]
+    assert acted[0] == {"char": "raju", "pose": "think", "expression": "sad"}
+    assert acted[1]["char"] == "dadi"
+    assert all(e["camera"].get("target") in ("dadi", "raju") for e in tl if "camera" in e)
+
+
+def test_screenplay_accepts_narration_but_not_unknown_speakers():
+    ok = {"location": "living_room", "time": "night", "cast": ["raju"],
+          "lines": [{"speaker": "narrator", "focus": "raju", "text": "x", "emotion": "sad", "action": "think"}]}  # fmt: skip
+    args = ({"raju"}, {"living_room"}, P._enum("expression"), P._enum("pose"))
+    assert P._scene_errors(ok, 0, *args) == []
+    bad = json.loads(json.dumps(ok))
+    bad["lines"][0]["focus"] = "dadi"
+    assert any("focus" in e for e in P._scene_errors(bad, 0, *args))
+    bad["lines"][0] = {**ok["lines"][0], "speaker": "ghost"}
+    assert any("narrator" in e for e in P._scene_errors(bad, 0, *args))
+
+
+def test_hidden_identity_format_rotates_its_axes_instead_of_blocking_the_formula():
+    past = [{"title": "ep1", "format": "hidden_identity", "true_identity": "company owner", "bullies": "mother-in-law",
+             "reveal_device": "staff bow", "setting": "wedding", "ending_type": "forgiveness",
+             "premise_type": "hidden identity", "logline": "A billionaire in disguise is humiliated by his wife."}]  # fmt: skip
+    new = {"title": "ep2", "true_identity": "army officer", "bullies": "brother-in-law", "reveal_device": "a convoy",
+           "setting": "birthday party", "ending_type": "lesson taught", "premise_type": "hidden identity",
+           "logline": "A decorated officer in disguise is mocked by his brother-in-law at a party."}  # fmt: skip
+    assert originality.check(new, past, fmt="hidden_identity")["ok"]
+    assert not originality.check(new, past, fmt="family")[
+        "ok"
+    ]  # outside the format the formula is still rationed
+    same = {**new, "true_identity": "Company Owner"}
+    r = originality.check(same, past, fmt="hidden_identity")
+    assert not r["ok"] and any("true identity" in x for x in r["reasons"])
+
+
+def test_narrator_voice_and_story_format_api(api, fake):
+    lib = api.get("/api/story/library").json()
+    assert (
+        lib["narrator"]["speaker"] == "shubh_hi_stories_dramatic"
+        and lib["default_format"] == "hidden_identity"
+    )
+    r = api.put("/api/story/narrator", json={"voice": {"model": "bulbul:v3", "speaker": "aditya"}})
+    assert r.status_code == 200
+    assert api.get("/api/story/library").json()["narrator"]["speaker"] == "aditya"
+    assert (
+        api.put(
+            "/api/story/narrator", json={"voice": {"model": "bulbul:v3", "speaker": "nobody"}}
+        ).status_code
+        == 422
+    )
+    assert api.post("/api/story/characters/narrator/audition", json={}).status_code == 200
+    bad = {"slug": "narrator", "name": "N", "traits": dict(library.STARTER_CAST[0][2])}
+    assert api.put("/api/story/characters", json=bad).status_code == 422
+    st = api.post("/api/story/stories", json={"target_s": 30}).json()
+    assert st["format"] == "hidden_identity"
+    assert api.post("/api/story/stories", json={"target_s": 30, "format": "soap"}).status_code == 422
+    r = api.patch(f"/api/story/stories/{st['id']}", json={"target_s": 30, "format": "family"})
+    assert r.json()["format"] == "family"
+
+
+def test_narration_that_says_someone_walks_in_stages_the_entrance():
+    lines = _lines(("narrator", 3000, "neutral", "stand"), ("narrator", 4000, "neutral", "bow"),
+                   ("raju", 1500, "shocked", "shocked"), ("narrator", 3000, "sad", "walk"))  # fmt: skip
+    sc = {**SC, "lines": [{"speaker": "narrator", "focus": "dadi"}, {"speaker": "narrator", "focus": "raju", "enters": ["raju"]},
+                          {"speaker": "raju"}, {"speaker": "narrator", "focus": "raju", "exits": ["raju"]}]}  # fmt: skip
+    scene = P.auto_scene(0, sc, lines, P._enum("pose"), P._enum("expression"))
+    durs = {ln.key: ln.duration_ms for ln in lines}
+    assert (
+        scene_check.check_scene(scene, characters={"dadi", "raju"}, locations={"living_room"}, lines=durs)
+        == []
+    )
+    raju = next(e for e in scene["cast"] if e["char"] == "raju")
+    second = next(e["t"] for e in scene["timeline"] if e.get("line") == "s01_l02")
+    assert raju["enter"] in ("left", "right") and 0 < raju["enter_at"] <= second
+    exits = [e for e in scene["timeline"] if "move" in e]
+    assert len(exits) == 1 and not 0 <= exits[0]["move"]["to_x"] <= 1
+    # an LLM director that forgets the entrance gets it back
+    llm = json.loads(json.dumps(scene))
+    for e in llm["cast"]:
+        e.pop("enter", None), e.pop("enter_at", None)
+    llm["timeline"] = [e for e in llm["timeline"] if "move" not in e]
+    fixed = P.keep_staging(llm, scene)
+    assert next(e for e in fixed["cast"] if e["char"] == "raju")["enter_at"] == raju["enter_at"]
+    assert any("move" in e for e in fixed["timeline"])
+
+
+def test_long_episodes_are_written_in_parts():
+    beats = [{"name": f"b{i}", "seconds": 120} for i in range(10)]  # 20 minutes
+    parts = P._parts(beats, 1200)
+    assert len(parts) == 5 and sum(s for _, s in parts) == 1200
+    assert sum(len(b) for b, _ in parts) == 10
+    assert len(P._parts(beats[:2], 180)) == 1
+    tail = P._parts([*beats[:4], {"name": "x", "seconds": 30}], 510)
+    assert len(tail) == 2 and tail[-1][1] == 270

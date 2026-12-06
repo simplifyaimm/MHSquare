@@ -61,6 +61,9 @@ export type Library = {
   voices: { model: string; speaker: string }[];
   survey: Record<string, { f0: number; gender: string }>;
   templates: string[];
+  narrator?: Voice;
+  formats?: Record<string, string>;
+  default_format?: string;
   character_schema: {
     properties: Record<string, SchemaProp>;
     "x-palette": {
@@ -79,13 +82,23 @@ export type Premise = {
   logline: string;
   twist_type?: string;
   ending_type?: string;
+  true_identity?: string;
+  bullies?: string;
+  reveal_device?: string;
   moral?: string;
   cast?: string[];
   custom?: boolean;
   originality?: { ok: boolean; reasons: string[]; closest: string | null; score: number };
 };
 
-export type ScreenplayLine = { speaker: string; text: string; emotion: string; action: string };
+export type ScreenplayLine = {
+  speaker: string;
+  text: string;
+  emotion: string;
+  action: string;
+  focus?: string;
+};
+export const NARRATOR = "narrator";
 export type ScreenplayScene = { location: string; time: string; cast: string[]; lines: ScreenplayLine[] };
 
 export type Line = {
@@ -125,6 +138,7 @@ export type StorySummary = {
   created_at: string | null;
   final_url: string | null;
   animatic_url: string | null;
+  format?: string;
 };
 
 export type Story = StorySummary & {
@@ -194,9 +208,15 @@ export function useStoryMutations(id?: string) {
     deleteCharacter: m((slug: string) => api(`/story/characters/${slug}`, { method: "DELETE" })),
     autoCast: m((force: boolean) => api(`/story/casting/auto?force=${force}`, json("POST"))),
     survey: m<void>(() => api("/story/casting/survey", json("POST"))),
+    saveNarrator: m((voice: Voice) => api("/story/narrator", json("PUT", { voice }))),
     create: useMutation({
-      mutationFn: (b: { title?: string; target_s: number; brief: string; budget_usd: number }) =>
-        api<Story>("/story/stories", json("POST", b)),
+      mutationFn: (b: {
+        title?: string;
+        target_s: number;
+        brief: string;
+        budget_usd: number;
+        format?: string;
+      }) => api<Story>("/story/stories", json("POST", b)),
       onSuccess: refresh,
     }),
     remove: m((sid: string) => api(`/story/stories/${sid}`, { method: "DELETE" })),

@@ -32,12 +32,99 @@ STARTER_CAST = [
                         "hair": {"style": "ponytail", "color": "#1f1613"}, "face": {},
                         "outfit": {"type": "school_uniform", "color": "#f6f3ec", "color2": "#8c1c2b"}, "accessories": ["bag"]},
      {"personality": "bright, honest, 11 years old, protective of Raju", "relationships": {"raju": "brother"}}),
+    # the hidden-identity series (decision #165): one hero in two looks, his wife and her family
+    ("vikram", "Vikram", {"age": "adult", "gender": "male", "build": "average", "skin": "#b07a52",
+                          "hair": {"style": "short", "color": "#1f1613"}, "face": {"moustache": True},
+                          "outfit": {"type": "shirt_trousers", "color": "#9aa3a8", "color2": "#4a4440"}, "accessories": []},
+     {"personality": "calm, dignified, speaks little; lives simply and hides who he really is (the episode decides what: owner of a big company, a decorated officer, a top surgeon...)",
+      "relationships": {"kavya": "wife", "kamla": "mother-in-law", "bunty": "brother-in-law"}, "same_person_as": "vikram_ceo"}),
+    ("vikram_ceo", "Vikram (asli roop)", {"age": "adult", "gender": "male", "build": "average", "skin": "#b07a52",
+                                          "hair": {"style": "side_part", "color": "#1f1613"}, "face": {"moustache": True},
+                                          "outfit": {"type": "suit", "color": "#1c2433", "color2": "#f6f3ec"}, "accessories": ["watch"]},
+     {"personality": "the same Vikram after the reveal: his real identity and power, still calm",
+      "same_person_as": "vikram", "use": "only from the reveal onwards"}),
+    ("kavya", "Kavya", {"age": "adult", "gender": "female", "build": "slim", "skin": "#e2b48a",
+                        "hair": {"style": "open_long", "color": "#2a1a12"}, "face": {"bindi": True},
+                        "outfit": {"type": "saree", "color": "#7b2cbf", "color2": "#f2d23a", "border": "#f2d23a", "pattern": "border"}, "accessories": []},
+     {"personality": "proud, status-conscious, sharp-tongued with Vikram; can change when she sees the truth", "relationships": {"vikram": "husband", "kamla": "mother", "bunty": "brother"}}),
+    ("kamla", "Kamla Devi", {"age": "elder", "gender": "female", "build": "heavy", "skin": "#d9a679",
+                             "hair": {"style": "bun", "color": "#6b6460"}, "face": {"bindi": True},
+                             "outfit": {"type": "saree", "color": "#b5122e", "color2": "#e8b923", "border": "#e8b923", "pattern": "border"}, "accessories": ["shawl"]},
+     {"personality": "rich, arrogant mother-in-law who calls Vikram 'nikamma'; judges people by money", "relationships": {"kavya": "daughter", "bunty": "son", "vikram": "son-in-law"}}),
+    ("bunty", "Bunty", {"age": "adult", "gender": "male", "build": "slim", "skin": "#d9a679",
+                        "hair": {"style": "curly", "color": "#1f1613"}, "face": {},
+                        "outfit": {"type": "shirt_trousers", "color": "#e04f3a", "color2": "#22304a", "pattern": "stripes"}, "accessories": ["watch", "glasses"]},
+     {"personality": "show-off brother-in-law, mocks Vikram in front of guests, always chasing a big deal", "relationships": {"kavya": "sister", "kamla": "mother", "vikram": "jija"}}),
+    # helpers and leads for the other power-reveal sub-types (kindness rewarded, disguised protector, lost heir...)
+    ("ananya", "Ananya", {"age": "adult", "gender": "female", "build": "slim", "skin": "#d9a679",
+                          "hair": {"style": "braid", "color": "#1f1613"}, "face": {"bindi": True},
+                          "outfit": {"type": "salwar_kurta", "color": "#f4a6a0", "color2": "#f6f3ec", "border": "#f6f3ec"}, "accessories": ["dupatta"]},
+     {"personality": "kind, simple, self-respecting young woman; helps people others ignore"}),
+    ("amma", "Amma", {"age": "elder", "gender": "female", "build": "slim", "skin": "#b07a52",
+                      "hair": {"style": "bun", "color": "#d8d2c8"}, "face": {"wrinkles": True},
+                      "outfit": {"type": "saree", "color": "#d98c1f", "color2": "#9b2c2c", "border": "#9b2c2c", "pattern": "border"}, "accessories": ["shawl"]},
+     {"personality": "a quiet old woman people take for a beggar; often secretly rich or powerful (the episode decides)"}),
+    ("aryan", "Aryan", {"age": "adult", "gender": "male", "build": "average", "skin": "#e2b48a",
+                        "hair": {"style": "side_part", "color": "#2a1a12"}, "face": {},
+                        "outfit": {"type": "suit", "color": "#5a1f2b", "color2": "#f6f3ec"}, "accessories": ["watch", "glasses"]},
+     {"personality": "arrogant rich heir / rival who shows off money and looks down on the hero"}),
+    ("assistant", "Neha (assistant)", {"age": "adult", "gender": "female", "build": "slim", "skin": "#c98f62",
+                                        "hair": {"style": "bun", "color": "#1f1613"}, "face": {"glasses": True},
+                                        "outfit": {"type": "office_wear", "color": "#1c2433", "color2": "#f6f3ec"}, "accessories": ["bag"]},
+     {"personality": "the hero's efficient, respectful personal assistant; arrives with files, calls him 'Sir'"}),
+    ("waiter", "Waiter", {"age": "adult", "gender": "male", "build": "slim", "skin": "#a9714a",
+                          "hair": {"style": "short", "color": "#1f1613"}, "face": {"moustache": True},
+                          "outfit": {"type": "shirt_trousers", "color": "#f6f3ec", "color2": "#1f1613"}, "accessories": []},
+     {"personality": "hotel/restaurant waiter or house staff; serves, announces guests"}),
 ]  # fmt: skip
+
+
+# chosen by ear-free measurement (pitch survey, 2026-12-06); anything not listed is auto-cast
+STARTER_VOICES = {
+    "vikram": {
+        "provider": "sarvam",
+        "model": "bulbul:v3",
+        "speaker": "kabir",
+        "settings": {"pace": 0.95},
+    },  # 111 Hz, calm
+    "vikram_ceo": {
+        "provider": "sarvam",
+        "model": "bulbul:v3",
+        "speaker": "kabir",
+        "settings": {"pace": 0.95},
+    },
+    "kavya": {"provider": "sarvam", "model": "bulbul:v3", "speaker": "kavya", "settings": {}},
+    "kamla": {
+        "provider": "sarvam",
+        "model": "bulbul:v3",
+        "speaker": "rupali",
+        "settings": {"pace": 0.92, "pitch": -0.1},
+    },
+    "bunty": {
+        "provider": "sarvam",
+        "model": "bulbul:v3",
+        "speaker": "rehan",
+        "settings": {"pace": 1.05},
+    },  # 146 Hz
+    "ananya": {"provider": "sarvam", "model": "bulbul:v3", "speaker": "pooja", "settings": {}},
+    "amma": {
+        "provider": "sarvam",
+        "model": "bulbul:v3",
+        "speaker": "suhani",
+        "settings": {"pace": 0.85, "pitch": -0.12},
+    },
+    "aryan": {"provider": "sarvam", "model": "bulbul:v3", "speaker": "varun", "settings": {}},
+    "assistant": {"provider": "sarvam", "model": "bulbul:v3", "speaker": "shreya", "settings": {}},
+    "waiter": {"provider": "sarvam", "model": "bulbul:v3", "speaker": "amit", "settings": {}},
+}
 
 STARTER_LOCATIONS = [
     ("living_room", "Ghar ka living room", "living_room"),
     ("village_courtyard", "Gaon ka aangan", "village_courtyard"),
     ("mansion_hall", "Haveli ka hall", "mansion_hall"),
+    ("office", "Company ka office", "office"),
+    ("city_street", "Shehar ki sadak", "city_street"),
+    ("kitchen", "Rasoi", "kitchen"),
 ]
 
 
@@ -45,7 +132,9 @@ def seed(db: Session, channel: str = "story") -> int:
     """Create the starter cast/locations that don't exist yet (voices auto-cast). Returns how many were added."""
     have = set(db.scalars(select(StoryCharacter.slug)))
     new = [
-        {"slug": s, "traits": {"name": n, **t}, "voice": {}} for s, n, t, _ in STARTER_CAST if s not in have
+        {"slug": s, "traits": {"name": n, **t}, "voice": {}}
+        for s, n, t, _ in STARTER_CAST
+        if s not in have and s not in STARTER_VOICES
     ]
     voices = casting.auto_cast(new) if new else {}
     added = 0
@@ -53,7 +142,7 @@ def seed(db: Session, channel: str = "story") -> int:
         if slug in have:
             continue
         db.add(StoryCharacter(channel=channel, slug=slug, name=name, traits={"name": name, **traits},
-                              voice=voices.get(slug, {}), bible=bible))  # fmt: skip
+                              voice=STARTER_VOICES.get(slug) or voices.get(slug, {}), bible=bible))  # fmt: skip
         added += 1
     have_loc = set(db.scalars(select(StoryLocation.slug)))
     for slug, name, tpl in STARTER_LOCATIONS:

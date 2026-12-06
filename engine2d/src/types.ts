@@ -71,7 +71,8 @@ export interface CastEntry {
   facing: "left" | "right";
   pose?: Pose;
   expression?: Expression;
-  enter?: "left" | "right"; // walks in from off-stage at t=0
+  enter?: "left" | "right"; // walks in from off-stage (at t=0, or at enter_at)
+  enter_at?: number; // ms: stays off-stage until then
 }
 
 export interface PropPlacement {

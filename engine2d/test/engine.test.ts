@@ -82,6 +82,34 @@ test("the speaker's mouth moves during a line and rests after it", () => {
   assert.equal(frameAt(c, 1000).chars.raju.speaking, false);
 });
 
+test("a narrator line plays as voice only: nobody's mouth moves, the shot still frames someone", () => {
+  const { scene, assets } = sample();
+  scene.timeline = [
+    { t: 0, camera: { shot: "medium" } },
+    { t: 500, line: "l1", speaker: "narrator" },
+    { t: 600, pose: { char: "raju", pose: "think", expression: "worried" } },
+  ];
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  for (let t = 600; t < 2400; t += 200) {
+    const f = frameAt(c, t);
+    assert.equal(f.chars.dadi.speaking, false);
+    assert.equal(f.chars.raju.speaking, false);
+    assert.ok(Number.isFinite(f.camera.cx) && Number.isFinite(f.camera.z));
+  }
+});
+
+test("a late entrance stays off-stage until enter_at, then walks in; the wide shot ignores them until then", () => {
+  const { scene, assets } = sample();
+  scene.cast[1] = { ...scene.cast[1], enter: "right", enter_at: 3000 };
+  scene.timeline = [{ t: 0, camera: { shot: "wide" } }];
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const W = c.loc.worldW;
+  assert.ok(frameAt(c, 2000).chars.raju.x > W);
+  assert.ok(frameAt(c, 5200).chars.raju.x < W);
+  const alone = compile({ ...scene, cast: [scene.cast[0]] }, assets, { width: 1920, height: 1080 });
+  assert.deepEqual(frameAt(c, 2000).camera, frameAt(alone, 2000).camera);
+});
+
 test("a walk moves the character to its mark and stops there", () => {
   const { scene, assets } = sample();
   const c = compile(scene, assets, { width: 1920, height: 1080 });

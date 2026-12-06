@@ -53,7 +53,7 @@ const scene = {
         type: "array",
         minItems: 1,
         maxItems: 6,
-        items: obj({ char: id, x: unit, facing: en(["left", "right"]), pose: en(POSE_LIST), expression: en(EXPRESSION_LIST), enter: en(["left", "right"]) }, ["char", "x", "facing"]),
+        items: obj({ char: id, x: unit, facing: en(["left", "right"]), pose: en(POSE_LIST), expression: en(EXPRESSION_LIST), enter: en(["left", "right"]), enter_at: ms }, ["char", "x", "facing"]),
       },
       props: {
         type: "array",
@@ -68,7 +68,7 @@ const scene = {
             event("camera", obj({ shot: en(SHOTS), target: id, move: en(CAMERA_MOVES), duration: ms }, ["shot"])),
             obj({ t: ms, line: id, speaker: id, pose: en(POSE_LIST), expression: en(EXPRESSION_LIST), look_at: id }, ["t", "line", "speaker"]),
             event("pose", obj({ char: id, pose: en(POSE_LIST), expression: en(EXPRESSION_LIST) }, ["char", "pose"])),
-            event("move", obj({ char: id, to_x: unit, walk: { type: "boolean" }, duration: { type: "integer", minimum: 100, maximum: 20000 } }, ["char", "to_x", "duration"])),
+            event("move", obj({ char: id, to_x: { type: "number", minimum: -0.2, maximum: 1.2 }, walk: { type: "boolean" }, duration: { type: "integer", minimum: 100, maximum: 20000 } }, ["char", "to_x", "duration"])),
             event("face", obj({ char: id, facing: en(["left", "right"]) }, ["char", "facing"])),
             event("sfx", id),
             event("transition", en(TRANSITIONS), { duration: { type: "integer", minimum: 0, maximum: 3000 } }),

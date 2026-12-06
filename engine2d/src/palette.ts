@@ -80,5 +80,5 @@ export const TIME_TINT: Record<string, { color: string; opacity: number }> = {
   morning: { color: "#ffe9c2", opacity: 0.08 },
   noon: { color: "#ffffff", opacity: 0 },
   evening: { color: "#f08a4b", opacity: 0.16 },
-  night: { color: "#101c3d", opacity: 0.45 },
+  night: { color: "#1a2350", opacity: 0.2 }, // lamp-lit rooms: a light blue cast, not a grey veil
 };

@@ -111,6 +111,11 @@
               "left",
               "right"
             ]
+          },
+          "enter_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000
           }
         },
         "required": [
@@ -376,8 +381,8 @@
                   },
                   "to_x": {
                     "type": "number",
-                    "minimum": 0,
-                    "maximum": 1
+                    "minimum": -0.2,
+                    "maximum": 1.2
                   },
                   "walk": {
                     "type": "boolean"

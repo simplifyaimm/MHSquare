@@ -121,7 +121,7 @@ export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions):
     if (!traits) throw new Error(`unknown character ${c.char}`);
     const { m } = buildCharacter(c.char, traits);
     const moves: Move[] = [];
-    if (c.enter) moves.push({ t: 0, to: c.x, dur: 1800, walk: true });
+    if (c.enter) moves.push({ t: c.enter_at ?? 0, to: c.x, dur: 1800, walk: true });
     const faces: CharTrack["faces"] = [];
     const poses: CharTrack["poses"] = [];
     for (const e of events) {
@@ -129,6 +129,7 @@ export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions):
       if ("face" in e && e.face.char === c.char) faces.push({ t: e.t, facing: e.face.facing });
       if ("pose" in e && typeof e.pose === "object" && e.pose.char === c.char) poses.push({ t: e.t, pose: e.pose.pose, expression: e.pose.expression });
     }
+    moves.sort((a, b) => a.t - b.t);
     const mine = lines.filter((l) => l.speaker === c.char);
     const boundaries = new Set<number>([0]);
     for (const l of mine) {
@@ -266,8 +267,13 @@ function headY(tr: CharTrack, cf: CharFrame): number {
 
 function frameShot(c: Compiled, shot: ShotType, target: string | undefined, chars: Record<string, CharFrame>, t: number): { cx: number; cy: number; z: number } {
   const { W, H, loc } = c;
-  const ids = Object.keys(chars);
-  const tgt = target && chars[target] ? target : (c.lines.find((l) => l.start <= t && t < l.end)?.speaker ?? ids[0]);
+  // only who is on stage counts (someone waiting to enter, or gone, stays out of the framing)
+  const on = (i: string) => chars[i].x >= 0 && chars[i].x <= loc.worldW;
+  const all = Object.keys(chars);
+  const ids = all.some(on) ? all.filter(on) : all;
+  // a narrator line has no speaker on screen: then frame the first character
+  const speaking = c.lines.find((l) => l.start <= t && t < l.end && chars[l.speaker] && ids.includes(l.speaker))?.speaker;
+  const tgt = target && chars[target] && ids.includes(target) ? target : (speaking ?? ids[0]);
   const tr = c.tracks.find((x) => x.id === tgt);
   const cf = chars[tgt];
   const xsAll = ids.map((i) => chars[i].x);

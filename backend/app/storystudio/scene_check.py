@@ -11,6 +11,8 @@ from jsonschema import Draft202012Validator
 
 from app.core.config import get_settings
 
+NARRATOR = "narrator"
+
 
 def engine_dir() -> Path:
     """The engine2d bundle + schema: baked into the image; in a source checkout, the repo's engine2d/."""
@@ -71,7 +73,10 @@ def check_scene(
         t = ev["t"]
         if t > dur:
             errs.append(f"timeline/{i}: t={t} is after the scene ends ({dur} ms)")
-        who = ev.get("speaker") or (ev.get("camera") or {}).get("target") or ev.get("look_at")
+        speaker = (
+            ev.get("speaker") if ev.get("speaker") != NARRATOR else None
+        )  # the narrator is a voice, not cast
+        who = speaker or (ev.get("camera") or {}).get("target") or ev.get("look_at")
         for key in ("pose", "move", "face"):
             if isinstance(ev.get(key), dict):
                 who = ev[key]["char"]

@@ -92,13 +92,18 @@ export function StoriesHomePage() {
   const [brief, setBrief] = useState("");
   const [seconds, setSeconds] = useState(720);
   const [budget, setBudget] = useState(4);
+  const [format, setFormat] = useState<string | null>(null);
   if (lib.isLoading) return <p className="text-muted">Loading…</p>;
   if (lib.error) return <p className="text-danger">{lib.error.message}</p>;
   const L = lib.data!;
   const noVoice = L.characters.filter((c) => !("speaker" in c.voice));
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    m.create.mutate({ brief, target_s: seconds, budget_usd: budget }, { onSuccess: () => setBrief("") });
+    const fmt = format ?? L.default_format;
+    m.create.mutate(
+      { brief, target_s: seconds, budget_usd: budget, format: fmt },
+      { onSuccess: () => setBrief("") },
+    );
   };
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6">
@@ -159,6 +164,23 @@ export function StoriesHomePage() {
               placeholder="e.g. a Diwali story where Raju learns why Dadi saves old diyas"
             />
             <div className="flex flex-wrap items-end gap-3">
+              {L.formats && (
+                <label className="flex flex-col gap-1 text-sm">
+                  Format
+                  <select
+                    aria-label="Format"
+                    className={select}
+                    value={format ?? L.default_format}
+                    onChange={(e) => setFormat(e.target.value)}
+                  >
+                    {Object.entries(L.formats).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="flex flex-col gap-1 text-sm">
                 Length
                 <select
@@ -253,11 +275,14 @@ export function StoryCastPage() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Cast & sets</h1>
         <div className="ml-auto flex gap-2">
-          {!L.characters.length && (
-            <Button onClick={() => m.seed.mutate()} disabled={m.seed.isPending}>
-              <Sparkles size={16} /> Add the starter cast
-            </Button>
-          )}
+          <Button
+            variant={L.characters.length ? "ghost" : "default"}
+            onClick={() => m.seed.mutate()}
+            disabled={m.seed.isPending}
+            title="Adds the starter characters and sets you don't have yet; never changes existing ones"
+          >
+            <Sparkles size={16} /> {L.characters.length ? "Add missing starter cast" : "Add the starter cast"}
+          </Button>
           <Button
             variant="ghost"
             onClick={() => m.survey.mutate()}
@@ -306,6 +331,7 @@ export function StoryCastPage() {
           <CharacterBuilder key={current.slug + current.version} lib={L} c={current} onSaved={setSel} />
         )
       )}
+      <NarratorCard key={JSON.stringify(L.narrator)} lib={L} />
       <Card>
         <CardHeader>
           <CardTitle>Sets</CardTitle>
@@ -362,7 +388,6 @@ function CharacterBuilder({
   const [locked, setLocked] = useState(c?.locked ?? false);
   const [pose, setPose] = useState("stand");
   const [expr, setExpr] = useState("neutral");
-  const [aud, setAud] = useState<{ url?: string; err?: string; busy?: boolean; note?: string }>({});
   const preview = useMemo(() => ({ [slug || "new"]: t }), [slug, t]);
   const set = (patch: Partial<Traits>) => setT((x) => ({ ...x, ...patch }));
   const swatches = (obj: Record<string, string>, value: string, on: (v: string) => void, label: string) => (
@@ -422,17 +447,6 @@ function CharacterBuilder({
       },
       { onSuccess: () => onSaved(slug) },
     );
-  const listen = async () => {
-    if (!voice) return;
-    setAud({ busy: true });
-    try {
-      const r = await audition(c?.slug ?? slug, voice);
-      setAud({ url: r.url, note: r.cached ? "cached: free" : `${usd(r.cost_usd)}` });
-    } catch (e) {
-      setAud({ err: (e as Error).message });
-    }
-  };
-  const survey = voice ? lib.survey[`${voice.model}:${voice.speaker}`] : undefined;
   return (
     <div className="grid gap-4 lg:grid-cols-[1.1fr_1fr]">
       <div className="flex flex-col gap-2">
@@ -539,81 +553,7 @@ function CharacterBuilder({
             <Input value={personality} onChange={(e) => setPersonality(e.target.value)} className="h-9" />
           </label>
 
-          <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
-            <span className="text-sm font-medium">Voice (Sarvam Bulbul)</span>
-            <div className="flex flex-wrap items-end gap-2">
-              <select
-                aria-label="Voice"
-                className={cn(select, "min-w-52")}
-                value={voice ? `${voice.model}|${voice.speaker}` : ""}
-                onChange={(e) => {
-                  const [model, speaker] = e.target.value.split("|");
-                  setVoice(model ? { model, speaker, settings: voice?.settings ?? {} } : null);
-                  setAud({});
-                }}
-              >
-                <option value="">— none —</option>
-                {["bulbul:v3", "bulbul:v4-flash"].map((mdl) => (
-                  <optgroup key={mdl} label={mdl}>
-                    {lib.voices
-                      .filter((v) => v.model === mdl)
-                      .map((v) => {
-                        const s = lib.survey[`${v.model}:${v.speaker}`];
-                        return (
-                          <option key={v.speaker} value={`${v.model}|${v.speaker}`}>
-                            {v.speaker}
-                            {s ? ` · ${s.gender} ${Math.round(s.f0)} Hz` : ""}
-                          </option>
-                        );
-                      })}
-                  </optgroup>
-                ))}
-              </select>
-              {(["pace", "pitch"] as const).map((k) => (
-                <label key={k} className="flex flex-col gap-1 text-xs text-muted">
-                  {k}
-                  <Input
-                    type="number"
-                    step={k === "pace" ? 0.05 : 0.02}
-                    min={k === "pace" ? 0.5 : -0.5}
-                    max={k === "pace" ? 2 : 0.5}
-                    value={voice?.settings?.[k] ?? (k === "pace" ? 1 : 0)}
-                    disabled={!voice}
-                    onChange={(e) =>
-                      voice && setVoice({ ...voice, settings: { ...voice.settings, [k]: +e.target.value } })
-                    }
-                    className="h-9 w-20"
-                  />
-                </label>
-              ))}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={listen}
-                disabled={!voice || !lib.sarvam_configured || aud.busy || !(c?.slug ?? slug)}
-                title={
-                  lib.sarvam_configured
-                    ? "Speak a test line in this voice"
-                    : "Add the Sarvam key in Settings first"
-                }
-              >
-                <Volume2 size={14} /> {aud.busy ? "Speaking…" : "Audition"}
-              </Button>
-            </div>
-            {survey && (
-              <span className="text-xs text-muted">
-                Measured: {survey.gender}, {Math.round(survey.f0)} Hz
-              </span>
-            )}
-            {aud.url && (
-              <div className="flex items-center gap-2">
-                <audio src={aud.url} controls autoPlay className="h-8" />
-                <span className="text-xs text-muted">{aud.note}</span>
-              </div>
-            )}
-            {aud.err && <p className="text-xs text-danger">{aud.err}</p>}
-          </div>
+          <VoiceEditor lib={lib} slug={c?.slug ?? slug} voice={voice} setVoice={setVoice} />
 
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => save()} disabled={!slug || !t.name || m.saveCharacter.isPending}>
@@ -643,6 +583,136 @@ function CharacterBuilder({
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+function VoiceEditor({
+  lib,
+  slug,
+  voice,
+  setVoice,
+  title = "Voice (Sarvam Bulbul)",
+}: {
+  lib: Library;
+  slug: string;
+  voice: Voice | null;
+  setVoice: (v: Voice | null) => void;
+  title?: string;
+}) {
+  const [aud, setAud] = useState<{ url?: string; err?: string; busy?: boolean; note?: string }>({});
+  const listen = async () => {
+    if (!voice) return;
+    setAud({ busy: true });
+    try {
+      const r = await audition(slug, voice);
+      setAud({ url: r.url, note: r.cached ? "cached: free" : `${usd(r.cost_usd)}` });
+    } catch (e) {
+      setAud({ err: (e as Error).message });
+    }
+  };
+  const survey = voice ? lib.survey[`${voice.model}:${voice.speaker}`] : undefined;
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+      <span className="text-sm font-medium">{title}</span>
+      <div className="flex flex-wrap items-end gap-2">
+        <select
+          aria-label="Voice"
+          className={cn(select, "min-w-52")}
+          value={voice ? `${voice.model}|${voice.speaker}` : ""}
+          onChange={(e) => {
+            const [model, speaker] = e.target.value.split("|");
+            setVoice(model ? { model, speaker, settings: voice?.settings ?? {} } : null);
+            setAud({});
+          }}
+        >
+          <option value="">— none —</option>
+          {["bulbul:v3", "bulbul:v4-flash"].map((mdl) => (
+            <optgroup key={mdl} label={mdl}>
+              {lib.voices
+                .filter((v) => v.model === mdl)
+                .map((v) => {
+                  const s = lib.survey[`${v.model}:${v.speaker}`];
+                  return (
+                    <option key={v.speaker} value={`${v.model}|${v.speaker}`}>
+                      {v.speaker}
+                      {s ? ` · ${s.gender} ${Math.round(s.f0)} Hz` : ""}
+                    </option>
+                  );
+                })}
+            </optgroup>
+          ))}
+        </select>
+        {(["pace", "pitch"] as const).map((k) => (
+          <label key={k} className="flex flex-col gap-1 text-xs text-muted">
+            {k}
+            <Input
+              type="number"
+              step={k === "pace" ? 0.05 : 0.02}
+              min={k === "pace" ? 0.5 : -0.5}
+              max={k === "pace" ? 2 : 0.5}
+              value={voice?.settings?.[k] ?? (k === "pace" ? 1 : 0)}
+              disabled={!voice}
+              onChange={(e) =>
+                voice && setVoice({ ...voice, settings: { ...voice.settings, [k]: +e.target.value } })
+              }
+              className="h-9 w-20"
+            />
+          </label>
+        ))}
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={listen}
+          disabled={!voice || !lib.sarvam_configured || aud.busy || !slug}
+          title={
+            lib.sarvam_configured ? "Speak a test line in this voice" : "Add the Sarvam key in Settings first"
+          }
+        >
+          <Volume2 size={14} /> {aud.busy ? "Speaking…" : "Audition"}
+        </Button>
+      </div>
+      {survey && (
+        <span className="text-xs text-muted">
+          Measured: {survey.gender}, {Math.round(survey.f0)} Hz
+        </span>
+      )}
+      {aud.url && (
+        <div className="flex items-center gap-2">
+          <audio src={aud.url} controls autoPlay className="h-8" />
+          <span className="text-xs text-muted">{aud.note}</span>
+        </div>
+      )}
+      {aud.err && <p className="text-xs text-danger">{aud.err}</p>}
+    </div>
+  );
+}
+
+/** The storyteller: one voice for all narration on the channel. */
+function NarratorCard({ lib }: { lib: Library }) {
+  const m = useStoryMutations();
+  const [voice, setVoice] = useState<Voice | null>(lib.narrator ?? null);
+  const changed = JSON.stringify(voice) !== JSON.stringify(lib.narrator ?? null);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Narrator</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <p className="text-sm text-muted">
+          Stories are told by this voice; characters speak only their key lines.
+        </p>
+        <VoiceEditor lib={lib} slug="narrator" voice={voice} setVoice={setVoice} title="Narrator voice" />
+        <Button
+          className="self-start"
+          onClick={() => voice && m.saveNarrator.mutate(voice)}
+          disabled={!voice || !changed || m.saveNarrator.isPending}
+        >
+          Save narrator voice
+        </Button>
+        {m.saveNarrator.error && <p className="text-sm text-danger">{m.saveNarrator.error.message}</p>}
+      </CardContent>
+    </Card>
   );
 }
 

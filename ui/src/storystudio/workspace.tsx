@@ -5,7 +5,16 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { STAGES, STAGE_LABEL, useStory, useStoryMutations, type Line, type Stage, type Story } from "./api";
+import {
+  NARRATOR,
+  STAGES,
+  STAGE_LABEL,
+  useStory,
+  useStoryMutations,
+  type Line,
+  type Stage,
+  type Story,
+} from "./api";
 import { EXPRESSIONS, POSES, StatusPill, select, usd } from "./pages";
 
 const RUN_LABEL: Record<Stage, string> = {
@@ -165,6 +174,13 @@ function PremiseBody({ st }: { st: Story }) {
                 <span className="text-muted">Hook:</span> {p.hook}
               </p>
               <p className="text-muted">{p.logline}</p>
+              {p.true_identity && (
+                <p className="text-xs">
+                  <span className="text-muted">really:</span> {p.true_identity} ·{" "}
+                  <span className="text-muted">bullied by:</span> {p.bullies} ·{" "}
+                  <span className="text-muted">reveal:</span> {p.reveal_device}
+                </p>
+              )}
               <p className="text-xs text-muted">
                 twist: {p.twist_type} · ending: {p.ending_type} · moral: {p.moral} · cast:{" "}
                 {p.cast?.join(", ")}
@@ -280,7 +296,12 @@ function LineRow({ st, l, audio }: { st: Story; l: Line; audio: boolean }) {
   return (
     <div className="flex flex-col gap-1 border-t border-border pt-2 first:border-0 first:pt-0">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="w-16 shrink-0 text-sm font-medium">{l.speaker}</span>
+        <span
+          className={cn("w-16 shrink-0 text-sm font-medium", l.speaker === NARRATOR && "italic text-accent")}
+          title={l.speaker === NARRATOR ? "Narration: the storyteller's voice over the picture" : undefined}
+        >
+          {l.speaker === NARRATOR ? "Narrator" : l.speaker}
+        </span>
         <Input
           value={text}
           disabled={!editable}

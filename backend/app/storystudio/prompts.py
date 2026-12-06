@@ -1,4 +1,7 @@
-"""Prompts for the Story Studio pipeline. Every reply is one JSON object (see each `FORMAT`)."""
+"""Prompts for the Story Studio pipeline. Every reply is one JSON object (see each `FORMAT`).
+
+Stories are narration-led (decision #165): a strong male narrator tells the story; characters speak only the lines
+that hit hardest (taunts, the reveal, the apology)."""
 
 GENRES = [
     "family drama", "saas–bahu / in-law dynamics", "sibling story", "rich/poor and class", "workplace story",
@@ -6,24 +9,87 @@ GENRES = [
     "light comedy",
 ]  # fmt: skip
 
-RULES = """Content rules (never break): no graphic violence, no self-harm, no sexual content, no harm to children shown,
-no real public figures, no real brands as villains, no caste- or religion-based targeting, no medical/financial/legal
-advice stated as fact. Tone: emotional but not exploitative; every episode ends with an earned resolution and a
-clear moral, said by a character."""
+RULES = """Content rules (never break): no graphic violence, no physical abuse shown (humiliation is verbal only),
+no self-harm, no sexual content, no harm to children shown, no real public figures, no real brands or real
+companies, no caste- or religion-based targeting, no medical/financial/legal advice stated as fact. Tone: emotional
+but not exploitative; every episode ends with an earned resolution and a clear moral."""
 
-STYLE = """Channel: animated Hindi family and moral drama (YouTube). Dialogue is natural SPOKEN Hindi in Devanagari,
-the way families actually talk at home — short sentences, everyday words (English loanwords people really use are
-fine: phone, office, school, sorry). Never bookish or shuddh Hindi. Structure: a hook (conflict or question) in the
-first 20 seconds, setup, 2–3 escalation beats, a twist, resolution, moral."""
+STYLE = """Channel: animated Hindi drama (YouTube), told by a STRONG MALE NARRATOR — a deep, dramatic storyteller's
+voice. The narrator carries the story (about 60–70% of the words): third person, vivid, short punchy sentences,
+building tension, cliffhanger lines before each turn ("लेकिन किसी को नहीं पता था कि..."). Characters speak only the
+lines that hit hardest — the taunt, the insult, the shock, the reveal, the apology — 1–2 short sentences each.
+All text is natural SPOKEN Hindi in Devanagari — everyday words (English loanwords people really use are fine:
+phone, office, company, sorry); never bookish or shuddh Hindi. Structure: a hook in the first 15 seconds, setup,
+2–3 escalation beats, the twist/reveal, the payoff, the moral (said by the narrator)."""
+
+NARRATOR = "narrator"
+
+FORMAT_BRIEFS = {
+    "family": "",
+    "hidden_identity": """SERIES FORMAT — "power reveal" dramas: the underestimated person who is (or becomes) powerful.
+Pick ONE sub_type per episode and rotate them:
+- hidden_identity: a man (or woman) with a powerful hidden background lives simply (by choice, a promise, a test);
+  the wife and her family — or relatives, colleagues — humiliate him as poor and useless; a crisis only his real
+  identity can solve; the reveal; the bullies' shock and shame.
+- kindness_rewarded: a kind, ordinary person helps someone everyone else despises (an old woman taken for a beggar,
+  a poor-looking stranger); that person turns out to be a crorepati / the owner; the kind one is rewarded, the cruel
+  ones lose out.
+- thrown_out_then_rises: dumped or thrown out for being poor (by the wife, the in-laws, a fiancée who chose a rich
+  heir); through skill, honest work and grit he builds an empire; the people who mocked him come asking for help.
+- second_chance: betrayed by the people closest to him and ruined, he wakes up on the day it all began (or gets a
+  second chance) and, knowing what is coming, outsmarts them honestly and protects the people who were good to him.
+- disguised_protector: a heroine hires a driver / bodyguard / servant who is secretly someone powerful who loves or
+  owes her (her missing fiancé, the heir she was promised to); he protects her while her family mocks him.
+- lost_heir: the "poor" boy everyone bullies is the lost heir of a big business family; the family finds him.
+The hero stays calm and dignified; humiliation is verbal; the payoff is satisfying but never cruel or violent
+(forgiveness, a lesson, a fair business win, walking away with respect). No crime glamour: no mafia, no killings.
+EVERY episode must differ on these axes (state them in the JSON):
+- sub_type (above);
+- true_identity: who the hero really is or becomes (owner of the company where the bully works, a decorated army
+  officer, the district's IPS officer, a top surgeon, the hotel chain owner, a famous writer under a pen name, a
+  self-made tech founder...) — invent new ones, plausible, never a real person or company;
+- bullies: who leads the humiliation (wife, mother-in-law, brother-in-law, sister-in-law, ex-fiancée, rich
+  relatives, the wife's friends, colleagues);
+- setting: where it happens (in-laws' mansion, a wedding, a party, the office, a hospital, a restaurant, the street);
+- reveal_device: how the truth comes out (a call, staff bowing, a convoy, a news report, a cheque, a nameplate, the
+  chief guest turns out to be him...);
+- ending_type: forgiveness, a lesson taught, the wife standing by him, he walks away, etc.
+Titles: one long, curiosity-driven Hindi line that tells the twist, like "भिखारी समझकर जिस बुढ़िया को खिलाया खाना,
+वही निकली करोड़पति की मालकिन!" or "जिसे निकम्मा कहकर घर से निकाला, वही निकला अरबों की कंपनी का मालिक!".""",
+}
 
 SYSTEM = "You are the head writer of an Indian animated drama channel. Reply with ONE JSON object and nothing else."
 
+LINE_RULES = """Each line is either NARRATION or DIALOGUE:
+- narration: {{"speaker": "narrator", "text": "...", "focus": "slug of the character the picture shows meanwhile",
+  "emotion": "that character's face", "action": "that character's gesture"}}
+- dialogue: {{"speaker": "slug (a character present in the scene)", "text": "...", "emotion": "...", "action": "..."}}
+text = what is SAID aloud, natural spoken Hindi (Devanagari, no stage directions, no quotes), at most ~25 words.
+emotion = one of {emotions}; action = one of {actions}.
+About 60–70% of all words are narration; the scene's first line is usually narration. Dialogue lines are short and
+sharp. Never put two characters' words in one line.
+SHOW WHAT THE NARRATOR SAYS: the picture must match the words. When narration says someone comes in, add
+"enters": ["slug"] to that line (they must be in the scene's cast) and make them the focus with the matching action
+(walk, bow, give_object, namaste...); when someone leaves, add "exits": ["slug"]. A character who enters must not
+speak before that line. Use helper characters (assistant, waiter, guests...) from the cast list when the story needs
+someone to arrive, serve or announce."""
 
-def premise(n: int, target_s: int, brief: str, cast: str, recent: str, banned: str) -> str:
+
+def _format(fmt: str) -> str:
+    return FORMAT_BRIEFS.get(fmt, "")
+
+
+def premise(
+    n: int, target_s: int, brief: str, cast: str, recent: str, banned: str, fmt: str = "family"
+) -> str:
+    axes = ('"sub_type": "", "true_identity": "", "bullies": "", "setting": "", "reveal_device": "", '
+            if fmt == "hidden_identity" else "")  # fmt: skip
+    rotate = "" if fmt == "hidden_identity" else f"Rotate genres: {', '.join(GENRES)}."
     return f"""{STYLE}
 {RULES}
+{_format(fmt)}
 
-Propose {n} DIFFERENT premises for an episode of about {target_s} seconds. Rotate genres: {", ".join(GENRES)}.
+Propose {n} DIFFERENT premises for an episode of about {target_s} seconds. {rotate}
 {f"My direction for this episode: {brief}" if brief else ""}
 
 Recurring cast you may use (prefer them; continuity across episodes is good):
@@ -34,19 +100,20 @@ Recent episodes (do NOT repeat their premise, conflict, twist or ending):
 {banned}
 
 FORMAT: {{"premises": [{{"title": "Hindi title (Devanagari)", "title_en": "...", "genre": "...",
-"hook": "the first-20-seconds hook, one sentence (English)", "logline": "2-3 sentences (English)",
+"hook": "the first-15-seconds hook, one sentence (English)", "logline": "2-3 sentences (English)",
 "premise_type": "short label", "core_conflict": "short label", "twist_type": "short label",
-"ending_type": "short label", "moral": "one line (English)", "cast": ["slug", ...]}}]}}"""
+"ending_type": "short label", {axes}"moral": "one line (English)", "cast": ["slug", ...]}}]}}"""
 
 
-def outline(premise: dict, target_s: int, cast: str, locations: str, bible: str) -> str:
+def outline(premise: dict, target_s: int, cast: str, locations: str, bible: str, fmt: str = "family") -> str:
     return f"""{STYLE}
 {RULES}
+{_format(fmt)}
 
 Premise: {premise}
 
 Write the outline for a {target_s}-second episode: beats whose seconds add up to {target_s}. Very short episodes
-(under 60 s) need only 2–4 beats: hook, turn, resolution with the moral.
+(under 60 s) need only 2–4 beats: hook, turn, payoff with the moral.
 Use only these characters (slugs): {cast}
 Use only these locations (slugs): {locations}
 Series bible (refer to past events where natural): {bible or "(new series)"}
@@ -56,29 +123,41 @@ FORMAT: {{"title": "Hindi title", "title_en": "...", "beats": [{{"name": "hook|s
 
 
 def screenplay(premise: dict, outline: dict, target_s: int, cast: str, locations: str, emotions: str,
-               actions: str) -> str:  # fmt: skip
-    words = max(20, int(target_s * 2.1))
+               actions: str, fmt: str = "family", part: dict | None = None) -> str:  # fmt: skip
+    """`part` (long episodes): {"n", "of", "beats", "seconds", "so_far"} — write only those beats' scenes."""
+    words = max(20, int((part["seconds"] if part else target_s) * 2.1))
+    axes = ('"sub_type": "", "true_identity": "", "bullies": "", "setting": "", "reveal_device": "", '
+            if fmt == "hidden_identity" else "")  # fmt: skip
     return f"""{STYLE}
 {RULES}
+{_format(fmt)}
 
 Premise: {premise}
 Outline: {outline}
 
-Write the screenplay. About {words} spoken Hindi words in total (≈2.1 words/second) so it runs ~{target_s} s.
-Group lines into scenes; a scene is one location and time of day with 1–4 characters present.
+{_part_text(part, words) if part else f"Write the screenplay. About {words} spoken Hindi words in total (≈2.1 words/second) so it runs ~{target_s} s."}
+Group lines into scenes; a scene is one location and time of day with 1–4 characters present on screen
+(the narrator is a voice, never in the cast).
 Characters (slug: description): {cast}
 Locations (slug): {locations}
-Each line: speaker = a character slug present in the scene; text = what they SAY in natural spoken Hindi
-(Devanagari, no stage directions, no quotes, at most ~25 words); emotion = one of {emotions};
-action = one of {actions} (the body gesture while speaking).
-No narrator: everything is told through dialogue. The last scene states the moral in a character's words.
+{LINE_RULES.format(emotions=emotions, actions=actions)}
+The narrator states the moral at the end.
 
 Also give the story fingerprint (short English labels) for the originality registry.
 
 FORMAT: {{"title": "Hindi title", "title_en": "...", "scenes": [{{"location": "slug", "time": "morning|noon|evening|night",
-"cast": ["slug"], "lines": [{{"speaker": "slug", "text": "...", "emotion": "...", "action": "..."}}]}}],
+"cast": ["slug"], "lines": [{{"speaker": "narrator", "focus": "slug", "text": "...", "emotion": "...", "action": "..."}},
+{{"speaker": "slug", "text": "...", "emotion": "...", "action": "..."}}]}}],
 "fingerprint": {{"premise_type": "", "core_conflict": "", "protagonist": "", "antagonist": "", "settings": [""],
-"twist_type": "", "ending_type": "", "moral": "", "characters": [""]}}}}"""
+"twist_type": "", "ending_type": "", {axes}"moral": "", "characters": [""]}}}}"""
+
+
+def _part_text(part: dict, words: int) -> str:
+    return f"""This is a LONG episode written in parts. Write ONLY part {part["n"]} of {part["of"]}: the scenes for these
+outline beats: {part["beats"]}
+About {words} spoken Hindi words for this part (≈2.1 words/second, ~{part["seconds"]} s).
+{"Story so far (do not repeat it; continue from here): " + part["so_far"] if part["so_far"] else "This is the opening part."}
+{"This is the LAST part: end with the payoff and the narrator's moral." if part["n"] == part["of"] else "Do NOT end the story; end this part on a cliffhanger line."}"""
 
 
 def fix(errors: list[str]) -> str:
@@ -86,29 +165,33 @@ def fix(errors: list[str]) -> str:
 
 
 def judge(screenplay: dict, target_s: int) -> str:
-    return f"""You are a strict script editor for a Hindi animated drama channel.
+    return f"""You are a strict script editor for a narrated Hindi animated drama channel.
 {RULES}
-Score this ~{target_s}-second screenplay 1–10 on: hook, emotional_arc, twist, originality, dialogue (natural spoken
-Hindi, NOT bookish; flag any shuddh/formal line), moral, pacing, content_rules (10 = fully compliant).
+Score this ~{target_s}-second screenplay 1–10 on: hook, emotional_arc, twist, originality, narration (a strong,
+gripping storyteller voice carrying most of the story; natural spoken Hindi, NOT bookish), dialogue (few, sharp,
+natural lines; flag any shuddh/formal line), moral, pacing, content_rules (10 = fully compliant).
 List the indexes (0-based) of scenes that need a rewrite and say why.
 
 Screenplay: {screenplay}
 
-FORMAT: {{"scores": {{"hook": 0, "emotional_arc": 0, "twist": 0, "originality": 0, "dialogue": 0, "moral": 0,
-"pacing": 0, "content_rules": 0}}, "weak_scenes": [{{"index": 0, "why": "..."}}], "notes": "..."}}"""
+FORMAT: {{"scores": {{"hook": 0, "emotional_arc": 0, "twist": 0, "originality": 0, "narration": 0, "dialogue": 0,
+"moral": 0, "pacing": 0, "content_rules": 0}}, "weak_scenes": [{{"index": 0, "why": "..."}}], "notes": "..."}}"""
 
 
-def rewrite_scene(screenplay: dict, index: int, note: str, emotions: str, actions: str) -> str:
+def rewrite_scene(
+    screenplay: dict, index: int, note: str, emotions: str, actions: str, locations: str = ""
+) -> str:
     return f"""{STYLE}
 {RULES}
 Rewrite scene {index} (0-based) of this screenplay. Keep the same location, time, cast and story function.
 Note: {note}
-Emotions allowed: {emotions}. Actions allowed: {actions}.
+{f"Locations (use only these slugs): {locations}" if locations else ""}
+{LINE_RULES.format(emotions=emotions, actions=actions)}
 
 Screenplay: {screenplay}
 
-FORMAT: {{"location": "slug", "time": "...", "cast": ["slug"], "lines": [{{"speaker": "slug", "text": "...",
-"emotion": "...", "action": "..."}}]}}"""
+FORMAT: {{"location": "slug", "time": "...", "cast": ["slug"], "lines": [{{"speaker": "narrator|slug", "focus": "slug (narration only)",
+"text": "...", "emotion": "...", "action": "..."}}]}}"""
 
 
 def scene_json(scene: dict, lines: list[dict], suggested: dict, poses: str, expressions: str, props: str,
@@ -125,6 +208,12 @@ Rules:
   and the last line ends before duration_ms. Keep the line order.
 - Camera: open wide (optionally push_in), then medium/closeup on the speaker for important lines and a reaction
   shot on the listener for emotional beats; don't cut more often than every ~2.5 s.
+- Entrances/exits in the draft (cast "enter"/"enter_at", moves to x below 0 or above 1) follow the screenplay:
+  keep them.
+- speaker "narrator" is the storyteller's voice: never in the cast, no look_at, nobody's lips move. While the
+  narrator speaks, the picture shows the line's focus character acting it out: add a pose event
+  {{"t": ..., "pose": {{"char": focus, "pose": ..., "expression": ...}}}} and frame the focus (wide/push_in to set a
+  scene, medium or closeup for feelings, reaction for a listener's hurt or shock).
 - Poses: {poses}. Expressions: {expressions}. Props (optional, only these): {props}.
 - x is 0..1 across the location; speakers face each other.
 - End with a "fade" transition about 400 ms before the end.

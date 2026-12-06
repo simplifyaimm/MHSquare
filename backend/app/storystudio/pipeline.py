@@ -24,7 +24,7 @@ from app.services import routing
 from app.services.generation import renderer
 from app.services.planner import extract_json
 from app.services.storage import get_storage
-from app.storystudio import audio, originality, scene_check
+from app.storystudio import audio, casting, originality, scene_check
 from app.storystudio import prompts as PR
 from app.storystudio.models import (
     STAGES,
@@ -142,6 +142,14 @@ def locations_of(db: Session, channel: str) -> list[StoryLocation]:
     )
 
 
+NARRATOR = PR.NARRATOR
+
+
+def fmt_of(st: Story) -> str:
+    """The story's series format (originality.FORMATS); stories made before formats existed are "family"."""
+    return (st.meta or {}).get("format", "family")
+
+
 def _cast_text(chars: list[StoryCharacter]) -> str:
     return "\n".join(
         f"- {c.slug}: {c.name}, {c.traits.get('gender')} {c.traits.get('age')}; {c.bible.get('personality', '')}"
@@ -152,7 +160,8 @@ def _cast_text(chars: list[StoryCharacter]) -> str:
 def _past(db: Session, st: Story) -> list[dict]:
     rows = db.scalars(select(Story).where(Story.channel == st.channel, Story.finished.is_(True), Story.id != st.id)
                       .order_by(Story.updated_at.desc()).limit(originality.RECENT))  # fmt: skip
-    return [{**r.fingerprint, "title": r.title, "logline": r.premise.get("logline", "")} for r in rows]
+    return [{**r.fingerprint, "title": r.title, "logline": r.premise.get("logline", ""), "format": fmt_of(r)}
+            for r in rows]  # fmt: skip
 
 
 def _record(st: Story, stage: str, cost: float) -> None:
@@ -201,15 +210,20 @@ def run_premise(db: Session, st: Story) -> None:
     past = _past(db, st)
     recent = "\n".join(f"- {p['title']}: {p.get('logline', '')} [twist: {p.get('twist_type')}, ending: "
                        f"{p.get('ending_type')}]" for p in past[:12])  # fmt: skip
-    banned = "Overused formulas (avoid unless the angle is genuinely new): " + "; ".join(
-        f["about"] for f in originality.FORMULAS
+    fmt = fmt_of(st)
+    allowed = originality.FORMATS.get(fmt, originality.FORMATS["family"])["allows"]
+    overused = [f["about"] for f in originality.FORMULAS if f["id"] not in allowed]
+    banned = (
+        ("Overused formulas (avoid unless the angle is genuinely new): " + "; ".join(overused))
+        if overused
+        else ""
     )
     n = 6 if st.target_s <= 90 else 10
-    data = _llm(db, st, "premise", PR.premise(n, st.target_s, st.brief, _cast_text(chars), recent, banned),
+    data = _llm(db, st, "premise", PR.premise(n, st.target_s, st.brief, _cast_text(chars), recent, banned, fmt),
                 validate=lambda d: [] if d.get("premises") else ["no premises"])  # fmt: skip
     out = []
     for p in data["premises"][:10]:
-        p["originality"] = originality.check(p, past)
+        p["originality"] = originality.check(p, past, fmt=fmt)
         out.append(p)
     st.premises = out
 
@@ -238,7 +252,7 @@ def run_outline(db: Session, st: Story) -> None:
         return errs or ([] if d.get("beats") else ["no beats"])
 
     st.outline = _llm(db, st, "outline", PR.outline(st.premise, st.target_s, _cast_text(chars), ", ".join(sorted(lslugs)),
-                                                    bible), validate=valid)  # fmt: skip
+                                                    bible, fmt_of(st)), validate=valid)  # fmt: skip
     st.title = st.outline.get("title") or st.title
 
 
@@ -267,8 +281,18 @@ def _scene_errors(sc: dict, i: int, slugs, lslugs, emotions, actions) -> list[st
     if not sc.get("lines"):
         errs.append(f"scene {i}: no lines")
     for j, ln in enumerate(sc.get("lines") or []):
-        if ln.get("speaker") not in cast:
-            errs.append(f"scene {i} line {j}: speaker {ln.get('speaker')!r} is not in the scene's cast")
+        if ln.get("speaker") == NARRATOR:
+            if ln.get("focus") and ln["focus"] not in cast:
+                errs.append(f"scene {i} line {j}: focus {ln['focus']!r} is not in the scene's cast")
+        elif ln.get("speaker") not in cast:
+            errs.append(f"scene {i} line {j}: speaker {ln.get('speaker')!r} is not in the scene's cast "
+                        f"(use \"narrator\" for narration)")  # fmt: skip
+        for k in ("enters", "exits"):
+            errs += [
+                f"scene {i} line {j}: {k} {c!r} is not in the scene's cast"
+                for c in ln.get(k) or []
+                if c not in cast
+            ]
         if not str(ln.get("text", "")).strip():
             errs.append(f"scene {i} line {j}: empty text")
         if ln.get("emotion") not in emotions:
@@ -282,10 +306,23 @@ def run_screenplay(db: Session, st: Story) -> None:
     chars, locs = cast_of(db, st.channel), locations_of(db, st.channel)
     slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
     emotions, actions = _enum("expression"), _enum("pose")
-    sp = _llm(db, st, "screenplay",
-              PR.screenplay(st.premise, st.outline, st.target_s, _cast_text(chars), ", ".join(sorted(lslugs)),
-                            ", ".join(emotions), ", ".join(actions)),
-              max_tokens=16000, validate=lambda d: _screenplay_errors(d, slugs, lslugs, emotions, actions))  # fmt: skip
+
+    def write(part: dict | None) -> dict:
+        return _llm(db, st, "screenplay",
+                    PR.screenplay(st.premise, st.outline, st.target_s, _cast_text(chars), ", ".join(sorted(lslugs)),
+                                  ", ".join(emotions), ", ".join(actions), fmt_of(st), part),
+                    max_tokens=16000, validate=lambda d: _screenplay_errors(d, slugs, lslugs, emotions, actions))  # fmt: skip
+
+    parts = _parts(st.outline.get("beats") or [], st.target_s)
+    if len(parts) <= 1:
+        sp = write(None)
+    else:  # long episodes: one call per few minutes of story, each continuing the last
+        sp = {}
+        for n, (beats, secs) in enumerate(parts, 1):
+            so_far = _so_far(sp)
+            piece = write({"n": n, "of": len(parts), "beats": beats, "seconds": secs, "so_far": so_far})
+            sp = {**piece, "scenes": [*sp.get("scenes", []), *piece.get("scenes", [])],
+                  "title": sp.get("title") or piece.get("title"), "title_en": sp.get("title_en") or piece.get("title_en")}  # fmt: skip
     judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s), temperature=0.2,
                  validate=lambda d: [] if isinstance(d.get("scores"), dict) else ["missing scores"])  # fmt: skip
     rewrites = 0
@@ -294,8 +331,13 @@ def run_screenplay(db: Session, st: Story) -> None:
             i = w.get("index")
             if not isinstance(i, int) or not 0 <= i < len(sp["scenes"]) or rewrites >= 3:
                 continue
-            new = _llm(db, st, "screenplay", PR.rewrite_scene(sp, i, w.get("why", ""), ", ".join(emotions), ", ".join(actions)),
-                       validate=lambda d, i=i: _scene_errors(d, i, slugs, lslugs, emotions, actions))  # fmt: skip
+            try:
+                new = _llm(db, st, "screenplay", PR.rewrite_scene(sp, i, w.get("why", ""), ", ".join(emotions), ", ".join(actions),
+                                                                  ", ".join(sorted(lslugs))),
+                           validate=lambda d, i=i: _scene_errors(d, i, slugs, lslugs, emotions, actions))  # fmt: skip
+            except ValueError:  # a rewrite that stays invalid keeps the (valid) original scene
+                log.warning("story %s: rewrite of scene %s stayed invalid; kept the original", st.id, i)
+                continue
             sp["scenes"][i] = new
             rewrites += 1
         if rewrites:
@@ -304,8 +346,48 @@ def run_screenplay(db: Session, st: Story) -> None:
     judge["rewrites"] = rewrites
     st.screenplay, st.judge = sp, judge
     st.title = sp.get("title") or st.title
-    st.fingerprint = {**(sp.get("fingerprint") or {}), "logline": st.premise.get("logline", "")}
+    st.fingerprint = {
+        **(sp.get("fingerprint") or {}),
+        "logline": st.premise.get("logline", ""),
+        "format": fmt_of(st),
+    }
     sync_lines(db, st)
+
+
+PART_S = 240  # a screenplay part: ~4 minutes of story (≈500 Hindi words) fits one reply comfortably
+
+
+def _parts(beats: list[dict], target_s: int) -> list[tuple[list[dict], int]]:
+    """Group outline beats into parts of about PART_S seconds (one part for short episodes)."""
+    if target_s <= PART_S * 1.5 or len(beats) < 2:
+        return [(beats, target_s)]
+    out: list[tuple[list[dict], int]] = []
+    cur: list[dict] = []
+    secs = 0
+    for b in beats:
+        cur.append(b)
+        secs += int(b.get("seconds") or 0)
+        if secs >= PART_S:
+            out.append((cur, secs))
+            cur, secs = [], 0
+    if cur:
+        if out and secs < PART_S / 3:  # a short tail joins the last part
+            prev, ps = out.pop()
+            cur, secs = prev + cur, ps + secs
+        out.append((cur, secs))
+    return out
+
+
+def _so_far(sp: dict) -> str:
+    """A compact recap for the next part: every scene's place and who's in it, plus the last scene's lines."""
+    scenes = sp.get("scenes") or []
+    if not scenes:
+        return ""
+    recap = " | ".join(
+        f"scene {i + 1} at {s.get('location')}: {', '.join(s.get('cast', []))}" for i, s in enumerate(scenes)
+    )
+    last = " / ".join(f"{ln.get('speaker')}: {ln.get('text')}" for ln in scenes[-1].get("lines", []))
+    return f"{recap}. Last scene's lines: {last}"[:6000]
 
 
 def sync_lines(db: Session, st: Story) -> None:
@@ -329,10 +411,13 @@ def sync_lines(db: Session, st: Story) -> None:
 # ------------------------------------------------------------------ voice
 
 
-def voice_of(c: StoryCharacter) -> VoiceRef:
-    v = c.voice or {}
+def voice_of(c: StoryCharacter | None, channel: str = "story") -> VoiceRef:
+    """A character's voice; None = the narrator (the channel's narrator voice)."""
+    v = casting.narrator_voice(channel) if c is None else (c.voice or {})
     if not v.get("speaker"):
-        raise TtsError("needs_edit", f"{c.name} has no voice yet — cast one in the Cast tab")
+        raise TtsError(
+            "needs_edit", f"{c.name if c else 'The narrator'} has no voice yet — cast one in the Cast tab"
+        )
     return VoiceRef(
         v.get("provider", "sarvam"),
         v["speaker"],
@@ -380,9 +465,9 @@ def run_voice(db: Session, st: Story, only: list[str] | None = None) -> None:
             continue
         try:
             c = chars.get(ln.speaker)
-            if c is None:
+            if c is None and ln.speaker != NARRATOR:
                 raise TtsError("needs_edit", f"unknown speaker {ln.speaker}")
-            voice = voice_of(c)
+            voice = voice_of(c, st.channel)
             ck = cache_key(voice, st.language, ln.text)
             if ln.status == "done" and ln.cache_key == ck and not only:
                 continue
@@ -431,7 +516,8 @@ def frame_speakers(scene: dict) -> dict:
     for ev in tl:
         if "camera" in ev:
             cur = ev["camera"]
-        elif "line" in ev and cur.get("shot") in SINGLE and cur.get("target") != ev["speaker"]:
+        elif ("line" in ev and ev["speaker"] != NARRATOR and cur.get("shot") in SINGLE
+              and cur.get("target") != ev["speaker"]):  # fmt: skip
             recent = next((e for e in reversed(out) if "camera" in e and ev["t"] - e["t"] < 1200), None)
             if recent is not None:
                 recent["camera"] = {**recent["camera"], "target": ev["speaker"], "shot": "medium"}
@@ -464,6 +550,13 @@ def auto_scene(i: int, sc: dict, lines: list[StoryLine], poses: list[str], expre
         if prev is not None:
             t += TURN_MS if ln.speaker != prev else GAP_MS
         strong = ln.emotion in ("sad", "angry", "shocked", "crying", "worried", "laughing")
+        _entrances(_spec(sc, ln), entries, tl, t)
+        if ln.speaker == NARRATOR:
+            t, last_cam = _narrate(
+                tl, ln, _spec(sc, ln), cast, opening, t, last_cam, k, strong, poses, expressions
+            )
+            prev = ln.speaker
+            continue
         if k and t - last_cam >= 2500:
             shot = "closeup" if strong else ("medium" if n == 1 or k % 3 else opening)
             tl.append({"t": max(0, t - 150), "camera": {"shot": shot, "target": ln.speaker}})
@@ -485,6 +578,62 @@ def auto_scene(i: int, sc: dict, lines: list[StoryLine], poses: list[str], expre
     scene = {"scene_id": f"s{i + 1:02d}", "location": {"asset": sc["location"], "time": sc["time"]},
              "duration_ms": dur, "cast": entries, "props": [], "timeline": tl}  # fmt: skip
     return frame_speakers(scene)
+
+
+def _entrances(spec: dict, entries: list[dict], tl: list[dict], t: int) -> None:
+    """The screenplay says who walks in / out on a line: stage it (off-stage until then, walking in from the
+    nearer side; an exit walks off the nearer side)."""
+    by = {e["char"]: e for e in entries}
+    for c in spec.get("enters") or []:
+        e = by.get(c)
+        if e and "enter_at" not in e:
+            e["enter"], e["enter_at"] = ("left" if e["x"] < 0.5 else "right"), max(0, t - 300)
+    for c in spec.get("exits") or []:
+        e = by.get(c)
+        if e:
+            tl.append({"t": t + 400, "move": {"char": c, "to_x": -0.15 if e["x"] < 0.5 else 1.15, "walk": True,
+                                              "duration": 2400}})  # fmt: skip
+
+
+def keep_staging(scene: dict, draft: dict) -> dict:
+    """The LLM director may drop entrances/exits the screenplay asked for: put the draft's back."""
+    mine = {e["char"]: e for e in scene.get("cast", [])}
+    for e in draft["cast"]:
+        if "enter_at" in e and e["char"] in mine and "enter_at" not in mine[e["char"]]:
+            mine[e["char"]].update(enter=e["enter"], enter_at=e["enter_at"])
+    movers = {ev["move"]["char"] for ev in scene.get("timeline", []) if "move" in ev}
+    for ev in draft["timeline"]:
+        if "move" in ev and not 0 <= ev["move"]["to_x"] <= 1 and ev["move"]["char"] not in movers:
+            scene["timeline"].append(ev)
+    scene["timeline"].sort(key=lambda e: e["t"])
+    return scene
+
+
+def _spec(sc: dict, ln: StoryLine) -> dict:
+    """The screenplay entry for a line (narration lines carry their `focus` there)."""
+    src = sc.get("lines") or []
+    return src[ln.index] if ln.index < len(src) else {}
+
+
+def _narrate(tl: list[dict], ln: StoryLine, spec: dict, cast: list[str], opening: str, t: int, last_cam: int, k: int,
+             strong: bool, poses: list[str], expressions: list[str]) -> tuple[int, int]:  # fmt: skip
+    """A narrator line: the voice plays over the focus character acting it out. Returns (t after the line, last cut)."""
+    focus = spec.get("focus") if spec.get("focus") in cast else cast[0]
+    if k and t - last_cam >= 2500:
+        shot = "closeup" if strong else ("medium" if k % 2 else opening)
+        tl.append({"t": max(0, t - 150), "camera": {"shot": shot, "target": focus,
+                                                    **({"move": "push_in", "duration": 2600} if shot != "closeup" else {})}})  # fmt: skip
+        last_cam = t
+    pose = ln.action if ln.action in poses else ("think" if not strong else "stand")
+    expr = ln.emotion if ln.emotion in expressions else "neutral"
+    tl.append({"t": t, "pose": {"char": focus, "pose": pose, "expression": expr}})
+    tl.append({"t": t, "line": ln.key, "speaker": NARRATOR})
+    others = [c for c in cast if c != focus]
+    if ln.duration_ms > 5200 and others:  # a long narration: show how the others take it, half-way through
+        mid = t + ln.duration_ms // 2
+        tl.append({"t": mid, "camera": {"shot": "reaction" if strong else opening, "target": others[0]}})
+        last_cam = mid
+    return t + ln.duration_ms, last_cam
 
 
 def scene_assets(db: Session, st: Story, scene: dict, lines: list[StoryLine]) -> dict:
@@ -511,11 +660,13 @@ def build_scene(
     if note or st.meta.get("llm_scenes", True):
         try:
             sj = _llm(db, st, "scenes",
-                      PR.scene_json(sc, [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text} for ln in lines],
+                      PR.scene_json(sc, [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text,
+                                         **({"focus": _spec(sc, ln).get("focus")} if ln.speaker == NARRATOR else {})}
+                                        for ln in lines],
                                     draft, ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note),
                       temperature=0.4,
                       validate=lambda d: scene_check.check_scene(d, characters=chars, locations=locs, lines=durs))  # fmt: skip
-            scene, source = frame_speakers(sj), "llm"
+            scene, source = frame_speakers(keep_staging(sj, draft)), "llm"
         except Paused:
             raise
         except Exception as e:  # noqa: BLE001 - the deterministic director always works
@@ -705,8 +856,12 @@ def estimate_usd(db: Session, st: Story, stage: str) -> float:
         lines = db.scalars(
             select(StoryLine).where(StoryLine.story_id == st.id, StoryLine.status != "done")
         ).all()
-        return round(sum(sarvam.cost_usd(len(ln.text), (chars[ln.speaker].voice or {}).get("model", sarvam.DEFAULT_MODEL))
-                         for ln in lines if ln.speaker in chars), 4)  # fmt: skip
+        narr = casting.narrator_voice(st.channel)
+        model = {**{s: (c.voice or {}).get("model", sarvam.DEFAULT_MODEL) for s, c in chars.items()},
+                 NARRATOR: narr.get("model", sarvam.DEFAULT_MODEL)}  # fmt: skip
+        return round(
+            sum(sarvam.cost_usd(len(ln.text), model[ln.speaker]) for ln in lines if ln.speaker in model), 4
+        )
     per_min = st.target_s / 60
     return round({"premise": 0.08, "outline": 0.06, "screenplay": 0.15 * max(1, per_min) + 0.1,
                   "scenes": 0.04 * max(1, per_min * 2), "final": 0.0}.get(stage, 0.0), 2)  # fmt: skip
