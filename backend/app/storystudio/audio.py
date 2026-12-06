@@ -23,10 +23,20 @@ def _ffmpeg(*args: str) -> None:
 
 
 def normalise(src: Path, dst: Path) -> None:
-    """24 kHz mono, leading/trailing silence trimmed, loudness-matched (-18 LUFS per line)."""
+    """24 kHz mono, leading/trailing silence trimmed, loudness-matched (-18 LUFS per line).
+    ffmpeg's reverse/trim graph occasionally trips an internal assertion: retry, then skip the trim."""
     trim = "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.05"
-    _ffmpeg("-i", str(src), "-af", f"{trim},areverse,{trim},areverse,loudnorm=I=-18:TP=-2:LRA=11",
-            "-ar", str(RATE), "-ac", "1", "-sample_fmt", "s16", str(dst))  # fmt: skip
+    out = ["-ar", str(RATE), "-ac", "1", "-sample_fmt", "s16", str(dst)]
+    graphs = [f"{trim},areverse,{trim},areverse,loudnorm=I=-18:TP=-2:LRA=11"] * 2 + [
+        "loudnorm=I=-18:TP=-2:LRA=11"
+    ]
+    for n, graph in enumerate(graphs):
+        try:
+            _ffmpeg("-i", str(src), "-af", graph, *out)
+            return
+        except RuntimeError:
+            if n == len(graphs) - 1:
+                raise
 
 
 def samples(wav_bytes: bytes) -> array.array:

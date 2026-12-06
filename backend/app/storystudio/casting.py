@@ -13,7 +13,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from app.llm.tts import VoiceRef, sarvam
+from app.llm.tts import TtsError, VoiceRef, sarvam
 from app.services.storage import get_storage
 from app.storystudio import audio
 
@@ -24,38 +24,36 @@ TEST_LINE = "अरे बेटा, ज़रा इधर आओ। आज म
 DEFAULTS: dict[tuple[str, str], dict] = {
     ("male", "adult"): {"model": "bulbul:v3", "speaker": "shubh", "settings": {"pace": 1.0}},
     ("female", "adult"): {"model": "bulbul:v3", "speaker": "priya", "settings": {"pace": 1.0}},
+    # measured 2026-12-06 (pitch survey): suhani 235 Hz / ashutosh 151 Hz sat too high for elders
     ("male", "elder"): {
-        "model": "bulbul:v3",
-        "speaker": "ashutosh",
-        "settings": {"pace": 0.88, "pitch": -0.1},
+        "model": "bulbul:v4-flash",
+        "speaker": "ashok_hi_character",
+        "settings": {"pace": 0.88, "pitch": -0.15},
     },
     ("female", "elder"): {
         "model": "bulbul:v3",
-        "speaker": "suhani",
-        "settings": {"pace": 0.88, "pitch": -0.08},
+        "speaker": "roopa",
+        "settings": {"pace": 0.88, "pitch": -0.1},
     },
     ("male", "teen"): {"model": "bulbul:v3", "speaker": "aayan", "settings": {"pace": 1.05}},
     ("female", "teen"): {"model": "bulbul:v3", "speaker": "ishita", "settings": {"pace": 1.05}},
-    ("male", "child"): {"model": "bulbul:v4-flash", "speaker": "kunal_hi_kids", "settings": {"pace": 1.05}},
+    # kunal_hi_kids measures 127 Hz (an adult man for kids' content); rohan lifted +0.3 sits ~230 Hz, a boy
+    ("male", "child"): {"model": "bulbul:v3", "speaker": "rohan", "settings": {"pace": 1.05, "pitch": 0.3}},
     ("female", "child"): {
         "model": "bulbul:v4-flash",
         "speaker": "chhavi_hi_kids",
-        "settings": {"pace": 1.05},
+        "settings": {"pace": 1.05, "pitch": 0.15},
     },
 }
 NARRATOR = {"model": "bulbul:v4-flash", "speaker": "simran_hi_narration", "settings": {"pace": 0.95}}
 ALTERNATES = {  # a second voice when two characters share a register
     ("male", "adult"): {"model": "bulbul:v3", "speaker": "rahul", "settings": {}},
     ("female", "adult"): {"model": "bulbul:v3", "speaker": "neha", "settings": {}},
-    ("male", "elder"): {
-        "model": "bulbul:v4-flash",
-        "speaker": "ashok_hi_character",
-        "settings": {"pace": 0.9},
-    },
+    ("male", "elder"): {"model": "bulbul:v3", "speaker": "ratan", "settings": {"pace": 0.88, "pitch": -0.05}},
     ("female", "elder"): {
         "model": "bulbul:v3",
-        "speaker": "roopa",
-        "settings": {"pace": 0.88, "pitch": -0.1},
+        "speaker": "suhani",
+        "settings": {"pace": 0.88, "pitch": -0.12},
     },
 }
 
@@ -87,17 +85,28 @@ def survey(speakers: list[tuple[str, str]] | None = None) -> tuple[dict, float]:
             k = f"{model}:{spk}"
             if k in data:
                 continue
-            res = prov.synthesize(TEST_LINE, VoiceRef("sarvam", spk, model), "hi-IN")
-            cost += res.cost_usd
-            raw, norm = Path(td) / "a.wav", Path(td) / "b.wav"
-            raw.write_bytes(res.audio)
-            audio.normalise(raw, norm)
-            f0 = audio.pitch_hz(audio.samples(norm.read_bytes()))
+            try:
+                res = prov.synthesize(TEST_LINE, VoiceRef("sarvam", spk, model), "hi-IN")
+                cost += res.cost_usd
+                raw, norm = Path(td) / "a.wav", Path(td) / "b.wav"
+                raw.write_bytes(res.audio)
+                audio.normalise(raw, norm)
+                f0 = audio.pitch_hz(audio.samples(norm.read_bytes()))
+            except TtsError as e:
+                if e.kind in ("auth", "quota"):
+                    raise
+                continue  # one odd voice doesn't stop the survey
+            except RuntimeError:
+                continue
             data[k] = {"f0": f0, "gender": "female" if f0 >= 165 else "male"}
-        out = Path(td) / "survey.json"
-        out.write_text(json.dumps(data, indent=1), "utf-8")
-        get_storage().put_file(SURVEY_KEY, out)
+            _save(data, Path(td))
     return data, cost
+
+
+def _save(data: dict, td: Path) -> None:
+    out = td / "survey.json"
+    out.write_text(json.dumps(data, indent=1), "utf-8")
+    get_storage().put_file(SURVEY_KEY, out)
 
 
 def auto_cast(chars: list[dict]) -> dict[str, dict]:
