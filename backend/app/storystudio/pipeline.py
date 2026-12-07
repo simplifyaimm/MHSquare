@@ -917,7 +917,7 @@ def assemble(db: Session, st: Story, quality: str) -> str:
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "episode.mp4"
         if any(joins):
-            dissolve_join([_path(k) for k in keys], [r.scene_json["duration_ms"] for r in rows], joins, out)
+            dissolve_join([_path(k) for k in keys], [_duration_ms(_path(k)) for k in keys], joins, out)
         else:
             lst = Path(td) / "list.txt"
             lst.write_text("".join(f"file '{_path(k)}'\n" for k in keys), "utf-8")
@@ -936,23 +936,56 @@ def assemble(db: Session, st: Story, quality: str) -> str:
     return key
 
 
+def _duration_ms(p: Path) -> int:
+    """A rendered file's real length (a few ms off the scene's duration_ms after frame rounding)."""
+    import subprocess
+
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)]
+    r = subprocess.run(cmd, capture_output=True, text=True, check=True)  # noqa: S603
+    return int(float(r.stdout.strip()) * 1000)
+
+
 def dissolve_join(paths: list[Path], durs_ms: list[int], joins: list[int], out: Path) -> None:
-    """Join scene videos with dissolves (video xfade + audio acrossfade), then normalise loudness."""
-    inputs, fv, fa = [], [], []
-    v, a, length = "[0:v]", "[0:a]", durs_ms[0]
-    for p in paths:
-        inputs += ["-i", str(p)]
-    for k in range(1, len(paths)):
-        j = max(1, joins[k])
-        fv.append(
-            f"{v}[{k}:v]xfade=transition=fade:duration={j / 1000:.3f}:offset={(length - j) / 1000:.3f}[v{k}]"
-        )
-        fa.append(f"{a}[{k}:a]acrossfade=d={j / 1000:.3f}:c1=tri:c2=tri[a{k}]")
-        v, a, length = f"[v{k}]", f"[a{k}]", length + durs_ms[k] - j
-    fa.append(f"{a}loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
-    audio._ffmpeg(*inputs, "-filter_complex", ";".join(fv + fa), "-map", v, "-map", "[aout]",
-                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
-                  "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(out))  # fmt: skip
+    """Join scene videos with dissolves, piece by piece so memory stays flat for a 20-minute episode: each scene's
+    body (without the overlaps) and each short dissolve are encoded on their own and concatenated; the audio is
+    cross-faded in one light audio-only pass, loudness-normalised, and muxed."""
+    n = len(paths)
+    joins = [0, *[max(1, j) for j in joins[1:]]] + [0]  # joins[k]: into scene k; a 0 after the last scene
+    venc = ("-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-r", "30")
+    with tempfile.TemporaryDirectory() as td:
+        pieces = []
+        for k in range(n):
+            if k:
+                j = joins[k]
+                tr = Path(td) / f"t{k:02d}.mp4"
+                audio._ffmpeg("-ss", f"{(durs_ms[k - 1] - j) / 1000:.3f}", "-t", f"{j / 1000:.3f}", "-i", str(paths[k - 1]),
+                              "-t", f"{j / 1000:.3f}", "-i", str(paths[k]), "-filter_complex",
+                              f"[0:v]setpts=PTS-STARTPTS,format=yuv420p,fps=30[a];[1:v]setpts=PTS-STARTPTS,format=yuv420p,fps=30[b];"
+                              f"[a][b]xfade=transition=fade:duration={j / 1000:.3f}:offset=0[v]",
+                              "-map", "[v]", *venc, str(tr))  # fmt: skip
+                pieces.append(tr)
+            a, b = joins[k], durs_ms[k] - joins[k + 1]
+            body = Path(td) / f"b{k:02d}.mp4"
+            audio._ffmpeg(
+                "-ss", f"{a / 1000:.3f}", "-t", f"{(b - a) / 1000:.3f}", "-i", str(paths[k]), *venc, str(body)
+            )
+            pieces.append(body)
+        lst = Path(td) / "pieces.txt"
+        lst.write_text("".join(f"file '{p}'\n" for p in pieces), "utf-8")
+        video = Path(td) / "video.mp4"
+        audio._ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(video))
+        inputs, fa, a = [], [], "[0:a]"
+        for p in paths:
+            inputs += ["-i", str(p)]
+        for k in range(1, n):
+            fa.append(f"{a}[{k}:a]acrossfade=d={joins[k] / 1000:.3f}:c1=tri:c2=tri[a{k}]")
+            a = f"[a{k}]"
+        fa.append(f"{a}loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
+        sound = Path(td) / "sound.m4a"
+        audio._ffmpeg(*inputs, "-filter_complex", ";".join(fa), "-map", "[aout]", "-vn",
+                      "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(sound))  # fmt: skip
+        audio._ffmpeg("-i", str(video), "-i", str(sound), "-map", "0:v", "-map", "1:a", "-c", "copy", "-shortest",
+                      "-movflags", "+faststart", str(out))  # fmt: skip
 
 
 def _ts(ms: int) -> str:
