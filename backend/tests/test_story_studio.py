@@ -810,3 +810,102 @@ def test_budget_can_be_raised_for_one_episode(api):
     assert r.status_code == 200 and r.json()["budget_usd"] == 5
     assert api.put(f"/api/story/stories/{sid}/budget", json={"budget_usd": 0}).status_code == 422
     assert api.get(f"/api/story/stories/{sid}").json()["brief"] == "b"  # nothing else changes
+
+
+def test_backdrop_letterbox_bars_are_trimmed():
+    from PIL import Image, ImageDraw
+
+    from app.storystudio import backdrops
+
+    im = Image.new("RGB", (420, 180), (230, 220, 200))
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, 419, 14), fill=(12, 12, 12))
+    d.rectangle((0, 166, 419, 179), fill=(10, 10, 10))
+    d.rectangle((150, 60, 260, 150), fill=(40, 60, 160))  # a dark-ish thing on the set stays
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    out = Image.open(io.BytesIO(backdrops.trim_bars(buf.getvalue())))
+    assert out.width == 420 and 140 <= out.height <= 152
+    assert min(out.convert("L").getpixel((5, 0)), out.convert("L").getpixel((5, out.height - 1))) > 100
+    clean = io.BytesIO()
+    Image.new("RGB", (420, 180), (230, 220, 200)).save(clean, "PNG")
+    assert backdrops.trim_bars(clean.getvalue()) == clean.getvalue()
+
+
+def test_hand_point_finds_the_outstretched_hand():
+    from PIL import Image, ImageDraw
+
+    from app.storystudio import sprites as SP
+
+    im = Image.new("RGBA", (200, 400), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rectangle((40, 20, 100, 390), fill=(200, 100, 80, 255))  # the body
+    d.rectangle((100, 170, 190, 185), fill=(220, 170, 140, 255))  # an arm held out to the right
+    hx, hy = SP.hand_point(im)
+    assert hx > 0.9 and 0.4 < hy < 0.48
+
+
+def test_director_must_describe_the_painted_props_it_places():
+    d = {
+        "scene_id": "s1",
+        "props": [{"asset": "white_car", "x": 0.3}, {"asset": "glass", "x": 0, "held_by": "a"}],
+        "visuals": [{"line": "l1", "show": ["the car"]}],
+        "new_props": {"glass": {"desc": "a glass of water"}},
+    }
+    errs = P.prop_errors(d, {"tea_stall"}, paint=True)
+    assert len(errs) == 1 and "white_car" in errs[0]
+    assert P.prop_errors(d, {"white_car"}, paint=True) == []
+    scene, visuals, new = P.director_parts(d)
+    assert "visuals" not in scene and "new_props" not in scene and visuals and "glass" in new
+    assert P.prop_errors({"props": [{"asset": "glass", "x": 0}], "new_props": {"glass": {"desc": "g"}}},
+                         {"chai_cup"}, paint=False)  # drawn stories: flat props only  # fmt: skip
+    assert P.prop_errors({"new_props": {"Bad Name": {"desc": "x"}}}, set(), paint=True)
+
+
+def test_new_props_join_the_library_and_are_drawn_once_within_budget(monkeypatch):
+    from app.storystudio import sprites as SP
+    from app.storystudio.models import StoryProp
+
+    db = get_sessionmaker()()
+    st = Story(channel="props-test", title="t", target_s=60, budget_usd=4, stages=P.initial_stages(),
+               meta={"art_style": P.ART_STYLE})  # fmt: skip
+    db.add(st)
+    db.flush()
+    lib = {p.slug: p for p in P.props_of(db, st.channel)}
+    P.add_props(db, st, {"white_car": {"desc": "a white sedan", "size": 9, "shape": "wide"},
+                         "unused": {"desc": "never placed"}}, {"white_car"}, lib)  # fmt: skip
+    rows = P.props_of(db, st.channel)
+    assert (
+        [p.slug for p in rows] == ["white_car"]
+        and rows[0].size == SP.PROP_SIZE[1]
+        and rows[0].shape == "wide"
+    )
+
+    class Art:
+        def __init__(self):
+            self.cost, self.calls = 0.0, []
+
+        def draw_prop(self, slug, desc, shape):
+            self.calls.append(slug)
+            self.cost += 0.04
+            return {"key": f"props/{slug}.webp", "w": 300, "h": 120, "ax": 0.5}
+
+    a = Art()
+    rows.append(StoryProp(channel=st.channel, slug="glass", desc="a glass", size=0.09, shape="tall", art={}))
+    out = SP.ensure_props(rows, a, budget_left=0.05, workers=1)
+    assert len(out) == 1 and a.cost <= 0.05  # only one fits
+    rows[0].art = out.get("white_car") or out.get("glass")
+    assets = SP.props_assets(rows, {"white_car", "glass"}, lambda k: b"img")
+    assert len(assets) == 1 and next(iter(assets.values()))["size"] in (2.5, 0.09)
+    db.rollback()
+    db.close()
+
+
+def test_painted_director_prompt_asks_to_show_what_is_said():
+    sc = {"location": "car_showroom", "time": "noon", "cast": ["a"], "lines": []}
+    painted = P.PR.scene_json(
+        sc, [], {}, "stand", "neutral", "chai_cup", "", library="white_car: a white sedan (size 0.75)"
+    )
+    assert "SHOW WHAT IS SAID" in painted and "white_car" in painted and "new_props" in painted
+    drawn = P.PR.scene_json(sc, [], {}, "stand", "neutral", "chai_cup", "")
+    assert "SHOW WHAT IS SAID" not in drawn and "only these): chai_cup" in drawn

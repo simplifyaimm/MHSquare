@@ -90,7 +90,8 @@
               "touch_feet",
               "give_object",
               "receive_object",
-              "think"
+              "think",
+              "phone_call"
             ]
           },
           "expression": {
@@ -127,30 +128,14 @@
     },
     "props": {
       "type": "array",
-      "maxItems": 8,
+      "maxItems": 16,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "asset": {
-            "enum": [
-              "chai_cup",
-              "kettle",
-              "phone",
-              "letter",
-              "money",
-              "suitcase",
-              "gift_box",
-              "plate",
-              "tiffin",
-              "diya",
-              "cake",
-              "chair",
-              "stool",
-              "charpai",
-              "bicycle",
-              "flowers"
-            ]
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,39}$"
           },
           "x": {
             "type": "number",
@@ -170,6 +155,29 @@
             "type": "number",
             "minimum": 0.3,
             "maximum": 3
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000
+          },
+          "from_x": {
+            "type": "number",
+            "minimum": -0.5,
+            "maximum": 1.5
+          },
+          "slide_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000
+          },
+          "flip": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -271,7 +279,8 @@
                   "touch_feet",
                   "give_object",
                   "receive_object",
-                  "think"
+                  "think",
+                  "phone_call"
                 ]
               },
               "expression": {
@@ -334,7 +343,8 @@
                       "touch_feet",
                       "give_object",
                       "receive_object",
-                      "think"
+                      "think",
+                      "phone_call"
                     ]
                   },
                   "expression": {
@@ -530,6 +540,24 @@
     "bedroom",
     "office"
   ],
+  "x-props": [
+    "chai_cup",
+    "kettle",
+    "phone",
+    "letter",
+    "money",
+    "suitcase",
+    "gift_box",
+    "plate",
+    "tiffin",
+    "diya",
+    "cake",
+    "chair",
+    "stool",
+    "charpai",
+    "bicycle",
+    "flowers"
+  ],
   "x-sprites": {
     "keys": [
       "stand",
@@ -547,6 +575,8 @@
       "bow",
       "happy",
       "give",
+      "sit",
+      "phone",
       "walk1",
       "walk2"
     ],
@@ -562,7 +592,9 @@
       "think": "think",
       "shocked": "shocked",
       "give_object": "give",
-      "receive_object": "give"
+      "receive_object": "give",
+      "sit": "sit",
+      "phone_call": "phone"
     },
     "expression": {
       "neutral": "stand",
@@ -638,6 +670,13 @@
         "talk",
         "stand"
       ],
+      "sit": [
+        "stand"
+      ],
+      "phone": [
+        "talk",
+        "stand"
+      ],
       "walk1": [
         "stand"
       ],
@@ -657,10 +696,13 @@
       "happy",
       "think",
       "namaste",
-      "give"
+      "give",
+      "sit",
+      "phone"
     ],
     "height": {
-      "bow": 0.84
+      "bow": 0.84,
+      "sit": 0.78
     }
   }
 }

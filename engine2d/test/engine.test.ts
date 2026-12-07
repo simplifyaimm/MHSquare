@@ -195,3 +195,29 @@ test("painted sets carry background extras: they idle, react to a crowd event, a
   const svg = sceneSvg(c, assets);
   assert.ok(svg.indexOf('id="ex0"') < svg.indexOf(`id="${scene.cast[0].char}"`), "extras are drawn behind the cast");
 });
+
+test("painted props: on the floor behind the cast, in a hand in front, shown in their time window, cars drive in", () => {
+  const { scene, assets } = sample();
+  const img = (w = 400, h = 300) => ({ src: "data:image/png;base64,AAAA", w, h, ax: 0.5 });
+  const who = scene.cast[0].char;
+  assets.characters[who] = { ...assets.characters[who], sprites: { stand: { ...img(400, 1100), hx: 0.9, hy: 0.55 } } };
+  assets.props = { car: { ...img(900, 400), size: 0.8 }, glass: { ...img(100, 160), size: 0.09 } };
+  scene.props = [
+    { asset: "car", x: 0.6, from: 1000, from_x: 1.3, slide_ms: 1000 },
+    { asset: "glass", x: 0, held_by: who, until: 1500 },
+    { asset: "chai_cup", x: 0.3 }, // not painted: the flat drawing as before
+  ];
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const f0 = frameAt(c, 500).props, f1 = frameAt(c, 1500).props, f2 = frameAt(c, 2500).props;
+  assert.equal(f0[0].show, false, "the car is not there before it arrives");
+  assert.ok(f1[0].show && f1[0].x > f2[0].x, "it slides in from the right");
+  assert.ok(Math.abs(f2[0].x - 0.6 * c.loc.worldW) < 1, "and stops at its place");
+  assert.ok(f0[1].show && !f1[1].show, "the glass is held until 1.5 s");
+  const cf = frameAt(c, 500).chars[who];
+  assert.ok(Math.abs(f0[1].x - cf.x) > 10 && f0[1].y < cf.y, "the glass is at the hand, not the feet");
+  assert.equal(f0[2].show, false, "an unpainted prop has no painted frame");
+  const svg = sceneSvg(c, assets);
+  assert.ok(svg.indexOf('id="pp0"') < svg.indexOf(`id="${who}"`), "floor props are behind the cast");
+  assert.ok(svg.indexOf('id="pp1"') > svg.indexOf(`id="${who}"`), "held props are in front");
+  assert.ok(svg.includes('id="prop2"'), "the flat chai cup is still drawn");
+});

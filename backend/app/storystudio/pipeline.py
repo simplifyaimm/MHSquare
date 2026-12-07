@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import shutil
 import tempfile
 import uuid
@@ -34,6 +35,7 @@ from app.storystudio.models import (
     StoryCharacter,
     StoryLine,
     StoryLocation,
+    StoryProp,
     StoryScene,
     TtsCache,
 )
@@ -800,7 +802,11 @@ def scene_assets(db: Session, st: Story, scene: dict, lines: list[StoryLine]) ->
     locs = {loc.slug: _loc_spec(loc, scene["location"].get("time", "noon"), paint) for loc in locations_of(db, st.channel)
             if loc.slug == scene["location"]["asset"]}  # fmt: skip
     starts = {ev["line"]: ev["t"] for ev in scene["timeline"] if "line" in ev}
-    return {"characters": chars, "locations": locs,
+    placed = {p["asset"] for p in scene.get("props", [])}
+    props = (
+        SP.props_assets(props_of(db, st.channel), placed, lambda k: _path(k).read_bytes()) if paint else {}
+    )
+    return {"characters": chars, "locations": locs, **({"props": props} if props else {}),
             "lines": {ln.key: {"start_ms": starts.get(ln.key, 0), "duration_ms": ln.duration_ms, "env": ln.env} for ln in lines},
             "subtitles": {ln.key: ln.text for ln in lines}}  # fmt: skip
 
@@ -814,16 +820,27 @@ def build_scene(
     durs = {ln.key: ln.duration_ms for ln in lines}
     draft = auto_scene(i, sc, lines, poses, expressions)
     source, scene, errs = "auto", draft, []
+    paint = painted(st)
+    library = {p.slug: p for p in props_of(db, st.channel)} if paint else {}
+    known = set(library) if paint else set(_props())
     if note or st.meta.get("llm_scenes", True):
         try:
             sj = _llm(db, st, "scenes",
                       PR.scene_json(sc, [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text,
                                          **({"focus": _spec(sc, ln).get("focus")} if ln.speaker == NARRATOR else {})}
                                         for ln in lines],
-                                    draft, ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note),
-                      temperature=0.4,
-                      validate=lambda d: scene_check.check_scene(d, characters=chars, locations=locs, lines=durs))  # fmt: skip
+                                    draft, ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note,
+                                    library=_library_text(library.values()) if paint else None),
+                      max_tokens=12000, temperature=0.4,
+                      validate=lambda d: scene_check.check_scene(director_parts(d)[0], characters=chars, locations=locs,
+                                                                 lines=durs) + prop_errors(d, known, paint))  # fmt: skip
+            sj, visuals, new = director_parts(sj)
             scene, source = frame_speakers(keep_staging(sj, draft)), "llm"
+            if paint:
+                add_props(db, st, new, {p["asset"] for p in scene.get("props", [])}, library)
+                meta = dict(st.meta or {})
+                meta["visuals"] = {**meta.get("visuals", {}), f"s{i + 1:02d}": visuals}
+                st.meta = meta
         except Paused:
             raise
         except Exception as e:  # noqa: BLE001 - the deterministic director always works
@@ -852,7 +869,95 @@ def build_scene(
 
 
 def _props() -> list[str]:
-    return scene_check.schema("scene")["properties"]["props"]["items"]["properties"]["asset"]["enum"]
+    """The engine's flat prop drawings (drawn stories)."""
+    return scene_check.schema("scene")["x-props"]
+
+
+# ------------------------------------------------------------------ painted props (painted stories)
+
+DIRECTOR_EXTRA = ("visuals", "new_props")
+PROP_NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def props_of(db: Session, channel: str) -> list[StoryProp]:
+    return list(db.scalars(select(StoryProp).where(StoryProp.channel == channel).order_by(StoryProp.slug)))
+
+
+def _library_text(props) -> str:
+    return "; ".join(f"{p.slug}: {p.desc} (size {p.size:g})" for p in props) or "(empty)"
+
+
+def director_parts(d: dict) -> tuple[dict, list, dict]:
+    """The director's reply: the Scene JSON, its per-line "visuals" checklist and the "new_props" it asks for."""
+    scene = {k: v for k, v in d.items() if k not in DIRECTOR_EXTRA}
+    new = d.get("new_props") or {}
+    return scene, d.get("visuals") or [], new if isinstance(new, dict) else {}
+
+
+def prop_errors(d: dict, known: set[str], paint: bool) -> list[str]:
+    """Every placed prop must be one the engine can draw: a flat drawing (drawn stories), or a painted prop from the
+    library or described in new_props (painted stories)."""
+    if not isinstance(d, dict):
+        return ["the reply must be a JSON object"]
+    new = d.get("new_props") or {}
+    if not isinstance(new, dict):
+        return ["new_props must be an object {name: {desc, size, shape}}"]
+    errs = []
+    for name, spec in new.items():
+        if (
+            not PROP_NAME.match(str(name))
+            or not isinstance(spec, dict)
+            or not str(spec.get("desc", "")).strip()
+        ):
+            errs.append(f"new_props/{name}: needs a snake_case name and a desc")
+    for i, p in enumerate(d.get("props") or []):
+        a = p.get("asset") if isinstance(p, dict) else None
+        if a not in known and not (paint and a in new):
+            errs.append(
+                f"props/{i}: {a!r} is not in the prop library" + (" and not in new_props" if paint else "")
+            )
+    return errs
+
+
+def add_props(db: Session, st: Story, new: dict, used: set[str], library: dict[str, StoryProp]) -> None:
+    """Add the props the director described (only those it placed) to the channel's library, to be drawn once."""
+    for name, spec in new.items():
+        if name not in used or name in library:
+            continue
+        size = spec.get("size", 0.5)
+        size = min(
+            max(float(size) if isinstance(size, int | float) else 0.5, SP.PROP_SIZE[0]), SP.PROP_SIZE[1]
+        )
+        shape = spec.get("shape") if spec.get("shape") in SP.SHAPES else "square"
+        p = StoryProp(
+            channel=st.channel,
+            slug=name,
+            desc=str(spec["desc"]).strip()[:600],
+            size=size,
+            shape=shape,
+            art={},
+        )
+        db.add(p)
+        library[name] = p
+    db.flush()
+
+
+def ensure_props(db: Session, st: Story, scenes: list[dict]) -> None:
+    """Draw the painted props these scenes place that have no picture yet (once per channel, reused)."""
+    if not painted(st):
+        return
+    used = {p["asset"] for sc in scenes for p in sc.get("props", [])}
+    props = [p for p in props_of(db, st.channel) if p.slug in used]
+    with tempfile.TemporaryDirectory() as td:
+        artist = SP.Artist(_put, lambda k: _path(k).read_bytes(), Path(td))
+        left = max(0.0, st.budget_usd - (st.cost_usd or 0))
+        arts = SP.ensure_props(props, artist, left)
+    for p in props:
+        if p.slug in arts:
+            p.art = arts[p.slug]
+    if artist.cost:
+        _record(st, "scenes", artist.cost)
+    db.commit()
 
 
 def bundle_js() -> str:
@@ -1023,6 +1128,7 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
         todo.append(row)
     ensure_sprites(db, st, [r.scene_json for r in todo])  # all scenes first: the poses are drawn in one batch
     ensure_extras(db, st, [r.scene_json for r in todo])
+    ensure_props(db, st, [r.scene_json for r in todo])
     for row in todo:
         render_scene(db, st, row, by.get(row.index, []), "animatic")
     db.execute(

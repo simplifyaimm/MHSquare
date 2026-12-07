@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import logging
 import tempfile
 from pathlib import Path
+
+from PIL import Image, ImageStat
 
 from app.llm import client as llm
 from app.storystudio import audio
@@ -79,6 +82,35 @@ def wanted(loc: StoryLocation) -> bool:
     return (loc.params or {}).get("painted", True) is not False
 
 
+def trim_bars(img: bytes) -> bytes:
+    """Cut away black letterbox bars the model sometimes paints along the edges (they would show in wide shots)."""
+    im = Image.open(io.BytesIO(img)).convert("RGB")
+    g = im.convert("L")
+    w, h = g.size
+
+    def dark(box) -> bool:
+        st = ImageStat.Stat(g.crop(box))
+        return st.mean[0] < 28 and st.stddev[0] < 14
+
+    top, bottom, left, right = 0, h, 0, w
+    while top < h // 4 and dark((0, top, w, top + 1)):
+        top += 1
+    while bottom > h * 3 // 4 and dark((0, bottom - 1, w, bottom)):
+        bottom -= 1
+    while left < w // 6 and dark((left, top, left + 1, bottom)):
+        left += 1
+    while right > w * 5 // 6 and dark((right - 1, top, right, bottom)):
+        right -= 1
+    if (top, bottom, left, right) == (0, h, 0, w):
+        return img
+    pad = 3  # the soft edge of the bar
+    box = (left + pad if left else 0, top + pad if top else 0, right - pad if right < w else w,
+           bottom - pad if bottom < h else h)  # fmt: skip
+    buf = io.BytesIO()
+    im.crop(box).save(buf, "PNG")
+    return buf.getvalue()
+
+
 def paint(loc: StoryLocation, light: str, put) -> float:
     """Paint one lighting of a location; `put(key, path)` stores the file. Updates loc.params; returns the cost."""
     text = prompt(loc, light)
@@ -87,7 +119,7 @@ def paint(loc: StoryLocation, light: str, put) -> float:
     stamp = hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:8]
     with tempfile.TemporaryDirectory() as td:
         raw, out = Path(td) / "raw.img", Path(td) / "plate.jpg"
-        raw.write_bytes(img)
+        raw.write_bytes(trim_bars(img))
         audio._ffmpeg("-i", str(raw), "-vf", f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,"
                       f"crop={WIDTH}:{HEIGHT}", "-q:v", "3", str(out))  # fmt: skip
         key = put(f"storystudio/locations/{loc.slug}-{light}-{stamp}.jpg", out)

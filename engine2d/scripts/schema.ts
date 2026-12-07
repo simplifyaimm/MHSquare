@@ -58,8 +58,8 @@ const scene = {
       },
       props: {
         type: "array",
-        maxItems: 8,
-        items: obj({ asset: en(PROP_NAMES), x: unit, y: unit, held_by: id, scale: { type: "number", minimum: 0.3, maximum: 3 } }, ["asset", "x"]),
+        maxItems: 16,
+        items: obj({ asset: id, x: unit, y: unit, held_by: id, scale: { type: "number", minimum: 0.3, maximum: 3 }, from: ms, until: ms, from_x: { type: "number", minimum: -0.5, maximum: 1.5 }, slide_ms: ms, flip: { type: "boolean" } }, ["asset", "x"]),
       },
       timeline: {
         type: "array",
@@ -81,6 +81,7 @@ const scene = {
     ["scene_id", "location", "duration_ms", "cast", "timeline"],
   ),
   "x-location-templates": LOCATION_TEMPLATES,
+  "x-props": PROP_NAMES,
   "x-sprites": { keys: SPRITE_KEYS, pose: POSE_SPRITE, expression: EXPRESSION_SPRITE, gesture: GESTURE_POSES, fallback: SPRITE_FALLBACK, talkable: TALKABLE, height: SPRITE_HEIGHT },
 };
 

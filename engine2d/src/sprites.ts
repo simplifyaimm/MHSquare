@@ -5,13 +5,13 @@
 
 import type { Expression, Pose } from "./types.ts";
 
-export const SPRITE_KEYS = ["stand", "talk", "angry", "point", "hips", "crossed", "namaste", "shocked", "sad", "cry", "laugh", "think", "bow", "happy", "give", "walk1", "walk2"] as const;
+export const SPRITE_KEYS = ["stand", "talk", "angry", "point", "hips", "crossed", "namaste", "shocked", "sad", "cry", "laugh", "think", "bow", "happy", "give", "sit", "phone", "walk1", "walk2"] as const;
 export type SpriteKey = (typeof SPRITE_KEYS)[number];
 
 /** Poses that are their own picture whatever the face; the rest are chosen by the expression. */
 export const POSE_SPRITE: Partial<Record<Pose, SpriteKey>> = {
   point: "point", hands_on_hips: "hips", arms_crossed: "crossed", namaste: "namaste", touch_feet: "bow", bow: "bow",
-  cry: "cry", laugh: "laugh", think: "think", shocked: "shocked", give_object: "give", receive_object: "give",
+  cry: "cry", laugh: "laugh", think: "think", shocked: "shocked", give_object: "give", receive_object: "give", sit: "sit", phone_call: "phone",
 }; // prettier-ignore
 export const EXPRESSION_SPRITE: Record<Expression, SpriteKey> = {
   neutral: "stand", happy: "happy", sad: "sad", angry: "angry", shocked: "shocked", worried: "think", smug: "hips",
@@ -24,14 +24,14 @@ export const SPRITE_FALLBACK: Record<SpriteKey, SpriteKey[]> = {
   stand: [], talk: ["stand"], angry: ["talk", "stand"], point: ["angry", "talk", "stand"], hips: ["crossed", "angry", "stand"],
   crossed: ["hips", "angry", "stand"], namaste: ["happy", "stand"], shocked: ["sad", "stand"], sad: ["stand"],
   cry: ["sad", "stand"], laugh: ["happy", "stand"], think: ["sad", "stand"], bow: ["namaste", "stand"], happy: ["stand"],
-  give: ["talk", "stand"], walk1: ["stand"], walk2: ["walk1", "stand"],
+  give: ["talk", "stand"], sit: ["stand"], phone: ["talk", "stand"], walk1: ["stand"], walk2: ["walk1", "stand"],
 }; // prettier-ignore
 
 /** Keys that get a mouth-open twin for lip-sync (the others already show an open mouth or no face). */
-export const TALKABLE: SpriteKey[] = ["stand", "talk", "angry", "point", "hips", "crossed", "sad", "happy", "think", "namaste", "give"];
+export const TALKABLE: SpriteKey[] = ["stand", "talk", "angry", "point", "hips", "crossed", "sad", "happy", "think", "namaste", "give", "sit", "phone"];
 
 /** Height of the figure in a pose relative to standing (bowing folds the body). */
-export const SPRITE_HEIGHT: Partial<Record<SpriteKey, number>> = { bow: 0.84 };
+export const SPRITE_HEIGHT: Partial<Record<SpriteKey, number>> = { bow: 0.84, sit: 0.78 };
 
 export function spriteFor(pose: Pose, ex: Expression): SpriteKey {
   const own = POSE_SPRITE[pose];

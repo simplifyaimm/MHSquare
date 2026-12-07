@@ -48,6 +48,7 @@ export const POSES: Record<Pose, PoseAngles> = {
   give_object: { ...base, armF: A(72, -12), lean: 4, head: 3 },
   receive_object: { ...base, armF: A(62, -24), armB: A(24, 60), lean: 3 },
   think: { ...base, armF: A(22, 150), armB: A(20, 100), head: 6 },
+  phone_call: { ...base, armF: A(30, 160), head: 4 },
 };
 
 export interface Face {

@@ -5,7 +5,18 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow
@@ -55,6 +66,25 @@ class StoryLocation(Base):
     name: Mapped[str] = mapped_column(String(80))
     template: Mapped[str] = mapped_column(String(40))  # an engine2d location template
     params: Mapped[dict] = mapped_column(JSON, default=dict)  # palette overrides, variant
+    created_at: Mapped[datetime] = _ts()
+
+
+class StoryProp(Base):
+    """A painted prop: an object or a non-speaking figure the narration names (a car, a tea stall with its seller,
+    a glass of water), drawn once per channel and reused by name in every episode."""
+
+    __tablename__ = "story_props"
+    __table_args__ = (UniqueConstraint("channel", "slug", name="uq_story_props_channel_slug"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    channel: Mapped[str] = mapped_column(String(40), default="story", index=True)
+    slug: Mapped[str] = mapped_column(String(40))  # the asset name in Scene JSON
+    desc: Mapped[str] = mapped_column(Text)  # what to draw, in English
+    size: Mapped[float] = mapped_column(Float, default=0.5)  # height relative to a standing adult
+    shape: Mapped[str] = mapped_column(
+        String(10), default="square"
+    )  # wide | tall | square (the drawing's frame)
+    art: Mapped[dict] = mapped_column(JSON, default=dict)  # {key, raw, w, h, ax} once drawn
     created_at: Mapped[datetime] = _ts()
 
 

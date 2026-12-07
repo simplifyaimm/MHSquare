@@ -9,9 +9,12 @@ import type {
   Extra,
   Expression,
   Pose,
+  PropPlacement,
+  PropSprite,
   Scene,
   SceneAssets,
   ShotType,
+  Sprite,
   TimelineEvent,
 } from "./types.ts";
 import { SPRITE_HEIGHT, pickSprite, spriteFor, type SpriteKey } from "./sprites.ts";
@@ -61,6 +64,7 @@ interface CharTrack {
   blinks: number[];
   phase: number;
   sprites?: Set<string>;
+  spr?: Record<string, Sprite>;
 }
 
 export interface CharFrame {
@@ -87,6 +91,7 @@ export interface Frame {
   chars: Record<string, CharFrame>;
   overlay: number; // black overlay opacity
   extras: ExtraFrame[];
+  props: PropFrame[];
   wipe: number; // 0..1 wipe progress
   subtitle: string;
 }
@@ -102,6 +107,7 @@ export interface Compiled {
   transitions: { t: number; kind: string; dur: number }[];
   extras: Extra[];
   crowd: { t: number; react: CrowdReaction }[];
+  painted: Record<string, PropSprite>;
   opts: PlayerOptions;
 }
 
@@ -157,7 +163,7 @@ export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions):
       b += 2000 + rand(c.char, "b", blinks.length) * 4000;
     }
     const sp = traits.sprites ? new Set(Object.keys(traits.sprites)) : undefined;
-    return { id: c.char, cast: c, m, scale: S, moves, faces, poses, lines: mine, sprites: sp,
+    return { id: c.char, cast: c, m, scale: S, moves, faces, poses, lines: mine, sprites: sp, spr: traits.sprites,
              boundaries: [...boundaries].sort((x, y) => x - y), blinks, phase: rand(c.char, "phase") * Math.PI * 2 }; // prettier-ignore
   });
   const cameras: Compiled["cameras"] = [];
@@ -169,7 +175,7 @@ export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions):
   const crowd = events.flatMap((e) => ("crowd" in e ? [{ t: e.t, react: e.crowd }] : []));
   const extras = locSpec.image ? (locSpec.extras ?? []) : [];
   if (!cameras.length || cameras[0].t > 0) cameras.unshift({ t: 0, shot: "wide", move: "none", dur: 0 });
-  return { scene, loc, W, H, tracks, lines, cameras, transitions, extras, crowd, opts };
+  return { scene, loc, W, H, tracks, lines, cameras, transitions, extras, crowd, painted: assets.props ?? {}, opts };
 }
 
 // ------------------------------------------------------------------------------------------- per-character
@@ -361,7 +367,7 @@ export function frameAt(c: Compiled, t: number): Frame {
     else if (tr.kind !== "cut") overlay = Math.max(overlay, k);
   }
   const line = c.lines.find((l) => l.start <= t && t < l.end + 150);
-  return { t, camera, chars, overlay, wipe, extras: extrasAt(c, t), subtitle: c.opts.subtitles ? (line?.text ?? "") : "" };
+  return { t, camera, chars, overlay, wipe, extras: extrasAt(c, t), props: propsAt(c, t, chars), subtitle: c.opts.subtitles ? (line?.text ?? "") : "" };
 }
 
 // ------------------------------------------------------------------------------------------- background extras
@@ -400,6 +406,66 @@ export function extrasAt(c: Compiled, t: number): ExtraFrame[] {
   });
 }
 
+// ------------------------------------------------------------------------------------------- painted props
+
+const ADULT_H = 0.57; // a standing adult character's height as a share of the frame (619 px at 1080)
+const SLIDE_MS = 2200;
+
+export interface PropFrame {
+  x: number;
+  y: number;
+  show: boolean;
+  flip: number;
+}
+
+function propSize(c: Compiled, p: PropPlacement, sp: PropSprite): { w: number; h: number } {
+  const h = c.H * ADULT_H * sp.size * (p.scale ?? 1);
+  return { w: (h * sp.w) / sp.h, h };
+}
+
+/** Where each painted prop is: on the floor (sliding in when it arrives) or in a character's front hand. */
+export function propsAt(c: Compiled, t: number, chars: Record<string, CharFrame>): PropFrame[] {
+  return (c.scene.props ?? []).map((p) => {
+    const sp = c.painted[p.asset];
+    const show = !!sp && (p.from ?? 0) <= t && t < (p.until ?? Number.POSITIVE_INFINITY);
+    const cf = p.held_by ? chars[p.held_by] : undefined;
+    if (sp && cf) {
+      const tr = c.tracks.find((x) => x.id === p.held_by)!;
+      const fig = cf.sprite ? tr.spr?.[cf.sprite] : undefined;
+      let dx = tr.m.H * cf.scale * 0.24;
+      let dy = tr.m.H * cf.scale * 0.5;
+      if (fig && cf.sprite) {
+        const fh = tr.m.H * cf.scale * (SPRITE_HEIGHT[cf.sprite.replace(/_open$/, "") as SpriteKey] ?? 1);
+        dx = ((fig.hx ?? Math.min(1, fig.ax + 0.3)) - fig.ax) * ((fh * fig.w) / fig.h);
+        dy = (1 - (fig.hy ?? 0.5)) * fh;
+      }
+      return { x: cf.x + cf.facing * dx, y: cf.y + cf.bob * cf.scale - dy, show, flip: cf.facing };
+    }
+    let x = p.x;
+    if (p.from_x !== undefined) {
+      const k = clamp((t - (p.from ?? 0)) / (p.slide_ms ?? SLIDE_MS), 0, 1);
+      x = lerp(p.from_x, p.x, 1 - (1 - k) * (1 - k));
+    }
+    return { x: x * c.loc.worldW, y: p.y !== undefined ? p.y * c.H : c.loc.floorY, show, flip: p.flip ? -1 : 1 };
+  });
+}
+
+/** Painted props: on the floor (behind the cast) or held (in front, centred on the hand). */
+function paintedPropsSvg(c: Compiled, held: boolean): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return (c.scene.props ?? [])
+    .map((p, i) => {
+      const sp = c.painted[p.asset];
+      if (!sp || !!p.held_by !== held) return "";
+      const { w, h } = propSize(c, p, sp);
+      const x = held ? -w / 2 : -sp.ax * w;
+      const y = held ? -h / 2 : -h;
+      const shadow = held ? "" : `<ellipse cx="0" cy="2" rx="${f2(w * 0.42)}" ry="${f2(Math.max(4, h * 0.04))}" fill="#000" opacity="0.18"/>`;
+      return `<g id="pp${i}" style="display:none">${shadow}<image href="${esc(sp.src)}" x="${f2(x)}" y="${f2(y)}" width="${f2(w)}" height="${f2(h)}" preserveAspectRatio="none"/></g>`;
+    })
+    .join("");
+}
+
 // ------------------------------------------------------------------------------------------- SVG + DOM
 
 const PARALLAX = { far: 0.55, mid: 1, near: 1.3 };
@@ -410,7 +476,7 @@ export function sceneSvg(c: Compiled, assets: SceneAssets): string {
   for (const tr of c.tracks) chars += `<g id="${tr.id}">${tr.sprites ? spriteSvg(tr, assets.characters[tr.id]) : buildCharacter(tr.id, assets.characters[tr.id]).svg}</g>`;
   let props = "";
   (c.scene.props ?? []).forEach((p, i) => {
-    if (p.held_by) return;
+    if (p.held_by || c.painted[p.asset]) return;
     const y = p.y !== undefined ? p.y * H : loc.floorY;
     props += `<g id="prop${i}" transform="translate(${p.x * loc.worldW},${y}) scale(${(p.scale ?? 1) * (H / 1080)})">${PROPS[p.asset] ?? ""}</g>`;
   });
@@ -421,7 +487,7 @@ export function sceneSvg(c: Compiled, assets: SceneAssets): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block">
 <defs><filter id="e2d-ink" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB"><feMorphology in="SourceAlpha" operator="dilate" radius="2.2" result="d"/><feFlood flood-color="#2b1a12" flood-opacity="0.92"/><feComposite in2="d" operator="in" result="o"/><feMerge><feMergeNode in="o"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 <radialGradient id="e2d-vignette" cx="50%" cy="48%" r="75%"><stop offset="62%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity="0.32"/></radialGradient></defs>
-<g id="e2d-far">${loc.far}</g><g id="e2d-mid">${loc.mid}${extrasSvg(c)}${props}${chars}</g><g id="e2d-near">${loc.near}</g>
+<g id="e2d-far">${loc.far}</g><g id="e2d-mid">${loc.mid}${extrasSvg(c)}${paintedPropsSvg(c, false)}${props}${chars}${paintedPropsSvg(c, true)}</g><g id="e2d-near">${loc.near}</g>
 ${tint}${sub}<rect id="e2d-wipe" x="0" y="0" width="0" height="${H}" fill="#000"/><rect id="e2d-black" width="${W}" height="${H}" fill="#000" opacity="0"/></svg>`;
 }
 
@@ -480,7 +546,7 @@ export function mount(root: HTMLElement, scene: Scene, assets: SceneAssets, opts
   const show = (e: Element | null, on: boolean) => e && ((e as SVGElement).style.display = on ? "" : "none");
   // held props hang from the front hand
   (scene.props ?? []).forEach((p, i) => {
-    if (!p.held_by) return;
+    if (!p.held_by || c.painted[p.asset]) return;
     const tr = c.tracks.find((x) => x.id === p.held_by);
     const host = el(`${p.held_by}-elbowF`);
     if (!tr || !host) return;
@@ -536,6 +602,12 @@ export function mount(root: HTMLElement, scene: Scene, assets: SceneAssets, opts
         if (h) set(h, `translate(0,${f2(tr.m.foreArm + tr.m.handR * 0.6)}) rotate(${f2(a.armF.up - a.armF.el - a.lean)})`);
       });
     }
+    fr.props.forEach((p, i) => {
+      const g = el(`pp${i}`);
+      if (!g) return;
+      show(g, p.show);
+      if (p.show) set(g, `translate(${f2(p.x)},${f2(p.y)}) scale(${p.flip},1)`);
+    });
     fr.extras.forEach((x, i) => {
       set(el(`ex${i}`), `translate(${f2(x.x)},${f2(x.y)}) scale(${x.facing},1)`);
       set(el(`ex${i}-body`), `scale(1,${f2(x.breathe * 1000) / 1000})`);

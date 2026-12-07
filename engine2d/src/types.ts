@@ -43,12 +43,19 @@ export interface Sprite {
   w: number; // pixel size of the image
   h: number;
   ax: number; // where the feet are across the image, 0..1 (the figure's anchor)
+  hx?: number; // the front hand (where a held prop goes), 0..1 across / down the image
+  hy?: number;
+}
+
+/** A painted prop: one transparent picture of an object (or a non-speaking figure) at its natural size. */
+export interface PropSprite extends Sprite {
+  size: number; // height relative to a standing adult character (a car ~0.8, a glass ~0.08, a person 1)
 }
 
 export const EXPRESSION_LIST = ["neutral", "happy", "sad", "angry", "shocked", "worried", "smug", "crying", "laughing"] as const;
 export type Expression = (typeof EXPRESSION_LIST)[number];
 
-export const POSE_LIST = ["stand", "talk_gesture_1", "talk_gesture_2", "point", "wave", "namaste", "hands_on_hips", "arms_crossed", "cry", "laugh", "shocked", "sit", "walk", "bow", "touch_feet", "give_object", "receive_object", "think"] as const;
+export const POSE_LIST = ["stand", "talk_gesture_1", "talk_gesture_2", "point", "wave", "namaste", "hands_on_hips", "arms_crossed", "cry", "laugh", "shocked", "sit", "walk", "bow", "touch_feet", "give_object", "receive_object", "think", "phone_call"] as const;
 export type Pose = (typeof POSE_LIST)[number];
 
 export const TIMES = ["morning", "noon", "evening", "night"] as const;
@@ -106,6 +113,11 @@ export interface PropPlacement {
   y?: number; // 0..1 down the frame; default: on the floor
   held_by?: string; // a character id: the prop follows that character's front hand
   scale?: number;
+  from?: number; // ms: shown from then (default: the whole scene)
+  until?: number; // ms: gone from then
+  from_x?: number; // arrives: slides from from_x to x, starting at 'from' (a car pulling up)
+  slide_ms?: number; // how long the arrival takes (default 2200)
+  flip?: boolean; // painted props are drawn facing right; flip to face left
 }
 
 export type TimelineEvent =
@@ -146,6 +158,7 @@ export interface SceneAssets {
   locations: Record<string, LocationSpec>;
   lines: Record<string, LineAudio>;
   subtitles?: Record<string, string>; // line id -> text shown in the subtitle safe zone
+  props?: Record<string, PropSprite>; // painted props by asset name (painted sets): replace the flat drawings
 }
 
 export const ENV_STEP_MS = 40;

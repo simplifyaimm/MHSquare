@@ -56,7 +56,12 @@ POSES = {
     "think": "worried and thinking: one hand on the chin, eyebrows drawn together, mouth closed",
     "bow": "bowing respectfully from the waist with hands folded, head lowered",
     "happy": "standing happily with a warm big smile, arms relaxed, mouth closed",
-    "give": "holding out a file or envelope with both hands toward the right, polite face, mouth closed",
+    "give": "holding out one open hand toward the right as if handing something over, the hand EMPTY (nothing in "
+    "it, no paper, no envelope), polite face, mouth closed",
+    "sit": "sitting on a plain wooden chair (draw the chair too, seen from the side), hands resting on the knees, "
+    "calm face, mouth closed",
+    "phone": "talking on a mobile phone: one hand holds a black smartphone to the ear, the other arm relaxed, "
+    "mouth closed",
     "walk1": "walking toward the right, seen from the side, mid-stride with the left leg forward and arms swinging",
     "walk2": "walking toward the right, seen from the side, mid-stride with the right leg forward and arms swinging",
 }
@@ -269,6 +274,18 @@ def key_figure(png: bytes) -> tuple[Image.Image, float]:
     return fig, round(ax, 3)
 
 
+def hand_point(fig: Image.Image) -> tuple[float, float]:
+    """The front hand (where a held prop goes): the figure's furthest point toward the right in the arm band."""
+    a = fig.getchannel("A").point(lambda v: 255 if v > 128 else 0)
+    w, h = a.size
+    best = (0, h // 2)
+    for y in range(int(h * 0.3), int(h * 0.7), max(1, h // 160)):
+        bb = a.crop((0, y, w, y + 1)).getbbox()
+        if bb and bb[2] > best[0]:
+            best = (bb[2], y)
+    return round(best[0] / w, 3), round(best[1] / h, 3)
+
+
 def patch_mouth(base_png: bytes, open_png: bytes) -> Image.Image | None:
     """The base pose with the head band of its mouth-open twin (None when the twin isn't aligned)."""
     a = Image.open(io.BytesIO(base_png)).convert("RGB")
@@ -334,10 +351,10 @@ class Artist:
         self.put, self.read, self.tmp = put, read, tmp
         self.cost = 0.0
 
-    def _store(self, slug: str, name: str, data: bytes) -> str:
+    def _store(self, slug: str, name: str, data: bytes, folder: str = "characters") -> str:
         p = self.tmp / f"{slug}-{name}"
         p.write_bytes(data)
-        return self.put(f"storystudio/characters/{slug}/{name}", p)
+        return self.put(f"storystudio/{folder}/{slug}/{name}", p)
 
     def draw_base(self, c: StoryCharacter, same_ref: bytes | None) -> dict:
         raw, cost = _draw(
@@ -366,10 +383,19 @@ class Artist:
             "ax": ax,
         }
 
-    def _entry(self, slug: str, key: str, raw: bytes) -> dict:
+    def _entry(self, slug: str, key: str, raw: bytes, folder: str = "characters") -> dict:
         fig, ax = key_figure(raw)
-        return {"key": self._store(slug, f"{key}.webp", webp(fig)), "raw": self._store(slug, f"{key}-raw.png", raw),
-                "w": fig.width, "h": fig.height, "ax": ax}  # fmt: skip
+        hx, hy = hand_point(fig)
+        return {"key": self._store(slug, f"{key}.webp", webp(fig), folder),
+                "raw": self._store(slug, f"{key}-raw.png", raw, folder),
+                "w": fig.width, "h": fig.height, "ax": ax, "hx": hx, "hy": hy}  # fmt: skip
+
+    def draw_prop(self, slug: str, desc: str, shape: str) -> dict:
+        size, aspect = SHAPES.get(shape, SHAPES["square"])
+        raw, res = llm.generate_image(ALIAS, prop_prompt(desc), size=size, timeout=300,
+                                      extra={"image_config": {"aspect_ratio": aspect}})  # fmt: skip
+        self.cost += res.cost_usd or USD
+        return self._entry(slug, "pic", raw, "props")
 
 
 def art_of(c: StoryCharacter) -> dict:
@@ -440,12 +466,21 @@ def ensure(chars: list[StoryCharacter], want: dict[str, set[str]], artist: Artis
     return arts
 
 
+def _sprite(entry: dict, read, hand: bool = True) -> dict:
+    data = read(entry["key"])
+    out = {"src": "data:image/webp;base64," + base64.b64encode(data).decode(), "w": entry["w"], "h": entry["h"],
+           "ax": entry["ax"]}  # fmt: skip
+    if hand:
+        hx, hy = (entry["hx"], entry["hy"]) if "hx" in entry else hand_point(Image.open(io.BytesIO(data)))
+        out.update(hx=hx, hy=hy)
+    return out
+
+
 def assets(c: StoryCharacter, keys: set[str], read) -> dict:
     """The engine's `sprites` for one character in one scene (only the pictures the scene can show)."""
     sp = art_of(c).get("sprites", {})
     send = resolve(set(sp), keys | {"stand"})
-    return {k: {"src": "data:image/webp;base64," + base64.b64encode(read(sp[k]["key"])).decode(), "w": sp[k]["w"],
-                "h": sp[k]["h"], "ax": sp[k]["ax"]} for k in sorted(send)}  # fmt: skip
+    return {k: _sprite(sp[k], read) for k in sorted(send)}
 
 
 # ------------------------------------------------------------------ background extras (painted sets only)
@@ -540,8 +575,50 @@ def extras_assets(loc, read) -> list[dict]:
         keys = [k for k in extra_keys(e) if k in got]
         if not keys or (e.get("speed") and len(keys) < 2):
             continue
-        sp = {k: {"src": "data:image/webp;base64," + base64.b64encode(read(got[k]["key"])).decode(),
-                  "w": got[k]["w"], "h": got[k]["h"], "ax": got[k]["ax"]} for k in keys}  # fmt: skip
+        sp = {k: _sprite(got[k], read, hand=False) for k in keys}
         out.append({"sprites": sp, "x": e["x"], "depth": e.get("depth", 0.6), "facing": e.get("facing", "right"),
                     **({"speed": e["speed"]} if e.get("speed") else {})})  # fmt: skip
     return out
+
+
+# ------------------------------------------------------------------ painted props (painted sets only)
+
+PROP_STYLE = (
+    "A prop for a 2D animated Hindi story (Indian cartoon kahani style, to match hand-painted backgrounds and "
+    "hand-drawn characters): a clean hand-drawn digital illustration, soft dark outlines, cel shading with soft "
+    "shadows, natural warm colours. ONE subject, whole, with a little margin, nothing cropped, seen at eye level "
+    "from the side (three-quarter view), facing RIGHT. Plain flat pure green background (#00FF00) everywhere around "
+    "it: no floor, no ground shadow, no other objects, no text, letters, numbers or logos."
+)
+SHAPES = {"wide": ("1536x1024", "3:2"), "tall": ("1024x1536", "2:3"), "square": ("1024x1024", "1:1")}
+PROP_SIZE = (0.03, 2.5)  # a prop's height relative to a standing adult: a phone .. a bus
+
+
+def prop_prompt(desc: str) -> str:
+    return f"{PROP_STYLE}\nThe subject: {desc}."
+
+
+def ensure_props(props: list, artist: Artist, budget_left: float, workers: int = 3) -> dict[str, dict]:
+    """Draw the props that have no picture yet (in parallel, within the budget). Returns {slug: art}."""
+    todo = [p for p in props if not (p.art or {}).get("key")]
+    todo = todo[: max(0, int((budget_left - artist.cost) / USD))]
+
+    def run(p):
+        return p.slug, artist.draw_prop(p.slug, p.desc, p.shape)
+
+    out = {}
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for fut in [ex.submit(run, p) for p in todo]:
+            try:
+                slug, art = fut.result()
+            except Exception as e:  # noqa: BLE001 — that thing is simply not shown
+                log.warning("prop picture failed: %s", e)
+                continue
+            out[slug] = art
+    return out
+
+
+def props_assets(props: list, names: set[str], read) -> dict:
+    """The engine's `props` for one scene: the painted pictures of the props it places."""
+    return {p.slug: {**_sprite(p.art, read, hand=False), "size": p.size} for p in props
+            if p.slug in names and (p.art or {}).get("key")}  # fmt: skip
