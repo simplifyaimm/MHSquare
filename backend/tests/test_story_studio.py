@@ -802,3 +802,11 @@ def test_extras_are_sent_only_when_drawn():
     assert len(out) == 1 and set(out[0]["sprites"]) == {"stand"}
     loc.params = {"extras": False}
     assert SP.extras_plan(loc) == []
+
+
+def test_budget_can_be_raised_for_one_episode(api):
+    sid = api.post("/api/story/stories", json={"target_s": 60, "brief": "b"}).json()["id"]
+    r = api.put(f"/api/story/stories/{sid}/budget", json={"budget_usd": 5})
+    assert r.status_code == 200 and r.json()["budget_usd"] == 5
+    assert api.put(f"/api/story/stories/{sid}/budget", json={"budget_usd": 0}).status_code == 422
+    assert api.get(f"/api/story/stories/{sid}").json()["brief"] == "b"  # nothing else changes

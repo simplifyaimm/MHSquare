@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Check, ChevronLeft, Download, Lock, Play, RotateCcw } from "lucide-react";
+import { Check, ChevronLeft, Download, Lock, Pencil, Play, RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -28,6 +28,48 @@ const RUN_LABEL: Record<Stage, string> = {
   publish: "Make titles, thumbnails & Shorts",
 };
 
+/** The episode's spending cap: a stage pauses when it would go over; raise it here to carry on. */
+function BudgetEditor({ st }: { st: Story }) {
+  const m = useStoryMutations(st.id);
+  const [value, setValue] = useState<string | null>(null);
+  if (value === null)
+    return (
+      <Button size="sm" variant="ghost" onClick={() => setValue(String(st.budget_usd))}>
+        <Pencil size={14} /> Budget
+      </Button>
+    );
+  const n = Number(value);
+  const ok = Number.isFinite(n) && n > 0 && n <= 50;
+  return (
+    <form
+      className="flex items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok) m.setBudget.mutate(n, { onSuccess: () => setValue(null) });
+      }}
+    >
+      <span className="text-xs text-muted">$</span>
+      <Input
+        type="number"
+        min={0.5}
+        max={50}
+        step={0.5}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        className="h-8 w-20"
+        aria-label="Episode budget in dollars"
+      />
+      <Button size="sm" type="submit" disabled={!ok || m.setBudget.isPending}>
+        <Save size={14} /> Save
+      </Button>
+      <Button size="sm" variant="ghost" type="button" onClick={() => setValue(null)}>
+        Cancel
+      </Button>
+      {m.setBudget.error && <span className="text-xs text-danger">{m.setBudget.error.message}</span>}
+    </form>
+  );
+}
+
 export function StoryWorkspacePage() {
   const { id } = useParams();
   const q = useStory(id);
@@ -47,6 +89,7 @@ export function StoryWorkspacePage() {
           {st.target_s < 120 ? `${st.target_s} s` : `${Math.round(st.target_s / 60)} min`} · spent{" "}
           {usd(st.cost_usd)} of {usd(st.budget_usd)}
         </span>
+        <BudgetEditor st={st} />
       </div>
       <div className="grid gap-5 md:grid-cols-[13rem_1fr]">
         <nav className="flex flex-row gap-1 overflow-x-auto md:flex-col" aria-label="Stages">

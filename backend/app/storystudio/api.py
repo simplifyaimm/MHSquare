@@ -379,6 +379,19 @@ def get_story(story_id: uuid.UUID, db: Session = Depends(get_db)):
     return _story_out(db, _get(db, story_id))
 
 
+class BudgetBody(BaseModel):
+    budget_usd: float = Field(gt=0, le=50)
+
+
+@router.put("/stories/{story_id}/budget")
+def set_budget(story_id: uuid.UUID, body: BudgetBody, db: Session = Depends(get_db)):
+    """Raise (or lower) one episode's spending cap; a paused stage can then be run again."""
+    st = _get(db, story_id)
+    st.budget_usd = round(body.budget_usd, 2)
+    db.commit()
+    return _story_out(db, st)
+
+
 @router.patch("/stories/{story_id}")
 def update_story(story_id: uuid.UUID, body: StoryBody, db: Session = Depends(get_db)):
     st = _get(db, story_id)

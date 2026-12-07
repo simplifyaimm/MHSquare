@@ -267,6 +267,7 @@ export function useStoryMutations(id?: string) {
     sceneNote: m((v: { index: number; note: string }) =>
       api(`/story/stories/${id}/scenes/${v.index}/redo`, json("POST", { note: v.note })),
     ),
+    setBudget: m((budget_usd: number) => api(`/story/stories/${id}/budget`, json("PUT", { budget_usd }))),
     editPublish: m((v: { title?: string; description?: string; tags?: string[]; thumb?: number }) =>
       api(`/story/stories/${id}/publish`, json("PUT", v)),
     ),
