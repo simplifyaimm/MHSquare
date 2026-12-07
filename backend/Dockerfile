@@ -35,6 +35,10 @@ p = tomllib.load(open("pyproject.toml", "rb"))["project"]
 deps = p["dependencies"] + p["optional-dependencies"]["dev"]
 subprocess.check_call([sys.executable, "-m", "pip", "install", *deps])
 EOF
+# Devanagari for burned-in Hindi captions (Story Studio Shorts; libass + harfbuzz shape it). After pip: keeps that cache.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fonts-noto-core \
+ && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------- ml (transcriber)
 FROM base AS ml

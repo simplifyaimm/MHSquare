@@ -5,6 +5,7 @@ pictures are drawn by engine2d in the sandboxed motion renderer, so a re-render 
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import shutil
@@ -89,6 +90,8 @@ def approve(st: Story, stage: str) -> None:
         raise GateError("pick a premise first")
     mark(st, stage, "approved", approved_at=datetime.now(UTC).isoformat())
     i = STAGES.index(stage)
+    if stage == "final":  # the episode exists: it counts for originality (Publish is packaging only)
+        st.finished = True
     if i + 1 < len(STAGES):
         if status(st, STAGES[i + 1]) == "locked":
             mark(st, STAGES[i + 1], "ready")
@@ -104,7 +107,9 @@ def reopen(st: Story, stage: str) -> None:
     for later in STAGES[STAGES.index(stage) + 1 :]:
         if status(st, later) != "locked":
             mark(st, later, "locked", stale=True)
-    st.stage, st.finished = stage, False
+    st.stage = stage
+    if STAGES.index(stage) <= STAGES.index("final"):
+        st.finished = False
 
 
 # ------------------------------------------------------------------ helpers
@@ -820,9 +825,151 @@ def run_final(db: Session, st: Story) -> None:
     assemble(db, st, "final")
 
 
+# ------------------------------------------------------------------ publish pack
+
+
+def _publish(st: Story) -> dict:
+    return copy.deepcopy((st.meta or {}).get("publish") or {})
+
+
+def _save_publish(st: Story, pub: dict) -> None:
+    meta = dict(st.meta or {})
+    meta["publish"] = copy.deepcopy(pub)  # a fresh object: the JSON column only saves what it sees change
+    st.meta = meta
+
+
+def run_publish(db: Session, st: Story, only: list[str] | None = None) -> None:
+    """Titles, description, chapters, tags (one planner call), then 3 thumbnails and 3 Shorts. only=[text|thumbs|
+    shorts] redoes one part; thumbs/shorts reuse the saved plan."""
+    from app.storystudio import publish as PB
+
+    if not st.final_key:
+        raise GateError("render the final video first")
+    parts = [p for p in (only or PB.PARTS) if p in PB.PARTS] or list(PB.PARTS)
+    tl, scenes = PB.timeline(db, st)
+    if not tl:
+        raise GateError("the episode has no timed lines")
+    pub = _publish(st)
+    if "text" in parts or not pub.get("plan"):
+        chars = {c.slug: c for c in cast_of(db, st.channel)}
+        cast = "; ".join(f"{s}: {chars[s].name} — {(chars[s].bible or {}).get('personality', '')[:80]}"
+                         for s in {ln["speaker"] for ln in tl} | set(st.premise.get("cast") or []) if s in chars)  # fmt: skip
+        lines = "\n".join(
+            f"{ln['i']} [{ln['t']:.0f}-{ln['end']:.0f}] {ln['speaker']}: {ln['text']}" for ln in tl
+        )
+        sc = "; ".join(f"{s['index']} @ {PB._mmss(s['t'])} {s['location']}" for s in scenes)
+        prem = {
+            k: st.premise.get(k)
+            for k in ("title", "logline", "true_identity", "bullies", "reveal_device", "moral")
+        }
+        plan = _llm(db, st, "publish", PR.publish(st.title, prem, cast, lines, sc, int(tl[-1]["end"])),
+                    max_tokens=6000, temperature=0.7, validate=lambda d: PB.validate_plan(d, tl))  # fmt: skip
+        titles = plan["titles"][:3]
+        pub = {**pub, "plan": plan, "titles": titles, "title": titles[0]["text"],
+               "description": plan["description"].strip(), "chapters_text": PB.chapters_text(plan.get("chapters") or [], tl),
+               "tags": plan.get("tags") or [], "hashtags": plan.get("hashtags") or [], "check": None}  # fmt: skip
+        _save_publish(st, pub)
+        db.commit()
+    plan = pub["plan"]
+    video = _path(st.final_key)
+    work = PB.make_tmp()
+    try:
+        if "thumbs" in parts:
+            pub["thumbs"] = _publish_thumbs(db, st, plan, tl, video, work)
+            pub["thumb"] = 0
+            _save_publish(st, pub)
+            db.commit()
+        if "shorts" in parts:
+            pub["shorts"] = _publish_shorts(st, plan, tl, video, work)
+            _save_publish(st, pub)
+            db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _publish_thumbs(
+    db: Session, st: Story, plan: dict, tl: list[dict], video: Path, work: Path
+) -> list[dict]:
+    import base64
+
+    from app.kidsniche import providers as KX
+    from app.storystudio import publish as PB
+
+    chars = {c.slug: c for c in cast_of(db, st.channel)}
+    out = []
+    for n, t in enumerate(plan.get("thumbs", [])[:3], 1):
+        ln = tl[t["moment_line"]]
+        refs = [PB._frame(video, (ln["t"] + ln["end"]) / 2, work / f"m{n}.jpg")]
+        who = []
+        for slug in [s for s in t.get("characters") or [] if s in chars][:2]:
+            at = PB._character_time(tl, slug, st.screenplay or {})
+            if at is not None:
+                refs.append(PB._frame(video, at, work / f"c{n}-{slug}.jpg"))
+                who.append(f"{chars[slug].name} = reference {len(refs)}")
+        who_txt = "; ".join(who) or "the characters in reference 1"
+        art, source = work / f"art{n}.jpg", "ai"
+        try:
+            if (st.cost_usd or 0) >= st.budget_usd:
+                raise Paused("budget")
+            img, cost = KX.picture(PB.art_prompt(t, who_txt + "; reference 1 shows the moment"), refs)
+            _record(st, "publish", cost)
+            db.commit()
+            raw = work / f"raw{n}.img"
+            raw.write_bytes(img)
+            audio._ffmpeg("-i", str(raw), "-vf", f"crop=iw:min(ih\\,iw*9/16),scale={PB.THUMB_W}:{PB.THUMB_H}",
+                          "-q:v", "2", str(art))  # fmt: skip
+        except Exception as e:  # noqa: BLE001 — the video frame still makes a thumbnail
+            log.warning("thumbnail art %d: %s — using the video frame", n, e)
+            audio._ffmpeg(
+                "-i", str(refs[0]), "-vf", f"scale={PB.THUMB_W}:{PB.THUMB_H}", "-q:v", "2", str(art)
+            )
+            source = "frame"
+        page = PB.thumb_html(base64.b64encode(art.read_bytes()).decode(), t["headline"], t.get("highlight", ""),
+                             t.get("sub", ""), t.get("sub_side", "left"), seed=n)  # fmt: skip
+        png = PB._still(page, PB.THUMB_W, PB.THUMB_H, work / f"thumb{n}.png")
+        jpg = work / f"thumb{n}.jpg"
+        audio._ffmpeg("-i", str(png), "-q:v", "2", str(jpg))
+        stamp = uuid.uuid4().hex[:8]
+        out.append({"idea": t.get("idea", ""), "headline": t["headline"], "sub": t.get("sub", ""), "source": source,
+                    "key": _put(_key(st, "publish", f"thumb{n}-{stamp}.jpg"), jpg),
+                    "art_key": _put(_key(st, "publish", f"art{n}-{stamp}.jpg"), art)})  # fmt: skip
+    return out
+
+
+def _publish_shorts(st: Story, plan: dict, tl: list[dict], video: Path, work: Path) -> list[dict]:
+    from app.storystudio import publish as PB
+
+    out = []
+    for n, s in enumerate(plan.get("shorts", [])[:3], 1):
+        start, end = PB.short_window(tl, s["from_line"], s["to_line"])
+        ass = work / f"short{n}.ass"
+        ass.write_text(PB.captions_ass(tl, start, end), "utf-8")
+        frame = PB._still(
+            PB.short_frame_html(s.get("hook") or st.title), PB.SW, PB.SH, work / f"frame{n}.png"
+        )
+        mp4 = work / f"short{n}.mp4"
+        PB.cut_short(video, frame, ass, start, end, mp4)
+        out.append({"n": n, "title": s.get("title", ""), "hook": s.get("hook", ""), "start": round(start, 2),
+                    "end": round(end, 2),
+                    "key": _put(_key(st, "publish", f"short{n}-{uuid.uuid4().hex[:8]}.mp4"), mp4)})  # fmt: skip
+    return out
+
+
+def check_publish(db: Session, st: Story, title: str, description: str) -> dict:
+    """Score a title + description against the channel's CTR rules (one planner call)."""
+    prem = {k: st.premise.get(k) for k in ("title", "logline", "true_identity", "reveal_device")}
+    res = _llm(db, st, "publish", PR.publish_check(title, description, prem), max_tokens=2500, temperature=0.3,
+               validate=lambda d: [] if isinstance(d.get("title_score"), int | float) else ["title_score missing"])  # fmt: skip
+    pub = _publish(st)
+    pub["check"] = {**res, "title": title}
+    _save_publish(st, pub)
+    db.commit()
+    return pub["check"]
+
+
 RUNNERS = {"premise": run_premise, "outline": run_outline, "screenplay": run_screenplay, "voice": run_voice,
-           "scenes": run_scenes, "final": run_final}  # fmt: skip
-ITEM_STAGES = {"voice", "scenes"}
+           "scenes": run_scenes, "final": run_final, "publish": run_publish}  # fmt: skip
+ITEM_STAGES = {"voice", "scenes", "publish"}
 
 
 def run_stage(story_id: str, stage: str, only: list[str] | None = None) -> None:
@@ -864,7 +1011,7 @@ def estimate_usd(db: Session, st: Story, stage: str) -> float:
         )
     per_min = st.target_s / 60
     return round({"premise": 0.08, "outline": 0.06, "screenplay": 0.15 * max(1, per_min) + 0.1,
-                  "scenes": 0.04 * max(1, per_min * 2), "final": 0.0}.get(stage, 0.0), 2)  # fmt: skip
+                  "scenes": 0.04 * max(1, per_min * 2), "final": 0.0, "publish": 0.3}.get(stage, 0.0), 2)  # fmt: skip
 
 
 def cleanup_story(st: Story) -> None:

@@ -68,3 +68,38 @@ it("shows premises with originality blocks and later stages locked", async () =>
   expect(screen.getByText("overused formula")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /final video/i })).toBeDisabled();
 });
+
+it("the publish pack shows scored titles, the mobile cut, thumbnails and Shorts; choosing a thumbnail saves it", async () => {
+  const stages = Object.fromEntries(
+    STAGES.map((s) => [s, { status: s === "publish" ? "review" : "approved" }]),
+  );
+  const long = "जिसे भिखारन समझकर भगाया, वही निकली पूरे होटल की मालकिन! | Hindi Kahani";
+  const fetch = mockApi({
+    "/story/stories/p1": {
+      id: "p1", title: "t", target_s: 1200, brief: "", stage: "publish", stages, cost_usd: 3.4, budget_usd: 4,
+      finished: true, created_at: null, final_url: "/v.mp4", animatic_url: null, premise: {}, premises: [],
+      outline: {}, screenplay: {}, judge: {}, meta: {}, lines: [], scenes: [], estimates: {}, final_download: null,
+      srt_url: "/s.srt",
+      publish: {
+        titles: [{ text: long, ctr: 8, why: "insult ↔ power" }, { text: "दूसरा", ctr: 6, why: "" }],
+        title: long, description: "एक बड़ी शादी…", chapters_text: "0:00 शुरुआत\n1:07 मजबूरी", tags: ["hindi kahani"],
+        hashtags: ["#hindikahani"], thumb: 0, check: null, full_description: "एक बड़ी शादी…",
+        thumbs: [0, 1, 2].map((i) => ({ idea: `idea ${i}`, headline: "h", sub: "s", source: "ai", url: `/t${i}.jpg`, download: `/d${i}` })),
+        shorts: [{ n: 1, title: "अम्मा का सच #shorts", hook: "h", start: 731, end: 780, url: "/sh1.mp4", download: "/sd1" }],
+      },
+    }, // prettier-ignore
+  });
+  renderAt("/stories/p1", "/stories/:id", <StoryWorkspacePage />);
+  expect(await screen.findByText("CTR 8/10")).toBeInTheDocument();
+  expect(screen.getByText(/^Phones show:/).querySelector("span")?.textContent).toBe(long.slice(0, 45));
+  expect(screen.getByText("49 s · from 12:11")).toBeInTheDocument();
+  screen.getByRole("button", { name: "Choose thumbnail 3" }).click();
+  await vi.waitFor(() =>
+    expect(
+      fetch.mock.calls.some(
+        ([u, init]) =>
+          String(u).endsWith("/story/stories/p1/publish") && (init as RequestInit)?.body === '{"thumb":2}',
+      ),
+    ).toBe(true),
+  );
+});

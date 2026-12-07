@@ -18,6 +18,7 @@ class Stage(enum.StrEnum):
     voice = "voice"  # one Sarvam take per line (cached)
     scenes = "scenes"  # Scene JSON per scene (validated) + animatic
     final = "final"  # 1080p render, mix, assembly
+    publish = "publish"  # titles, description, chapters, tags, thumbnails, Shorts
 
 
 STAGES: list[str] = [s.value for s in Stage]

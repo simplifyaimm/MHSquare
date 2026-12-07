@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import hmac
 import mimetypes
@@ -323,8 +324,28 @@ def _story_out(db: Session, st: Story, full: bool = True) -> dict:
                  "duration_ms": (s.scene_json or {}).get("duration_ms", 0), "scene_json": s.scene_json,
                  "animatic_url": url(s.animatic_key), "final_url": url(s.final_key)} for s in scenes],
         estimates={stg: P.estimate_usd(db, st, stg) for stg in STAGES},
+        publish=_publish_out(st),
     )  # fmt: skip
     return out
+
+
+def _publish_out(st: Story) -> dict | None:
+    from app.storystudio import publish as PB
+
+    pub = (st.meta or {}).get("publish")
+    if not pub:
+        return None
+    name = _safe(st.title)
+    return {k: pub.get(k) for k in ("titles", "title", "description", "chapters_text", "tags", "hashtags", "thumb",
+                                    "check")} | {  # fmt: skip
+        "full_description": PB.full_description(pub),
+        "thumbs": [{**{k: t.get(k) for k in ("idea", "headline", "sub", "source")}, "url": url(t["key"]),
+                    "download": url(t["key"], download=f"{name}-thumb{i + 1}.jpg")}
+                   for i, t in enumerate(pub.get("thumbs") or [])],
+        "shorts": [{**{k: x.get(k) for k in ("n", "title", "hook", "start", "end")}, "url": url(x["key"]),
+                    "download": url(x["key"], download=f"{name}-short{x['n']}.mp4")}
+                   for x in pub.get("shorts") or []],
+    }  # fmt: skip
 
 
 def _safe(title: str) -> str:
@@ -500,3 +521,51 @@ def redo_scene(story_id: uuid.UUID, index: int, body: NoteBody, db: Session = De
     st.meta = meta
     db.commit()
     return {"scene": sid, "note": notes[sid]}
+
+
+class PublishEdit(BaseModel):
+    title: str | None = Field(None, max_length=100)
+    description: str | None = Field(None, max_length=4500)
+    tags: list[str] | None = Field(None, max_length=40)
+    thumb: int | None = Field(None, ge=0, le=2)
+
+
+@router.put("/stories/{story_id}/publish")
+def edit_publish(story_id: uuid.UUID, body: PublishEdit, db: Session = Depends(get_db)):
+    """Pick/edit the title, description, tags and thumbnail of the publish pack."""
+    st = _get(db, story_id)
+    pub = copy.deepcopy((st.meta or {}).get("publish") or {})
+    if not pub:
+        raise HTTPException(409, "run Publish first")
+    if body.title is not None:
+        pub["title"] = body.title.strip()
+    if body.description is not None:
+        pub["description"] = body.description.strip()
+    if body.tags is not None:
+        pub["tags"] = [t.strip()[:60] for t in body.tags if t.strip()]
+    if body.thumb is not None:
+        if body.thumb >= len(pub.get("thumbs") or []):
+            raise HTTPException(422, "no such thumbnail")
+        pub["thumb"] = body.thumb
+    meta = dict(st.meta or {})
+    meta["publish"] = pub
+    st.meta = meta
+    db.commit()
+    return _story_out(db, st)
+
+
+class CheckBody(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field("", max_length=5000)
+
+
+@router.post("/stories/{story_id}/publish/check")
+def check_publish(story_id: uuid.UUID, body: CheckBody, db: Session = Depends(get_db)):
+    """Score a title + description for click-through (one planner call, a few cents)."""
+    st = _get(db, story_id)
+    try:
+        return P.check_publish(db, st, body.title.strip(), body.description.strip())
+    except P.Paused as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(502, str(e)) from e

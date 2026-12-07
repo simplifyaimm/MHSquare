@@ -219,3 +219,64 @@ Rules:
 - End with a "fade" transition about 400 ms before the end.
 
 Return ONLY the Scene JSON object (scene_id, location, duration_ms, cast, props, timeline)."""
+
+
+# ------------------------------------------------------------------ publish pack (titles, description, thumbnails, Shorts)
+CTR_RULES = """What makes a Hindi power-reveal drama get clicked (YouTube, India, mobile first):
+- Title: ONE long Hindi curiosity line (60–95 characters, Devanagari; a few English words people really use are fine)
+  that states the humiliation AND hints at the reveal, with the strongest words in the first ~45 characters (mobile
+  cuts the rest): "जिसे भिखारन समझकर भगाया, वही निकली ... की मालकिन!". Emotional contrast (insult ↔ power), a
+  concrete status symbol (होटल, कंपनी, करोड़ों), an exclamation at the end. Never a lie about the story, no ALL CAPS
+  English, no emoji spam, no "Part 1" unless it is one.
+- Thumbnail: 2–4 huge Hindi words (the payoff, e.g. "भिखारन निकली मालकिन!") with ONE highlighted word, a small
+  2–3-word sub-hook in a yellow box ("पूरा होटल उसका!"), max two characters with big readable faces and opposite
+  emotions (arrogant ↔ calm, shocked ↔ dignified), one status symbol in the background (hotel entrance, office
+  tower, car), warm glowing light, high contrast. The thumbnail and title must not say the same words — they
+  complete each other.
+- Description: the first two lines (≤ 150 characters) repeat the hook in other words; then a 3–5 line teaser that
+  does NOT give away the twist; chapters; a short call to like/comment/subscribe; 3–5 hashtags.
+- Shorts: 30–58 seconds, starts on a line that hooks with no context needed (a taunt, a shock), builds, ends on the
+  payoff or a cliffhanger that sends people to the full episode."""
+
+
+def publish(title: str, premise: dict, cast: str, timeline: str, scenes: str, duration_s: int) -> str:
+    return f"""You are the packaging lead of a Hindi animated drama channel (YouTube) — titles, thumbnails, description and
+Shorts that maximise click-through and watch time WITHOUT misleading.
+{CTR_RULES}
+
+Episode: {title}  ({duration_s // 60} min {duration_s % 60} s)
+Premise: {premise}
+Characters (slug: who): {cast}
+Scenes (index @ start time, location): {scenes}
+Lines (index [start-end s] speaker: text):
+{timeline}
+
+Return JSON:
+{{"titles": [3 × {{"text", "ctr" (your honest 1–10 click-through estimate), "why" (one line)}}] — best first,
+ "description": "the full description WITHOUT the chapter list and WITHOUT hashtags (they are added after it)",
+ "chapters": [6–12 × {{"line": index of the line where it starts (the first is 0), "title": "2–5 Hindi words"}}],
+ "tags": [15–25 search tags, Hindi and Hinglish/English mixed],
+ "hashtags": [3–5, e.g. "#hindikahani"],
+ "thumbs": [3 DIFFERENT × {{"idea" (one line), "moment_line": index of the line whose picture best shows the moment,
+   "characters": [1–2 slugs], "art": "for an illustrator: who is where (left/right), pose, expression, the status
+   symbol and background, lighting", "headline": "2–4 Hindi words, true to the story (call people what they are in it: a decorator is not a maid)", "highlight": "ONE word of the headline",
+   "sub": "2–3 Hindi words", "sub_side": "left|right" (the side WITHOUT the main face)}}],
+ "shorts": [3 × {{"from_line", "to_line" (inclusive; 30–58 s together), "title": "Hindi Short title ≤ 70 chars",
+   "hook": "≤ 6 Hindi words shown on screen the whole time"}}]}}"""
+
+
+def publish_check(title: str, description: str, premise: dict) -> str:
+    return f"""You are a YouTube packaging reviewer for a Hindi animated drama channel.
+{CTR_RULES}
+
+Premise: {premise}
+Title to check: {title}
+Description to check:
+{description}
+
+Score honestly and return JSON:
+{{"title_score": 1–10, "description_score": 1–10,
+ "checks": [{{"name", "ok": true|false, "note"}}] (length, first 45 characters, curiosity, contrast, status symbol,
+   honesty, description hook, no spoiler, chapters, call to action, hashtags),
+ "better_titles": [3 improved titles],
+ "description_fixes": [up to 4 concrete edits]}}"""

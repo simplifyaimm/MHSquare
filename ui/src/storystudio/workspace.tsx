@@ -16,6 +16,7 @@ import {
   type Story,
 } from "./api";
 import { EXPRESSIONS, POSES, StatusPill, select, usd } from "./pages";
+import { PublishBody } from "./publish";
 
 const RUN_LABEL: Record<Stage, string> = {
   premise: "Propose premises",
@@ -24,6 +25,7 @@ const RUN_LABEL: Record<Stage, string> = {
   voice: "Voice every line",
   scenes: "Stage scenes & render the animatic",
   final: "Render the final video",
+  publish: "Make titles, thumbnails & Shorts",
 };
 
 export function StoryWorkspacePage() {
@@ -135,6 +137,7 @@ function StagePanel({ st, stage }: { st: Story; stage: Stage }) {
       {stage === "voice" && <VoiceBody st={st} />}
       {stage === "scenes" && <ScenesBody st={st} />}
       {stage === "final" && <FinalBody st={st} />}
+      {stage === "publish" && <PublishBody st={st} />}
     </div>
   );
 }

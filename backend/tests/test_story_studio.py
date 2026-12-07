@@ -429,3 +429,188 @@ def test_long_episodes_are_written_in_parts():
     assert len(P._parts(beats[:2], 180)) == 1
     tail = P._parts([*beats[:4], {"name": "x", "seconds": 30}], 510)
     assert len(tail) == 2 and tail[-1][1] == 270
+
+
+# ------------------------------------------------------------------ publish pack
+
+
+def _published_story(db, tmp_path):
+    """A 34-second 'final' episode: one scene, 10 lines of 3 s every 3.2 s (narrator and two characters)."""
+    import subprocess
+
+    from app.storystudio.models import StoryScene
+
+    library.seed(db)
+    speakers = [
+        "narrator",
+        "kamla",
+        "narrator",
+        "vikram",
+        "narrator",
+        "kamla",
+        "narrator",
+        "vikram",
+        "narrator",
+        "kamla",
+    ]
+    sc = {**SC, "cast": ["kamla", "vikram"], "lines": [
+        {"speaker": s, "text": f"लाइन नंबर {i}", "emotion": "neutral", "action": "stand",
+         **({"focus": "vikram"} if s == "narrator" else {})} for i, s in enumerate(speakers)]}  # fmt: skip
+    st = Story(title="निकम्मा दामाद", target_s=34, stages=P.initial_stages(), meta={}, screenplay={"scenes": [sc]},
+               premise={"title": "x", "logline": "y", "cast": ["kamla", "vikram"]})  # fmt: skip
+    db.add(st)
+    db.flush()
+    P.sync_lines(db, st)
+    for ln in db.query(StoryLine).filter_by(story_id=st.id):
+        ln.duration_ms, ln.status = 3000, "done"
+    tl = [{"t": i * 3200, "line": f"s01_l{i + 1:02d}", "speaker": s} for i, s in enumerate(speakers)]
+    db.add(StoryScene(story_id=st.id, index=0, scene_json={"duration_ms": 34000, "timeline": tl}))
+    video = tmp_path / "final.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-f", "lavfi",
+                    "-i", "sine=frequency=300", "-t", "34", "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-c:a", "aac", str(video)], check=True)  # fmt: skip
+    st.final_key = P._put(P._key(st, "final.mp4"), video)
+    for s in P.STAGES[:-1]:
+        P.mark(st, s, "approved")
+    P.mark(st, "publish", "ready")
+    db.commit()
+    return st
+
+
+PLAN = {
+    "titles": [{"text": "जिसे निकम्मा कहा, वही निकला मालिक!", "ctr": 8, "why": "contrast"},
+               {"text": "t2", "ctr": 7, "why": ""}, {"text": "t3", "ctr": 6, "why": ""}],
+    "description": "सास ने दामाद को निकम्मा कहा…",
+    "chapters": [{"line": 0, "title": "शुरुआत"}, {"line": 1, "title": "too close: dropped"},
+                 {"line": 5, "title": "ताना"}],
+    "tags": ["hindi kahani"], "hashtags": ["#hindikahani"],
+    "thumbs": [{"idea": f"i{k}", "moment_line": k, "characters": ["vikram", "kamla"], "art": "a", "headline": "निकम्मा निकला मालिक!",
+                "highlight": "मालिक!", "sub": "पूरी कंपनी उसकी!", "sub_side": "left"} for k in range(3)],
+    "shorts": [{"from_line": 2, "to_line": 8, "title": "दामाद का सच #shorts", "hook": "सास के होश उड़े!"}],
+}  # fmt: skip
+
+
+def _fake_publish(monkeypatch, calls):
+    import subprocess
+
+    from app.kidsniche import providers as KX
+    from app.storystudio import publish as PB
+
+    def llm(db, st, stage, prompt, *, validate=None, **k):
+        calls.append(prompt)
+        if "Title to check" in prompt:
+            return {
+                "title_score": 6,
+                "description_score": 5,
+                "checks": [],
+                "better_titles": ["b"],
+                "description_fixes": [],
+            }
+        assert validate(PLAN) == []
+        return json.loads(json.dumps(PLAN))
+
+    def picture(prompt, refs, size="1536x1024"):
+        calls.append(("image", len(refs)))
+        return refs[0].read_bytes(), 0.04
+
+    def still(page, w, h, out):
+        calls.append(("still", w, h, page))
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=red:s={w}x{h}", "-frames:v", "1",
+                        str(out)], check=True)  # fmt: skip
+        return out
+
+    monkeypatch.setattr(P, "_llm", llm)
+    monkeypatch.setattr(KX, "picture", picture)
+    monkeypatch.setattr(PB, "_still", still)
+
+
+def test_publish_pack_makes_titles_chapters_thumbnails_and_shorts(monkeypatch, tmp_path):
+    import subprocess
+
+    from app.storystudio import publish as PB
+
+    calls: list = []
+    _fake_publish(monkeypatch, calls)
+    with get_sessionmaker()() as db:
+        st = _published_story(db, tmp_path)
+        tl, _ = PB.timeline(db, st)
+        assert [ln["t"] for ln in tl[:3]] == [0.0, 3.2, 6.4] and tl[0]["speaker"] == "narrator"
+        # a Short longer than a minute or shorter than 20 s is sent back
+        assert PB.validate_plan({**PLAN, "shorts": [{"from_line": 0, "to_line": 2}]}, tl)
+        P.run_publish(db, st)
+        pub = st.meta["publish"]
+        assert pub["title"] == PLAN["titles"][0]["text"] and len(pub["titles"]) == 3
+        assert pub["chapters_text"].splitlines() == ["0:00 शुरुआत", "0:16 ताना"]  # first at 0:00, ≥10 s apart
+        assert "⏱️ Chapters\n0:00" in PB.full_description(pub) and "#hindikahani" in PB.full_description(pub)
+        assert len(pub["thumbs"]) == 3 and all(t["source"] == "ai" for t in pub["thumbs"])
+        assert ("image", 3) in calls  # the moment + one close-up per character
+        page = next(c[3] for c in calls if isinstance(c, tuple) and c[0] == "still" and c[1] == 1280)
+        assert 'class="hl"' in page and "पूरी कंपनी उसकी!" in page
+        assert st.meta["costs"]["publish"] == pytest.approx(0.12)
+        (short,) = pub["shorts"]
+        assert short["start"] == pytest.approx(6.1) and short["end"] - short["start"] <= PB.SHORT_MAX_S
+        dims = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                               "-of", "csv=p=0", str(P._path(short["key"]))], capture_output=True, text=True).stdout  # fmt: skip
+        assert dims.strip() == "1080,1920"
+        # redoing only the thumbnails reuses the plan: no new planner call
+        n = sum(isinstance(c, str) for c in calls)
+        P.run_publish(db, st, only=["thumbs"])
+        assert sum(isinstance(c, str) for c in calls) == n and len(st.meta["publish"]["thumbs"]) == 3
+
+
+def test_publish_thumbnail_falls_back_to_the_video_frame(monkeypatch, tmp_path):
+    from app.kidsniche import providers as KX
+    from app.llm.errors import ErrorKind, LLMError
+
+    calls: list = []
+    _fake_publish(monkeypatch, calls)
+
+    def broke(*a, **k):
+        raise LLMError(ErrorKind.invalid, "the image model returned no picture (filtered)")
+
+    monkeypatch.setattr(KX, "picture", broke)
+    with get_sessionmaker()() as db:
+        st = _published_story(db, tmp_path)
+        P.run_publish(db, st, only=["text", "thumbs"])
+        assert [t["source"] for t in st.meta["publish"]["thumbs"]] == ["frame"] * 3
+        assert "shorts" not in st.meta["publish"]
+
+
+def test_captions_for_a_short_are_clipped_to_its_window():
+    from app.storystudio import publish as PB
+
+    tl = [{"t": 0.0, "end": 3.0, "speaker": "narrator", "text": "एक {दिन}"},
+          {"t": 3.2, "end": 6.2, "speaker": "kamla", "text": "निकम्मा!"},
+          {"t": 9.0, "end": 12.0, "speaker": "narrator", "text": "बाहर"}]  # fmt: skip
+    ass = PB.captions_ass(tl, 2.0, 8.0)
+    ev = [ln for ln in ass.splitlines() if ln.startswith("Dialogue:")]
+    assert ev == ["Dialogue: 0,0:00:00.00,0:00:01.00,N,,0,0,0,,एक (दिन)",
+                  "Dialogue: 0,0:00:01.20,0:00:04.20,D,,0,0,0,,निकम्मा!"]  # fmt: skip
+
+
+def test_publish_api_edits_and_checks(api, monkeypatch, tmp_path):
+    calls: list = []
+    _fake_publish(monkeypatch, calls)
+    with get_sessionmaker()() as db:
+        st = _published_story(db, tmp_path)
+        sid = str(st.id)
+        assert api.put(f"/api/story/stories/{sid}/publish", json={"title": "x"}).status_code == 409
+        P.run_publish(db, st, only=["text", "thumbs"])
+    out = api.get(f"/api/story/stories/{sid}").json()["publish"]
+    assert out["title"] == PLAN["titles"][0]["text"] and out["thumbs"][0]["download"]
+    assert out["full_description"].startswith(PLAN["description"])
+    r = api.put(
+        f"/api/story/stories/{sid}/publish", json={"title": "नया टाइटल", "thumb": 2, "tags": [" a ", ""]}
+    )
+    assert r.status_code == 200
+    assert (r.json()["publish"]["title"], r.json()["publish"]["thumb"], r.json()["publish"]["tags"]) == (
+        "नया टाइटल",
+        2,
+        ["a"],
+    )
+    assert api.put(f"/api/story/stories/{sid}/publish", json={"thumb": 2}).status_code == 200
+    chk = api.post(
+        f"/api/story/stories/{sid}/publish/check", json={"title": "नया टाइटल", "description": "d"}
+    ).json()
+    assert chk["title_score"] == 6 and chk["title"] == "नया टाइटल"
+    assert api.get(f"/api/story/stories/{sid}").json()["publish"]["check"]["title_score"] == 6

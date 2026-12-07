@@ -3,7 +3,7 @@ import { api } from "@/lib/api";
 
 /** Story Studio (backend: app/storystudio). Animated Hindi drama drawn by engine2d, voiced by Sarvam. */
 
-export const STAGES = ["premise", "outline", "screenplay", "voice", "scenes", "final"] as const;
+export const STAGES = ["premise", "outline", "screenplay", "voice", "scenes", "final", "publish"] as const;
 export type Stage = (typeof STAGES)[number];
 
 export const STAGE_LABEL: Record<Stage, string> = {
@@ -13,6 +13,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   voice: "Voices",
   scenes: "Scenes & animatic",
   final: "Final video",
+  publish: "Publish pack",
 };
 
 export type StageState = {
@@ -141,6 +142,37 @@ export type StorySummary = {
   format?: string;
 };
 
+export type PublishCheck = {
+  title: string;
+  title_score: number;
+  description_score: number;
+  checks?: { name: string; ok: boolean; note?: string }[];
+  better_titles?: string[];
+  description_fixes?: string[];
+};
+
+export type Publish = {
+  titles: { text: string; ctr: number; why: string }[];
+  title: string;
+  description: string;
+  chapters_text: string;
+  tags: string[];
+  hashtags: string[];
+  thumb: number | null;
+  check: PublishCheck | null;
+  full_description: string;
+  thumbs: { idea: string; headline: string; sub: string; source: string; url: string; download: string }[];
+  shorts: {
+    n: number;
+    title: string;
+    hook: string;
+    start: number;
+    end: number;
+    url: string;
+    download: string;
+  }[];
+};
+
 export type Story = StorySummary & {
   premises: Premise[];
   premise: Premise | Record<string, never>;
@@ -161,6 +193,7 @@ export type Story = StorySummary & {
   estimates: Record<Stage, number>;
   final_download: string | null;
   srt_url: string | null;
+  publish?: Publish | null;
 };
 
 const running = (s?: { stages: Record<string, StageState> }) =>
@@ -233,6 +266,12 @@ export function useStoryMutations(id?: string) {
     ),
     sceneNote: m((v: { index: number; note: string }) =>
       api(`/story/stories/${id}/scenes/${v.index}/redo`, json("POST", { note: v.note })),
+    ),
+    editPublish: m((v: { title?: string; description?: string; tags?: string[]; thumb?: number }) =>
+      api(`/story/stories/${id}/publish`, json("PUT", v)),
+    ),
+    checkPublish: m((v: { title: string; description: string }) =>
+      api<PublishCheck>(`/story/stories/${id}/publish/check`, json("POST", v)),
     ),
   };
 }

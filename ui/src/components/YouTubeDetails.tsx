@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 const area =
   "w-full rounded-lg border border-border bg-surface-2 p-3 text-sm leading-relaxed focus:border-accent focus:outline-none";
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false);
   return (
     <Button
