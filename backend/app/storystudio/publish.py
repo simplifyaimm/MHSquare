@@ -42,8 +42,12 @@ def timeline(db: Session, st: Story) -> tuple[list[dict], list[dict]]:
     rows = db.scalars(select(StoryScene).where(StoryScene.story_id == st.id).order_by(StoryScene.index)).all()
     lines = {ln.key: ln for ln in db.scalars(select(StoryLine).where(StoryLine.story_id == st.id))}
     sp = (st.screenplay or {}).get("scenes", [])
-    out, scenes, offset = [], [], 0
-    for r in rows:
+    from app.storystudio.pipeline import scene_starts
+
+    out, scenes = [], []
+    for r, offset in zip(
+        rows, scene_starts(st, [r.scene_json or {"duration_ms": 0} for r in rows]), strict=True
+    ):
         scenes.append({"index": r.index, "t": offset / 1000,
                        "location": sp[r.index].get("location", "") if r.index < len(sp) else ""})  # fmt: skip
         for ev in (r.scene_json or {}).get("timeline", []):
@@ -52,7 +56,6 @@ def timeline(db: Session, st: Story) -> tuple[list[dict], list[dict]]:
                 a = (offset + ev["t"]) / 1000
                 out.append({"i": len(out), "t": round(a, 2), "end": round(a + ln.duration_ms / 1000, 2),
                             "speaker": ln.speaker, "text": ln.text, "scene": r.index})  # fmt: skip
-        offset += (r.scene_json or {}).get("duration_ms", 0)
     return out, scenes
 
 

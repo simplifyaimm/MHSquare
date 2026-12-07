@@ -169,3 +169,29 @@ test("a sprite character shows one pose picture per frame: by pose/expression, l
   const svg = sceneSvg(c, assets);
   assert.ok(svg.includes('id="dadi-sp-point"') && !svg.includes('id="dadi-head"'), "sprites replace the puppet");
 });
+
+test("painted sets carry background extras: they idle, react to a crowd event, and passers-by walk through", () => {
+  const { scene, assets } = sample();
+  const img = (w = 400, h = 1100) => ({ src: "data:image/png;base64,AAAA", w, h, ax: 0.5 });
+  const loc = scene.location.asset;
+  assets.locations[loc] = {
+    ...assets.locations[loc],
+    image: "data:image/jpeg;base64,AAAA",
+    extras: [
+      { sprites: { stand: img(), shocked: img(), bow: img() }, x: 0.2, depth: 0.7 },
+      { sprites: { stand: img() }, x: 0.8 },
+      { sprites: { walk1: img(), walk2: img() }, x: 0.1, speed: 0.05, facing: "left" },
+    ],
+  };
+  scene.timeline = [...scene.timeline, { t: 1500, crowd: "bow" }];
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const a = frameAt(c, 500).extras, b = frameAt(c, 2000).extras;
+  assert.equal(a[0].sprite, "stand");
+  assert.equal(b[0].sprite, "bow");
+  assert.equal(b[1].sprite, "stand"); // no bow picture: stays standing
+  assert.ok(a[0].y < c.loc.floorY && a[1].y < c.loc.floorY, "extras stand behind the cast's feet line");
+  assert.ok(b[2].x < a[2].x, "the passer-by walks left");
+  assert.ok(new Set([0, 300, 600, 900].map((t) => frameAt(c, t).extras[2].sprite)).size === 2);
+  const svg = sceneSvg(c, assets);
+  assert.ok(svg.indexOf('id="ex0"') < svg.indexOf(`id="${scene.cast[0].char}"`), "extras are drawn behind the cast");
+});

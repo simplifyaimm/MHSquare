@@ -217,6 +217,9 @@ Rules:
 - Poses: {poses}. Expressions: {expressions}. Props (optional, only these): {props}.
 - x is 0..1 across the location; speakers face each other.
 - End with a "fade" transition about 400 ms before the end.
+- Bystanders (staff, customers, passers-by) may stand in the background of busy places: {{"t": ..., "crowd":
+  "shocked"}} when they react to a public insult or a reveal, {{"t": ..., "crowd": "bow"}} when they bow to someone
+  (a reveal of the owner), {{"t": ..., "crowd": "idle"}} to calm them again. Use it only at such moments.
 
 Return ONLY the Scene JSON object (scene_id, location, duration_ms, cast, props, timeline)."""
 

@@ -665,7 +665,77 @@ def _loc_spec(loc: StoryLocation, time: str, paint: bool = True) -> dict:
     key = backdrops.key_of(loc, backdrops.lighting(time)) if paint and backdrops.wanted(loc) else None
     if key and _path(key).exists():
         spec.update(image=backdrops.data_uri(_path(key)), floor=backdrops.FLOOR)
+        extras = SP.extras_assets(loc, lambda k: _path(k).read_bytes())
+        if extras:
+            spec["extras"] = extras
     return spec
+
+
+def ensure_extras(db: Session, st: Story, scenes: list[dict]) -> None:
+    """Draw the background people of the painted locations these scenes use (once per location). After the cast:
+    the characters come first when the budget is short."""
+    if not painted(st):
+        return
+    used = {sc["location"]["asset"] for sc in scenes}
+    with tempfile.TemporaryDirectory() as td:
+        artist = SP.Artist(_put, lambda k: _path(k).read_bytes(), Path(td))
+        for loc in locations_of(db, st.channel):
+            if loc.slug not in used or not backdrops.wanted(loc):
+                continue
+            left = max(0.0, st.budget_usd - (st.cost_usd or 0) - artist.cost)
+            art = SP.ensure_extras(loc, artist, left)
+            if art is not None:
+                loc.params = {**(loc.params or {}), "extras_art": art}
+    if artist.cost:
+        _record(st, "scenes", artist.cost)
+    db.commit()
+
+
+LEAD_MS = 1800  # a new place or time opens on the set for a moment before anyone speaks
+JOIN_SAME, JOIN_NEW = 500, 900  # dissolves between scenes: same place / a new place or time
+
+
+def _place(sc: dict) -> tuple:
+    loc = sc.get("location")
+    return (loc.get("asset"), loc.get("time")) if isinstance(loc, dict) else (loc, sc.get("time"))
+
+
+def painted_staging(scene: dict, establish: bool) -> dict:
+    """Painted episodes are joined by dissolves, so a scene doesn't fade to black itself; a scene in a new place
+    opens on a wide, slowly moving look at the set (the lines start after it)."""
+    s = json.loads(json.dumps(scene))
+    end = s["duration_ms"]
+    s["timeline"] = [e for e in s["timeline"] if not ("transition" in e and e["t"] >= end - 1200)]
+    if establish:
+        for e in s["timeline"]:
+            e["t"] += LEAD_MS
+        for c in s["cast"]:
+            if c.get("enter"):
+                c["enter_at"] = c.get("enter_at", 0) + LEAD_MS
+        s["timeline"].insert(
+            0, {"t": 0, "camera": {"shot": "wide", "move": "pan_right", "duration": LEAD_MS + 1200}}
+        )
+        s["duration_ms"] = end + LEAD_MS
+    return s
+
+
+def scene_joins(st: Story, scenes: list[dict]) -> list[int]:
+    """The dissolve (ms) into each scene of the episode (0 for the first, and for every scene of a drawn story)."""
+    if not painted(st):
+        return [0] * len(scenes)
+    return [0] + [
+        JOIN_SAME if _place(a) == _place(b) else JOIN_NEW for a, b in zip(scenes, scenes[1:], strict=False)
+    ]
+
+
+def scene_starts(st: Story, scenes: list[dict]) -> list[int]:
+    """Where each scene starts in the final video (ms): the dissolves overlap neighbours."""
+    joins, out, t = scene_joins(st, scenes), [], 0
+    for k, sc in enumerate(scenes):
+        t -= joins[k]
+        out.append(t)
+        t += sc["duration_ms"]
+    return out
 
 
 def ensure_backdrops(db: Session, st: Story) -> None:
@@ -758,6 +828,9 @@ def build_scene(
             raise
         except Exception as e:  # noqa: BLE001 - the deterministic director always works
             errs = [f"LLM scene fell back to the auto director: {e}"[:300]]
+    if painted(st):
+        prev = st.screenplay["scenes"][i - 1] if i else None
+        scene = painted_staging(scene, establish=prev is None or _place(prev) != _place(sc))
     final_errs = scene_check.check_scene(scene, characters=chars, locations=locs, lines=durs)
     if final_errs:
         raise ValueError(f"scene {i + 1}: " + "; ".join(final_errs[:5]))
@@ -809,7 +882,8 @@ def render_scene(db: Session, st: Story, row: StoryScene, lines: list[StoryLine]
         parts = []
         for n, start in enumerate(range(0, total, CHUNK_MS)):
             dur = min(CHUNK_MS, total - start)
-            js = scene_js(scene, assets, w, h, fade_in_ms=300 if start == 0 else 0, offset_ms=start)
+            fade = (600 if row.index == 0 else 0) if painted(st) else 300
+            js = scene_js(scene, assets, w, h, fade_in_ms=fade if start == 0 else 0, offset_ms=start)
             res = renderer.render(
                 html="", css="", js=js, theme_css="", width=w, height=h, fps=fps, duration_ms=dur
             )
@@ -839,13 +913,17 @@ def assemble(db: Session, st: Story, quality: str) -> str:
     keys = [r.animatic_key if quality == "animatic" else r.final_key for r in rows]
     if not keys or not all(keys):
         raise ValueError("some scenes have no render")
+    joins = scene_joins(st, [r.scene_json for r in rows])
     with tempfile.TemporaryDirectory() as td:
-        lst = Path(td) / "list.txt"
-        lst.write_text("".join(f"file '{_path(k)}'\n" for k in keys), "utf-8")
         out = Path(td) / "episode.mp4"
-        audio._ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-c:v", "copy",
-                      "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-                      "-movflags", "+faststart", str(out))  # fmt: skip
+        if any(joins):
+            dissolve_join([_path(k) for k in keys], [r.scene_json["duration_ms"] for r in rows], joins, out)
+        else:
+            lst = Path(td) / "list.txt"
+            lst.write_text("".join(f"file '{_path(k)}'\n" for k in keys), "utf-8")
+            audio._ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-c:v", "copy",
+                          "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                          "-movflags", "+faststart", str(out))  # fmt: skip
         key = _put(_key(st, f"{quality}.mp4"), out)
         if quality == "final":
             srt = Path(td) / "episode.srt"
@@ -858,21 +936,39 @@ def assemble(db: Session, st: Story, quality: str) -> str:
     return key
 
 
+def dissolve_join(paths: list[Path], durs_ms: list[int], joins: list[int], out: Path) -> None:
+    """Join scene videos with dissolves (video xfade + audio acrossfade), then normalise loudness."""
+    inputs, fv, fa = [], [], []
+    v, a, length = "[0:v]", "[0:a]", durs_ms[0]
+    for p in paths:
+        inputs += ["-i", str(p)]
+    for k in range(1, len(paths)):
+        j = max(1, joins[k])
+        fv.append(
+            f"{v}[{k}:v]xfade=transition=fade:duration={j / 1000:.3f}:offset={(length - j) / 1000:.3f}[v{k}]"
+        )
+        fa.append(f"{a}[{k}:a]acrossfade=d={j / 1000:.3f}:c1=tri:c2=tri[a{k}]")
+        v, a, length = f"[v{k}]", f"[a{k}]", length + durs_ms[k] - j
+    fa.append(f"{a}loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
+    audio._ffmpeg(*inputs, "-filter_complex", ";".join(fv + fa), "-map", v, "-map", "[aout]",
+                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+                  "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(out))  # fmt: skip
+
+
 def _ts(ms: int) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
 def make_srt(db: Session, st: Story, rows: list[StoryScene]) -> str:
     lines = {ln.key: ln for ln in db.scalars(select(StoryLine).where(StoryLine.story_id == st.id))}
-    out, n, offset = [], 1, 0
-    for r in rows:
+    out, n = [], 1
+    for r, offset in zip(rows, scene_starts(st, [r.scene_json for r in rows]), strict=True):
         for ev in r.scene_json["timeline"]:
             ln = lines.get(ev.get("line", ""))
             if ln:
                 a = offset + ev["t"]
                 out.append(f"{n}\n{_ts(a)} --> {_ts(a + ln.duration_ms)}\n{ln.text}\n")
                 n += 1
-        offset += r.scene_json["duration_ms"]
     return "\n".join(out)
 
 
@@ -893,6 +989,7 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
         db.commit()
         todo.append(row)
     ensure_sprites(db, st, [r.scene_json for r in todo])  # all scenes first: the poses are drawn in one batch
+    ensure_extras(db, st, [r.scene_json for r in todo])
     for row in todo:
         render_scene(db, st, row, by.get(row.index, []), "animatic")
     db.execute(

@@ -67,12 +67,26 @@ export interface LocationSpec {
   variant?: number; // small layout variations, deterministic
   image?: string; // a painted backdrop (data: URI or URL): replaces the drawn template; characters stand on it
   floor?: number; // with image: where the feet stand, 0..1 down the frame (default 0.87)
+  extras?: Extra[]; // with image: background people
 }
 
 export const SHOTS = ["wide", "two_shot", "medium", "closeup", "reaction"] as const;
 export type ShotType = (typeof SHOTS)[number];
 export const CAMERA_MOVES = ["none", "push_in", "pull_out", "pan_left", "pan_right", "shake"] as const;
 export type CameraMove = (typeof CAMERA_MOVES)[number];
+export const CROWD_REACTIONS = ["idle", "shocked", "bow"] as const;
+export type CrowdReaction = (typeof CROWD_REACTIONS)[number];
+
+/** A background extra on a painted set: drawn pictures (stand, and optionally shocked / bow, or walk1+walk2 for a
+ * passer-by), where they stand (x 0..1 across the world), how far back (depth 0..1: higher and smaller). */
+export interface Extra {
+  sprites: Partial<Record<"stand" | "shocked" | "bow" | "walk1" | "walk2", Sprite>>;
+  x: number;
+  depth?: number;
+  facing?: "left" | "right";
+  speed?: number; // a passer-by: share of the world width walked per second (direction = facing)
+}
+
 export const TRANSITIONS = ["cut", "fade", "dip_to_black", "wipe"] as const;
 export type Transition = (typeof TRANSITIONS)[number];
 
@@ -108,7 +122,8 @@ export type TimelineEvent =
   | { t: number; move: { char: string; to_x: number; walk?: boolean; duration: number } }
   | { t: number; face: { char: string; facing: "left" | "right" } }
   | { t: number; sfx: string }
-  | { t: number; transition: Transition; duration?: number };
+  | { t: number; transition: Transition; duration?: number }
+  | { t: number; crowd: CrowdReaction };
 
 export interface Scene {
   scene_id: string;

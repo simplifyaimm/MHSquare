@@ -486,6 +486,28 @@
               "t",
               "transition"
             ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600000
+              },
+              "crowd": {
+                "enum": [
+                  "idle",
+                  "shocked",
+                  "bow"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "crowd"
+            ]
           }
         ]
       }

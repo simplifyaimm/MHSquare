@@ -8,7 +8,7 @@ import { PROP_NAMES } from "../src/props.ts";
 import { EXPRESSION_SPRITE, GESTURE_POSES, POSE_SPRITE, SPRITE_FALLBACK, SPRITE_HEIGHT, SPRITE_KEYS, TALKABLE } from "../src/sprites.ts";
 import { CLOTH, HAIR_COLOURS, SKIN_TONES } from "../src/palette.ts";
 import {
-  ACCESSORIES, AGES, BUILDS, CAMERA_MOVES, DRESSINGS, EXPRESSION_LIST, GENDERS, HAIR_STYLES, OUTFITS, POSE_LIST, SHOTS, TIMES, TRANSITIONS,
+  ACCESSORIES, AGES, BUILDS, CAMERA_MOVES, DRESSINGS, EXPRESSION_LIST, GENDERS, HAIR_STYLES, OUTFITS, POSE_LIST, SHOTS, TIMES, TRANSITIONS, CROWD_REACTIONS,
 } from "../src/types.ts"; // prettier-ignore
 
 const out = new URL("../schema/", import.meta.url);
@@ -73,6 +73,7 @@ const scene = {
             event("face", obj({ char: id, facing: en(["left", "right"]) }, ["char", "facing"])),
             event("sfx", id),
             event("transition", en(TRANSITIONS), { duration: { type: "integer", minimum: 0, maximum: 3000 } }),
+            event("crowd", en(CROWD_REACTIONS)),
           ],
         },
       },

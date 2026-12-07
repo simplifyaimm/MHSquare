@@ -767,3 +767,38 @@ def test_sprite_keying_clears_background_enclosed_by_the_figure():
     fig, _ = SP.key_figure(buf.getvalue())
     assert fig.getpixel((80, 150))[3] == 0  # inside the hole (x 180 in the picture)
     assert fig.getpixel((20, 150))[3] > 200  # the body stays
+
+
+def test_painted_scenes_dissolve_and_a_new_place_opens_on_the_set():
+    sc = {"scene_id": "s1", "location": {"asset": "mansion_hall", "time": "noon"}, "duration_ms": 5000,
+          "cast": [{"char": "a", "x": 0.5, "facing": "left", "enter": "left"}],
+          "timeline": [{"t": 0, "camera": {"shot": "medium"}}, {"t": 700, "line": "l1", "speaker": "a"},
+                       {"t": 4600, "transition": "fade", "duration": 400}]}  # fmt: skip
+    s = P.painted_staging(sc, establish=True)
+    assert s["duration_ms"] == 5000 + P.LEAD_MS
+    assert not any("transition" in e for e in s["timeline"])  # dissolves join the scenes instead
+    assert s["timeline"][0]["camera"]["shot"] == "wide" and s["cast"][0]["enter_at"] == P.LEAD_MS
+    assert next(e for e in s["timeline"] if "line" in e)["t"] == 700 + P.LEAD_MS
+    assert P.painted_staging(sc, establish=False)["duration_ms"] == 5000
+    st = Story(channel="story", title="t", target_s=60, budget_usd=4, stages=P.initial_stages(),
+               meta={"art_style": P.ART_STYLE})  # fmt: skip
+    other = {**sc, "location": {"asset": "office", "time": "noon"}}
+    assert P.scene_joins(st, [sc, sc, other]) == [0, P.JOIN_SAME, P.JOIN_NEW]
+    assert P.scene_starts(st, [sc, sc, other]) == [0, 5000 - P.JOIN_SAME, 10000 - P.JOIN_SAME - P.JOIN_NEW]
+    st.meta = {}
+    assert P.scene_starts(st, [sc, sc, other]) == [0, 5000, 10000]
+
+
+def test_extras_are_sent_only_when_drawn():
+    from app.storystudio import sprites as SP
+    from app.storystudio.models import StoryLocation
+
+    loc = StoryLocation(slug="car_showroom", name="x", template="office", params={})
+    plan = SP.extras_plan(loc)
+    assert plan and any(e.get("speed") for e in plan)
+    first = plan[0]["desc"]
+    loc.params = {"extras_art": {first: {"stand": {"key": "k", "w": 10, "h": 30, "ax": 0.5}}}}
+    out = SP.extras_assets(loc, lambda k: b"img")
+    assert len(out) == 1 and set(out[0]["sprites"]) == {"stand"}
+    loc.params = {"extras": False}
+    assert SP.extras_plan(loc) == []

@@ -446,3 +446,102 @@ def assets(c: StoryCharacter, keys: set[str], read) -> dict:
     send = resolve(set(sp), keys | {"stand"})
     return {k: {"src": "data:image/webp;base64," + base64.b64encode(read(sp[k]["key"])).decode(), "w": sp[k]["w"],
                 "h": sp[k]["h"], "ax": sp[k]["ax"]} for k in sorted(send)}  # fmt: skip
+
+
+# ------------------------------------------------------------------ background extras (painted sets only)
+
+STAFF = ("stand", "shocked", "bow")
+EXTRAS: dict[str, list[dict]] = {
+    "car_showroom": [
+        {"desc": "a young male showroom salesman in a navy blazer, white shirt, grey trousers and a name badge",
+         "x": 0.1, "depth": 0.5, "facing": "right", "poses": STAFF},
+        {"desc": "a young female showroom receptionist in a maroon blazer uniform, hair in a neat bun",
+         "x": 0.9, "depth": 0.65, "facing": "left", "poses": STAFF},
+        {"desc": "a well-dressed middle-aged businessman customer in a light blue shirt holding a car brochure",
+         "x": 0.32, "depth": 1.0, "facing": "right", "poses": ("stand",)},
+        {"desc": "a young woman customer in a kurti and jeans with a handbag", "x": 0.75, "depth": 1.0,
+         "facing": "left", "speed": 0.02},
+    ],
+    "city_street": [
+        {"desc": "a middle-aged man in a checked shirt carrying a cloth bag", "x": 0.2, "depth": 0.85,
+         "facing": "right", "speed": 0.03},
+        {"desc": "a woman in a cotton saree carrying a vegetable basket", "x": 0.7, "depth": 1.0, "facing": "left",
+         "speed": 0.022},
+        {"desc": "a roadside tea seller in a vest and lungi holding a steel kettle", "x": 0.88, "depth": 0.6,
+         "facing": "left", "poses": ("stand",)},
+    ],
+    "mansion_hall": [
+        {"desc": "a male house servant in a white uniform with a tray", "x": 0.1, "depth": 0.6, "facing": "right",
+         "poses": STAFF},
+        {"desc": "a female house help in a simple cotton saree", "x": 0.9, "depth": 0.7, "facing": "left",
+         "poses": STAFF},
+    ],
+    "village_street": [
+        {"desc": "an old village man in a dhoti and turban with a walking stick", "x": 0.15, "depth": 0.8,
+         "facing": "right", "speed": 0.015},
+        {"desc": "a village woman in a colourful saree carrying a brass pot", "x": 0.8, "depth": 1.0,
+         "facing": "left", "speed": 0.02},
+    ],
+}  # fmt: skip
+EXTRA_STYLE = "A background extra (minor character) — "
+
+
+def extras_plan(loc) -> list[dict]:
+    p = loc.params or {}
+    if p.get("extras") is False:
+        return []
+    return p.get("extras_cast") or EXTRAS.get(loc.slug) or EXTRAS.get(loc.template, [])
+
+
+def extra_keys(e: dict) -> tuple[str, ...]:
+    return ("walk1", "walk2") if e.get("speed") else tuple(e.get("poses") or ("stand",))
+
+
+def ensure_extras(loc, artist: Artist, budget_left: float) -> dict | None:
+    """Draw the location's missing extras (base picture from words, other poses from it). Returns the new
+    `extras_art` ({desc: {key: entry}}) or None when nothing changed."""
+    have = dict((loc.params or {}).get("extras_art") or {})
+    changed = False
+    for i, e in enumerate(extras_plan(loc)):
+        got = dict(have.get(e["desc"]) or {})
+        slug = f"extra-{loc.slug}-{i}"
+        for k in extra_keys(e):
+            if k in got:
+                continue
+            if artist.cost + USD > budget_left:
+                return have if changed else None
+            first = "walk1" if e.get("speed") else "stand"
+            try:
+                if k == first:
+                    raw, cost = _draw(
+                        f"{STYLE}\n{EXTRA_STYLE}{e['desc']}, Indian.\n{FACING} Pose: {POSES[k]}.", None
+                    )
+                else:
+                    ref = artist.read(got[first]["raw"]) if first in got else None
+                    if ref is None:
+                        break
+                    raw, cost = _draw(pose_prompt(k), ref)
+            except Exception as ex:  # noqa: BLE001 — the set stays emptier
+                log.warning("extra %s/%s failed: %s", slug, k, ex)
+                break
+            artist.cost += cost
+            got[k] = artist._entry(slug, k, raw)
+            changed = True
+        have[e["desc"]] = got
+    return have if changed else None
+
+
+def extras_assets(loc, read) -> list[dict]:
+    """The engine's `extras` for a painted location: only extras whose pictures are all drawn."""
+    art = (loc.params or {}).get("extras_art") or {}
+    out = []
+    for e in extras_plan(loc):
+        got = art.get(e["desc"]) or {}
+        keys = [k for k in extra_keys(e) if k in got]
+        if not keys or (e.get("speed") and len(keys) < 2):
+            continue
+        sp = {k: {"src": "data:image/webp;base64," + base64.b64encode(read(got[k]["key"])).decode(),
+                  "w": got[k]["w"], "h": got[k]["h"], "ax": got[k]["ax"]} for k in keys}  # fmt: skip
+        out.append({"sprites": sp, "x": e["x"], "depth": e.get("depth", 0.6), "facing": e.get("facing", "right"),
+                    **({"speed": e["speed"]} if e.get("speed") else {})})  # fmt: skip
+    return out

@@ -5,6 +5,8 @@ import type {
   CharacterTraits,
   CameraMove,
   CastEntry,
+  CrowdReaction,
+  Extra,
   Expression,
   Pose,
   Scene,
@@ -84,6 +86,7 @@ export interface Frame {
   camera: { cx: number; cy: number; z: number };
   chars: Record<string, CharFrame>;
   overlay: number; // black overlay opacity
+  extras: ExtraFrame[];
   wipe: number; // 0..1 wipe progress
   subtitle: string;
 }
@@ -97,6 +100,8 @@ export interface Compiled {
   lines: LineSpan[];
   cameras: { t: number; shot: ShotType; target?: string; move: CameraMove; dur: number }[];
   transitions: { t: number; kind: string; dur: number }[];
+  extras: Extra[];
+  crowd: { t: number; react: CrowdReaction }[];
   opts: PlayerOptions;
 }
 
@@ -161,8 +166,10 @@ export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions):
     if ("camera" in e) cameras.push({ t: e.t, shot: e.camera.shot, target: e.camera.target, move: e.camera.move ?? "none", dur: e.camera.duration ?? 3000 });
     if ("transition" in e) transitions.push({ t: e.t, kind: e.transition, dur: (e as { duration?: number }).duration ?? 600 });
   }
+  const crowd = events.flatMap((e) => ("crowd" in e ? [{ t: e.t, react: e.crowd }] : []));
+  const extras = locSpec.image ? (locSpec.extras ?? []) : [];
   if (!cameras.length || cameras[0].t > 0) cameras.unshift({ t: 0, shot: "wide", move: "none", dur: 0 });
-  return { scene, loc, W, H, tracks, lines, cameras, transitions, opts };
+  return { scene, loc, W, H, tracks, lines, cameras, transitions, extras, crowd, opts };
 }
 
 // ------------------------------------------------------------------------------------------- per-character
@@ -354,7 +361,43 @@ export function frameAt(c: Compiled, t: number): Frame {
     else if (tr.kind !== "cut") overlay = Math.max(overlay, k);
   }
   const line = c.lines.find((l) => l.start <= t && t < l.end + 150);
-  return { t, camera, chars, overlay, wipe, subtitle: c.opts.subtitles ? (line?.text ?? "") : "" };
+  return { t, camera, chars, overlay, wipe, extras: extrasAt(c, t), subtitle: c.opts.subtitles ? (line?.text ?? "") : "" };
+}
+
+// ------------------------------------------------------------------------------------------- background extras
+
+const EXTRA_H = 0.5; // an adult extra's height at depth 0, as a share of the frame height
+const EXTRA_BACK = 0.075; // how far up the frame depth 1 moves the feet
+
+export interface ExtraFrame {
+  x: number;
+  y: number;
+  scale: number;
+  facing: number;
+  sprite: string;
+  breathe: number;
+}
+
+function extraGeom(c: Compiled, e: Extra): { y: number; h: number } {
+  const d = clamp(e.depth ?? 0.6, 0, 1);
+  return { y: c.loc.floorY - d * EXTRA_BACK * c.H, h: c.H * EXTRA_H * (1 - 0.28 * d) };
+}
+
+export function extrasAt(c: Compiled, t: number): ExtraFrame[] {
+  const react = [...c.crowd].reverse().find((k) => k.t <= t)?.react ?? "idle";
+  return c.extras.map((e, i) => {
+    const g = extraGeom(c, e);
+    const dir = e.facing === "left" ? -1 : 1;
+    let x = e.x * c.loc.worldW;
+    let sprite = "stand";
+    if (e.speed && e.sprites.walk1 && e.sprites.walk2) {
+      const span = c.loc.worldW * 1.3;
+      x = ((((e.x * c.loc.worldW + dir * e.speed * c.loc.worldW * (t / 1000)) % span) + span) % span) - c.loc.worldW * 0.15;
+      sprite = Math.floor((t + i * 130) / 300) % 2 ? "walk2" : "walk1";
+    } else if (react !== "idle" && e.sprites[react]) sprite = react;
+    const breathe = 1 + 0.008 * Math.sin(t / 620 + i * 1.7);
+    return { x, y: g.y, scale: 1, facing: dir, sprite, breathe };
+  });
 }
 
 // ------------------------------------------------------------------------------------------- SVG + DOM
@@ -378,7 +421,7 @@ export function sceneSvg(c: Compiled, assets: SceneAssets): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block">
 <defs><filter id="e2d-ink" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB"><feMorphology in="SourceAlpha" operator="dilate" radius="2.2" result="d"/><feFlood flood-color="#2b1a12" flood-opacity="0.92"/><feComposite in2="d" operator="in" result="o"/><feMerge><feMergeNode in="o"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 <radialGradient id="e2d-vignette" cx="50%" cy="48%" r="75%"><stop offset="62%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity="0.32"/></radialGradient></defs>
-<g id="e2d-far">${loc.far}</g><g id="e2d-mid">${loc.mid}${props}${chars}</g><g id="e2d-near">${loc.near}</g>
+<g id="e2d-far">${loc.far}</g><g id="e2d-mid">${loc.mid}${extrasSvg(c)}${props}${chars}</g><g id="e2d-near">${loc.near}</g>
 ${tint}${sub}<rect id="e2d-wipe" x="0" y="0" width="0" height="${H}" fill="#000"/><rect id="e2d-black" width="${W}" height="${H}" fill="#000" opacity="0"/></svg>`;
 }
 
@@ -395,6 +438,24 @@ function spriteSvg(tr: CharTrack, traits: CharacterTraits): string {
   }
   const shadow = `<ellipse cx="0" cy="4" rx="${f2(tr.m.hipW * 0.8)}" ry="13" fill="#000" opacity="0.2"/>`;
   return `<g id="${tr.id}-root">${shadow}<g id="${tr.id}-body">${imgs}</g></g>`;
+}
+
+/** Background extras: every picture of each (hidden but one), feet at (0,0), a little hazier than the cast. */
+function extrasSvg(c: Compiled): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return c.extras
+    .map((e, i) => {
+      const { h } = extraGeom(c, e);
+      let imgs = "";
+      for (const [key, sp] of Object.entries(e.sprites)) {
+        if (!sp) continue;
+        const hh = h * (key === "bow" ? 0.84 : 1);
+        const w = (hh * sp.w) / sp.h;
+        imgs += `<image id="ex${i}-${key}" href="${esc(sp.src)}" x="${f2(-sp.ax * w)}" y="${f2(-hh)}" width="${f2(w)}" height="${f2(hh)}" preserveAspectRatio="none" style="display:none"/>`;
+      }
+      return `<g id="ex${i}" opacity="0.94"><ellipse cx="0" cy="3" rx="${f2(h * 0.12)}" ry="${f2(h * 0.018)}" fill="#000" opacity="0.16"/><g id="ex${i}-body">${imgs}</g></g>`;
+    })
+    .join("");
 }
 
 function layerTransform(c: Compiled, cam: Frame["camera"], f: number): string {
@@ -475,6 +536,11 @@ export function mount(root: HTMLElement, scene: Scene, assets: SceneAssets, opts
         if (h) set(h, `translate(0,${f2(tr.m.foreArm + tr.m.handR * 0.6)}) rotate(${f2(a.armF.up - a.armF.el - a.lean)})`);
       });
     }
+    fr.extras.forEach((x, i) => {
+      set(el(`ex${i}`), `translate(${f2(x.x)},${f2(x.y)}) scale(${x.facing},1)`);
+      set(el(`ex${i}-body`), `scale(1,${f2(x.breathe * 1000) / 1000})`);
+      for (const k of ["stand", "shocked", "bow", "walk1", "walk2"]) show(el(`ex${i}-${k}`), k === x.sprite);
+    });
     const black = el("e2d-black");
     black?.setAttribute("opacity", String(f2(fr.overlay)));
     el("e2d-wipe")?.setAttribute("width", String(f2(fr.wipe * c.W)));

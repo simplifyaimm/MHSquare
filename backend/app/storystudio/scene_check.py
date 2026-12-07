@@ -39,7 +39,7 @@ def _schema_errors(name: str, doc: dict) -> list[str]:
         where = "/".join(str(p) for p in e.absolute_path) or "(root)"
         msg = e.message
         if e.validator == "oneOf":
-            msg = "not a valid timeline event (camera, line, pose, move, face, sfx or transition)"
+            msg = "not a valid timeline event (camera, line, pose, move, face, sfx, transition or crowd)"
         out.append(f"{where}: {msg[:200]}")
     return out[:25]
 
