@@ -501,6 +501,144 @@
   "x-location-templates": [
     "village_courtyard",
     "living_room",
-    "mansion_hall"
-  ]
+    "mansion_hall",
+    "kitchen",
+    "village_street",
+    "city_street",
+    "bedroom",
+    "office"
+  ],
+  "x-sprites": {
+    "keys": [
+      "stand",
+      "talk",
+      "angry",
+      "point",
+      "hips",
+      "crossed",
+      "namaste",
+      "shocked",
+      "sad",
+      "cry",
+      "laugh",
+      "think",
+      "bow",
+      "happy",
+      "give",
+      "walk1",
+      "walk2"
+    ],
+    "pose": {
+      "point": "point",
+      "hands_on_hips": "hips",
+      "arms_crossed": "crossed",
+      "namaste": "namaste",
+      "touch_feet": "bow",
+      "bow": "bow",
+      "cry": "cry",
+      "laugh": "laugh",
+      "think": "think",
+      "shocked": "shocked",
+      "give_object": "give",
+      "receive_object": "give"
+    },
+    "expression": {
+      "neutral": "stand",
+      "happy": "happy",
+      "sad": "sad",
+      "angry": "angry",
+      "shocked": "shocked",
+      "worried": "think",
+      "smug": "hips",
+      "crying": "cry",
+      "laughing": "laugh"
+    },
+    "gesture": [
+      "talk_gesture_1",
+      "talk_gesture_2",
+      "wave"
+    ],
+    "fallback": {
+      "stand": [],
+      "talk": [
+        "stand"
+      ],
+      "angry": [
+        "talk",
+        "stand"
+      ],
+      "point": [
+        "angry",
+        "talk",
+        "stand"
+      ],
+      "hips": [
+        "crossed",
+        "angry",
+        "stand"
+      ],
+      "crossed": [
+        "hips",
+        "angry",
+        "stand"
+      ],
+      "namaste": [
+        "happy",
+        "stand"
+      ],
+      "shocked": [
+        "sad",
+        "stand"
+      ],
+      "sad": [
+        "stand"
+      ],
+      "cry": [
+        "sad",
+        "stand"
+      ],
+      "laugh": [
+        "happy",
+        "stand"
+      ],
+      "think": [
+        "sad",
+        "stand"
+      ],
+      "bow": [
+        "namaste",
+        "stand"
+      ],
+      "happy": [
+        "stand"
+      ],
+      "give": [
+        "talk",
+        "stand"
+      ],
+      "walk1": [
+        "stand"
+      ],
+      "walk2": [
+        "walk1",
+        "stand"
+      ]
+    },
+    "talkable": [
+      "stand",
+      "talk",
+      "angry",
+      "point",
+      "hips",
+      "crossed",
+      "sad",
+      "happy",
+      "think",
+      "namaste",
+      "give"
+    ],
+    "height": {
+      "bow": 0.84
+    }
+  }
 }

@@ -34,6 +34,15 @@ export interface CharacterTraits {
   };
   outfit: { type: Outfit; color: string; color2: string; border?: string; pattern?: "plain" | "border" | "dots" | "stripes" };
   accessories: Accessory[];
+  sprites?: Record<string, Sprite>; // AI-drawn poses (added by the backend at render time): replaces the puppet
+}
+
+/** One pose picture: a transparent image of the whole figure facing right. */
+export interface Sprite {
+  src: string; // data: URI or URL
+  w: number; // pixel size of the image
+  h: number;
+  ax: number; // where the feet are across the image, 0..1 (the figure's anchor)
 }
 
 export const EXPRESSION_LIST = ["neutral", "happy", "sad", "angry", "shocked", "worried", "smug", "crying", "laughing"] as const;
@@ -56,6 +65,8 @@ export interface LocationSpec {
   template: LocationTemplate;
   palette?: Record<string, string>; // overrides of the template's named colours
   variant?: number; // small layout variations, deterministic
+  image?: string; // a painted backdrop (data: URI or URL): replaces the drawn template; characters stand on it
+  floor?: number; // with image: where the feet stand, 0..1 down the frame (default 0.87)
 }
 
 export const SHOTS = ["wide", "two_shot", "medium", "closeup", "reaction"] as const;

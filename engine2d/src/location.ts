@@ -25,6 +25,16 @@ const circle = (x: number, y: number, r: number, fill: string, extra = "") =>
 const line = (x1: number, y1: number, x2: number, y2: number, c: string, w: number, extra = "") =>
   `<line x1="${r1(x1)}" y1="${r1(y1)}" x2="${r1(x2)}" y2="${r1(y2)}" stroke="${c}" stroke-width="${w}" stroke-linecap="round"${extra}/>`;
 
+/** A painted backdrop: one image wider than the frame, in the characters' layer (no parallax, so the floor they
+ * stand on never slides under them); the time of day is the usual tint. */
+function painted(spec: LocationSpec, W: number, H: number, time: TimeOfDay): BuiltLocation {
+  const worldW = W * 1.25;
+  const href = spec.image!.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const mid = `<image href="${href}" x="0" y="0" width="${r1(worldW)}" height="${r1(H)}" preserveAspectRatio="xMidYMid slice"/>` +
+    `<rect x="0" y="0" width="${r1(worldW)}" height="${r1(H)}" fill="url(#e2d-vignette)"/>`;
+  return { worldW, H, floorY: H * (spec.floor ?? 0.87), far: "", mid, near: "", tint: TIME_TINT[time], night: time === "night" };
+}
+
 const SKY: Record<TimeOfDay, string> = { morning: "#bfe1f2", noon: "#9fd3ee", evening: "#f4b26b", night: "#1b2550" };
 
 function sky(worldW: number, H: number, time: TimeOfDay): string {
@@ -449,6 +459,7 @@ const TEMPLATES: Record<string, typeof villageCourtyard> = {
 export const LOCATION_TEMPLATES = Object.keys(TEMPLATES);
 
 export function buildLocation(spec: LocationSpec, W: number, H: number, time: TimeOfDay, dressing: Dressing[] = []): BuiltLocation {
+  if (spec.image) return painted(spec, W, H, time);
   const fn = TEMPLATES[spec.template];
   if (!fn) throw new Error(`unknown location template ${spec.template}`);
   return fn(W, H, time, dressing, spec.palette ?? {});

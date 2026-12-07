@@ -166,11 +166,17 @@ def save_character(body: CharacterBody, db: Session = Depends(get_db)):
         raise HTTPException(409, f"{c.name} is locked: unlock to change the look")
     elif c.traits != traits:
         c.version = (c.version or 1) + 1
+    bible = dict(body.bible or {})
+    art = (c.bible or {}).get("art")
+    if art and c.traits == traits and "art" not in bible:
+        bible["art"] = art  # the pictures stay while the look stays; a new look is drawn again
+    elif c.traits != traits:
+        bible.pop("art", None)
     c.name, c.traits, c.voice, c.bible, c.locked = (
         body.name,
         traits,
         _check_voice(body.voice),
-        body.bible,
+        bible,
         body.locked,
     )
     db.commit()
@@ -362,7 +368,7 @@ def list_stories(db: Session = Depends(get_db)):
 def create_story(body: StoryBody, db: Session = Depends(get_db)):
     st = Story(channel="story", title=body.title, target_s=body.target_s, brief=body.brief,
                budget_usd=body.budget_usd, stages=P.initial_stages(),
-               meta={"format": _format(body.format) or originality.DEFAULT_FORMAT})  # fmt: skip
+               meta={"format": _format(body.format) or originality.DEFAULT_FORMAT, "art_style": P.ART_STYLE})  # fmt: skip
     db.add(st)
     db.commit()
     return _story_out(db, st)

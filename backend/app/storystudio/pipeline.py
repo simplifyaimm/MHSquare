@@ -25,8 +25,9 @@ from app.services import routing
 from app.services.generation import renderer
 from app.services.planner import extract_json
 from app.services.storage import get_storage
-from app.storystudio import audio, casting, originality, scene_check
+from app.storystudio import audio, backdrops, casting, originality, scene_check
 from app.storystudio import prompts as PR
+from app.storystudio import sprites as SP
 from app.storystudio.models import (
     STAGES,
     Story,
@@ -243,10 +244,17 @@ def choose_premise(st: Story, index: int | None, custom: str | None) -> None:
     st.title = st.premise.get("title") or st.title
 
 
+def _words(bible: dict) -> dict:
+    """The bible as the writers see it (the stored character pictures are not for prompts)."""
+    return {k: v for k, v in bible.items() if k != "art"}
+
+
 def run_outline(db: Session, st: Story) -> None:
     chars, locs = cast_of(db, st.channel), locations_of(db, st.channel)
     slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
-    bible = "; ".join(f"{c.slug}: {json.dumps(c.bible, ensure_ascii=False)}" for c in chars if c.bible)
+    bible = "; ".join(
+        f"{c.slug}: {json.dumps(_words(c.bible), ensure_ascii=False)}" for c in chars if c.bible
+    )
 
     def valid(d):
         errs = []
@@ -641,11 +649,85 @@ def _narrate(tl: list[dict], ln: StoryLine, spec: dict, cast: list[str], opening
     return t + ln.duration_ms, last_cam
 
 
-def scene_assets(db: Session, st: Story, scene: dict, lines: list[StoryLine]) -> dict:
-    chars = {
-        c.slug: c.traits for c in cast_of(db, st.channel) if c.slug in {e["char"] for e in scene["cast"]}
+ART_STYLE = (
+    "painted"  # new stories: painted sets and AI-drawn characters; older ones (no art_style) stay drawn
+)
+
+
+def painted(st: Story) -> bool:
+    return (st.meta or {}).get("art_style") == "painted"
+
+
+def _loc_spec(loc: StoryLocation, time: str, paint: bool = True) -> dict:
+    """The engine's LocationSpec: the drawn template, or the painted backdrop when there is one."""
+    p = {k: v for k, v in (loc.params or {}).items() if k in ("palette", "variant")}
+    spec = {"name": loc.name, "template": loc.template, **p}
+    key = backdrops.key_of(loc, backdrops.lighting(time)) if paint and backdrops.wanted(loc) else None
+    if key and _path(key).exists():
+        spec.update(image=backdrops.data_uri(_path(key)), floor=backdrops.FLOOR)
+    return spec
+
+
+def ensure_backdrops(db: Session, st: Story) -> None:
+    """Paint every location × lighting the screenplay uses that has no painting yet (once per channel, reused by
+    every episode). A failure leaves the drawn template: the episode still renders."""
+    if not painted(st):
+        return
+    locs = {loc.slug: loc for loc in locations_of(db, st.channel)}
+    need = {
+        (sc.get("location"), backdrops.lighting(sc.get("time", "noon")))
+        for sc in (st.screenplay or {}).get("scenes", [])
     }
-    locs = {loc.slug: {"name": loc.name, "template": loc.template, **(loc.params or {})} for loc in locations_of(db, st.channel)
+    for slug, light in sorted(n for n in need if n[0] in locs):
+        loc = locs[slug]
+        if not backdrops.wanted(loc) or backdrops.key_of(loc, light):
+            continue
+        if (st.cost_usd or 0) + backdrops.USD > st.budget_usd:
+            log.warning("no budget left to paint %s/%s: the drawn set is used", slug, light)
+            continue
+        try:
+            cost = backdrops.paint(loc, light, _put)
+        except Exception as e:  # noqa: BLE001
+            log.warning("painting %s/%s failed (%s): the drawn set is used", slug, light, e)
+            continue
+        _record(st, "scenes", cost)
+        db.commit()
+
+
+def ensure_sprites(db: Session, st: Story, scenes: list[dict]) -> None:
+    """Draw the character pictures these scenes need that don't exist yet (once per character, reused by every
+    episode). Whatever fails or doesn't fit the budget falls back to a near pose, or to the drawn puppet."""
+    if not painted(st):
+        return
+    tb = SP.table()
+    chars = cast_of(db, st.channel)
+    want: dict[str, set[str]] = {}
+    for sc in scenes:
+        for e in sc.get("cast", []):
+            want.setdefault(e["char"], set()).update(SP.needed(sc, e["char"], tb))
+    with tempfile.TemporaryDirectory() as td:
+        artist = SP.Artist(_put, lambda k: _path(k).read_bytes(), Path(td))
+        left = max(0.0, st.budget_usd - (st.cost_usd or 0))
+        arts = SP.ensure([c for c in chars if c.slug in want], want, artist, left)
+    for c in chars:
+        if c.slug in arts and arts[c.slug] != SP.art_of(c):
+            c.bible = {**(c.bible or {}), "art": arts[c.slug]}
+    if artist.cost:
+        _record(st, "scenes", artist.cost)
+    db.commit()
+
+
+def scene_assets(db: Session, st: Story, scene: dict, lines: list[StoryLine]) -> dict:
+    paint = painted(st)
+    chars = {}
+    for c in cast_of(db, st.channel):
+        if c.slug not in {e["char"] for e in scene["cast"]}:
+            continue
+        tr = dict(c.traits or {})
+        if paint and SP.art_of(c).get("sprites", {}).get("stand"):
+            tr["sprites"] = SP.assets(c, SP.needed(scene, c.slug), lambda k: _path(k).read_bytes())
+        chars[c.slug] = tr
+    locs = {loc.slug: _loc_spec(loc, scene["location"].get("time", "noon"), paint) for loc in locations_of(db, st.channel)
             if loc.slug == scene["location"]["asset"]}  # fmt: skip
     starts = {ev["line"]: ev["t"] for ev in scene["timeline"] if "line" in ev}
     return {"characters": chars, "locations": locs,
@@ -799,7 +881,9 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
     bad = [ln.key for ls in by.values() for ln in ls if ln.status != "done"]
     if bad:
         raise GateError(f"lines without audio: {', '.join(bad[:8])} — run Voice first")
+    ensure_backdrops(db, st)
     notes = (st.meta or {}).get("scene_notes", {})
+    todo = []
     for i, sc in enumerate(st.screenplay["scenes"]):
         sid = f"s{i + 1:02d}"
         row = db.scalar(select(StoryScene).where(StoryScene.story_id == st.id, StoryScene.index == i))
@@ -807,7 +891,10 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
             continue
         row = build_scene(db, st, i, sc, by.get(i, []), notes.get(sid, ""))
         db.commit()
-        render_scene(db, st, row, by.get(i, []), "animatic")
+        todo.append(row)
+    ensure_sprites(db, st, [r.scene_json for r in todo])  # all scenes first: the poses are drawn in one batch
+    for row in todo:
+        render_scene(db, st, row, by.get(row.index, []), "animatic")
     db.execute(
         delete(StoryScene).where(
             StoryScene.story_id == st.id, StoryScene.index >= len(st.screenplay["scenes"])

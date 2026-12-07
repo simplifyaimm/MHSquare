@@ -61,14 +61,14 @@ export function metrics(t: CharacterTraits): Metrics {
   const f = t.gender === "female";
   let m: Omit<Metrics, "shoulderX" | "shoulderY" | "H">;
   if (t.age === "child") {
-    m = { hipY: -140, torsoH: 94, neck: 6, headW: 104, headH: 120, shoulderW: 96, waistW: 86, hipW: 88,
-          thigh: 70, shin: 64, upperArm: 64, foreArm: 58, armW: 22, legW: 25, handR: 11, stoop: 0 }; // prettier-ignore
+    m = { hipY: -178, torsoH: 114, neck: 9, headW: 90, headH: 104, shoulderW: 98, waistW: 84, hipW: 86,
+          thigh: 90, shin: 84, upperArm: 80, foreArm: 72, armW: 20, legW: 23, handR: 10, stoop: 0 }; // prettier-ignore
   } else if (f) {
-    m = { hipY: -240, torsoH: 140, neck: 12, headW: 108, headH: 130, shoulderW: 126, waistW: 98, hipW: 128,
-          thigh: 120, shin: 113, upperArm: 104, foreArm: 94, armW: 25, legW: 31, handR: 13, stoop: 0 }; // prettier-ignore
+    m = { hipY: -306, torsoH: 166, neck: 16, headW: 80, headH: 96, shoulderW: 122, waistW: 92, hipW: 124,
+          thigh: 154, shin: 145, upperArm: 124, foreArm: 110, armW: 24, legW: 29, handR: 12, stoop: 0 }; // prettier-ignore
   } else {
-    m = { hipY: -250, torsoH: 150, neck: 13, headW: 112, headH: 134, shoulderW: 150, waistW: 118, hipW: 120,
-          thigh: 125, shin: 118, upperArm: 112, foreArm: 100, armW: 29, legW: 35, handR: 15, stoop: 0 }; // prettier-ignore
+    m = { hipY: -322, torsoH: 180, neck: 17, headW: 84, headH: 100, shoulderW: 150, waistW: 116, hipW: 116,
+          thigh: 162, shin: 152, upperArm: 134, foreArm: 120, armW: 29, legW: 34, handR: 14, stoop: 0 }; // prettier-ignore
   }
   if (t.age === "teen") {
     const k = 0.88;
@@ -100,6 +100,9 @@ const ellipse = (x: number, y: number, rx: number, ry: number, fill: string, ext
 const g = (id: string, body: string, transform = "", extra = "") =>
   `<g id="${id}"${transform ? ` transform="${transform}"` : ""}${extra}>${body}</g>`;
 const hidden = ' style="display:none"';
+const INK_F = ' filter="url(#e2d-ink)"'; // the ink outline (defined once per scene by the player)
+/** The far-side shadow along a limb drawn as a thick vertical line of width w and length L. */
+const limbShade = (L: number, w: number) => line(-w * 0.24, 0, -w * 0.24, L, "#000", w * 0.4, ' opacity="0.13"');
 
 type SleeveLen = "none" | "short" | "half" | "three_quarter" | "full";
 
@@ -146,6 +149,21 @@ function dress(t: CharacterTraits, m: Metrics): Dress {
 
 // ---------------------------------------------------------------------------------------------- body parts
 
+/** A tapered limb segment hanging down from (0,0): width w0 at the joint, w1 at the far end, rounded ends. */
+function limb(L: number, w0: number, w1: number, fill: string): string {
+  const a = w0 / 2,
+    b = w1 / 2;
+  return P(`M ${r1(-a)} 0 A ${r1(a)} ${r1(a)} 0 0 1 ${r1(a)} 0 L ${r1(b)} ${r1(L)} A ${r1(b)} ${r1(b)} 0 0 1 ${r1(-b)} ${r1(L)} Z`, fill);
+}
+
+/** A hand at the end of the forearm: palm, four-finger block and a thumb on the front side. */
+function handShape(y: number, r: number, sk: string, back: boolean): string {
+  const palm = P(`M ${r1(-r * 0.8)} ${r1(y - r * 0.4)} Q ${r1(-r * 0.95)} ${r1(y + r * 1.15)} ${r1(-r * 0.2)} ${r1(y + r * 1.45)} Q ${r1(r * 0.5)} ${r1(y + r * 1.55)} ${r1(r * 0.75)} ${r1(y + r * 1.05)} L ${r1(r * 0.8)} ${r1(y - r * 0.4)} Z`, sk);
+  const knuckle = line(-r * 0.5, y + r * 1.05, r * 0.45, y + r * 1.1, shade(sk, -0.18), r * 0.14);
+  const thumb = back ? "" : P(`M ${r1(r * 0.6)} ${r1(y - r * 0.1)} Q ${r1(r * 1.35)} ${r1(y + r * 0.2)} ${r1(r * 1.15)} ${r1(y + r * 0.85)} Q ${r1(r * 0.85)} ${r1(y + r * 0.7)} ${r1(r * 0.55)} ${r1(y + r * 0.45)} Z`, sk);
+  return palm + knuckle + thumb;
+}
+
 function arm(id: string, side: "B" | "F", t: CharacterTraits, m: Metrics, d: Dress, skin: string): string {
   const back = side === "B";
   const sk = back ? shade(skin, -0.12) : skin;
@@ -159,13 +177,15 @@ function arm(id: string, side: "B" | "F", t: CharacterTraits, m: Metrics, d: Dre
   };
   const [cu, cf] = cover[d.sleeve];
   const w = m.armW;
-  let upper = line(0, 0, 0, m.upperArm, sk, w * 0.86);
-  if (cu > 0) upper += line(0, 0, 0, m.upperArm * cu, cloth, w + 4);
-  let fore = line(0, 0, 0, m.foreArm, sk, w * 0.8);
-  if (cf > 0) fore += line(0, 0, 0, m.foreArm * cf, cloth, w + 2);
-  if (t.accessories.includes("watch") && !back) fore += line(-w * 0.42, m.foreArm * 0.88, w * 0.42, m.foreArm * 0.88, "#c9a24a", 6);
-  const hand = circle(0, m.foreArm + m.handR * 0.55, m.handR, sk) +
-    (back ? "" : ellipse(m.handR * 0.55, m.foreArm + m.handR * 0.2, m.handR * 0.38, m.handR * 0.6, sk)); // thumb
+  // upper arm: shoulder → elbow, forearm: elbow → wrist, tapering like a real arm
+  let upper = limb(m.upperArm, w, w * 0.84, sk);
+  if (cu > 0) upper += limb(m.upperArm * cu, w + 6, (w + 6) * (1 - 0.14 * cu), cloth);
+  let fore = limb(m.foreArm, w * 0.84, w * 0.62, sk);
+  if (cf > 0) fore += limb(m.foreArm * cf, w * 0.84 + 6, (w * 0.84 + 6) * (1 - 0.2 * cf), cloth);
+  upper += limbShade(m.upperArm, w + (cu > 0 ? 6 : 0));
+  fore += limbShade(m.foreArm, w * 0.84 + (cf > 0 ? 6 : 0));
+  if (t.accessories.includes("watch") && !back) fore += line(-w * 0.36, m.foreArm * 0.9, w * 0.36, m.foreArm * 0.9, "#c9a24a", w * 0.22);
+  const hand = handShape(m.foreArm, m.handR, sk, back);
   // the walking stick hangs from the grip point; the player keeps it upright and hides it when the hand is raised
   const stick =
     back && t.accessories.includes("walking_stick")
@@ -173,7 +193,7 @@ function arm(id: string, side: "B" | "F", t: CharacterTraits, m: Metrics, d: Dre
           `translate(0,${r1(m.foreArm + m.handR * 0.4)})`)
       : "";
   const elbow = g(`${id}-elbow${side}`, fore + hand + stick, `translate(0,${r1(m.upperArm)})`);
-  return g(`${id}-arm${side}`, upper + elbow, `translate(${r1(back ? -m.shoulderX : m.shoulderX)},${r1(m.shoulderY)})`);
+  return g(`${id}-arm${side}`, upper + elbow, `translate(${r1(back ? -m.shoulderX : m.shoulderX)},${r1(m.shoulderY)})`, INK_F);
 }
 
 function leg(id: string, side: "B" | "F", m: Metrics, d: Dress, skin: string): string {
@@ -187,35 +207,40 @@ function leg(id: string, side: "B" | "F", m: Metrics, d: Dress, skin: string): s
   switch (d.legs) {
     case "trousers":
     case "pyjama":
-      thigh = line(0, 0, 0, m.thigh, legC, w);
-      shin = line(0, 0, 0, m.shin, legC, w * 0.92);
+      thigh = limb(m.thigh, w * 1.08, w * 0.94, legC);
+      shin = limb(m.shin, w * 0.94, w * 0.86, legC);
       break;
     case "salwar":
-      thigh = line(0, 0, 0, m.thigh, legC, w * 1.45);
-      shin = line(0, 0, 0, m.shin * 0.8, legC, w * 1.3) + line(0, m.shin * 0.8, 0, m.shin, legC, w * 0.82);
+      thigh = limb(m.thigh, w * 1.45, w * 1.4, legC);
+      shin = limb(m.shin * 0.8, w * 1.4, w * 1.1, legC) + limb(m.shin, w * 0.7, w * 0.62, legC);
       break;
     case "churidar":
-      thigh = line(0, 0, 0, m.thigh, legC, w * 0.95);
-      shin = line(0, 0, 0, m.shin, legC, w * 0.8);
-      for (let k = 0; k < 4; k++) shin += line(-w * 0.4, m.shin * (0.62 + k * 0.09), w * 0.4, m.shin * (0.66 + k * 0.09), shade(legC, -0.18), 2);
+      thigh = limb(m.thigh, w, w * 0.82, legC);
+      shin = limb(m.shin, w * 0.82, w * 0.62, legC);
+      for (let k = 0; k < 4; k++) shin += line(-w * 0.32, m.shin * (0.62 + k * 0.09), w * 0.32, m.shin * (0.66 + k * 0.09), shade(legC, -0.18), 2);
       break;
     case "shorts":
-      thigh = line(0, 0, 0, m.thigh, sk, w * 0.85) + line(0, 0, 0, m.thigh * 0.6, legC, w * 1.15);
-      shin = line(0, 0, 0, m.shin, sk, w * 0.8) + line(0, m.shin * 0.7, 0, m.shin * 0.95, "#f2f2f2", w * 0.85);
+      thigh = limb(m.thigh, w * 0.9, w * 0.75, sk) + limb(m.thigh * 0.6, w * 1.2, w * 1.12, legC);
+      shin = limb(m.shin, w * 0.75, w * 0.55, sk) + line(0, m.shin * 0.72, 0, m.shin * 0.95, "#f2f2f2", w * 0.62);
       break;
     case "bare":
-      thigh = line(0, 0, 0, m.thigh, sk, w * 0.82);
-      shin = line(0, 0, 0, m.shin, sk, w * 0.78) + line(0, m.shin * 0.72, 0, m.shin * 0.95, "#f2f2f2", w * 0.85);
+      thigh = limb(m.thigh, w * 0.88, w * 0.72, sk);
+      shin = limb(m.shin, w * 0.72, w * 0.52, sk) + line(0, m.shin * 0.72, 0, m.shin * 0.95, "#f2f2f2", w * 0.62);
       break;
     case "hidden":
-      thigh = line(0, 0, 0, m.thigh, sk, w * 0.8);
-      shin = line(0, 0, 0, m.shin, sk, w * 0.75);
+      thigh = limb(m.thigh, w * 0.8, w * 0.7, sk);
+      shin = limb(m.shin, w * 0.7, w * 0.5, sk);
       break;
   }
-  const foot = P(`M ${r1(-w * 0.45)} ${r1(m.shin - 2)} Q ${r1(-w * 0.5)} ${r1(m.shin + w * 0.42)} ${r1(w * 0.2)} ${r1(m.shin + w * 0.42)} L ${r1(w * 1.05)} ${r1(m.shin + w * 0.42)} Q ${r1(w * 1.2)} ${r1(m.shin + w * 0.1)} ${r1(w * 0.5)} ${r1(m.shin - 4)} Z`,
+  const fw = w * 0.62;
+  const foot = P(`M ${r1(-fw * 0.6)} ${r1(m.shin - 4)} Q ${r1(-fw * 0.75)} ${r1(m.shin + fw * 0.55)} ${r1(fw * 0.1)} ${r1(m.shin + fw * 0.55)} L ${r1(fw * 1.75)} ${r1(m.shin + fw * 0.55)} Q ${r1(fw * 2.05)} ${r1(m.shin + fw * 0.1)} ${r1(fw * 0.8)} ${r1(m.shin - 6)} Z`,
     back ? shade(d.feet, -0.15) : d.feet); // prettier-ignore
+  if (d.legs !== "hidden") {
+    thigh += limbShade(m.thigh, w);
+    shin += limbShade(m.shin, w * 0.9);
+  }
   const knee = g(`${id}-knee${side}`, shin + foot, `translate(0,${r1(m.thigh)})`);
-  return g(`${id}-leg${side}`, thigh + knee, `translate(${r1(x)},0)`);
+  return g(`${id}-leg${side}`, thigh + knee, `translate(${r1(x)},0)`, back ? "" : INK_F);
 }
 
 function torsoPath(m: Metrics, below = 0): string {
@@ -237,6 +262,8 @@ function torso(t: CharacterTraits, m: Metrics, d: Dress, skin: string): string {
   // neck (behind the collar)
   s += P(`M ${r1(-neckW / 2)} ${r1(-T - m.neck - 6)} L ${r1(neckW / 2)} ${r1(-T - m.neck - 6)} L ${r1(neckW / 2 + 2)} ${r1(-T + 10)} L ${r1(-neckW / 2 - 2)} ${r1(-T + 10)} Z`, shade(skin, -0.1));
   s += P(torsoPath(m, below), top);
+  s += P(torsoPath(m, below), "url(#VOLID)");
+  s += ellipse(0, -T - 2, neckW * 0.75, m.neck * 0.5 + 6, "#000", ' opacity="0.12"'); // the chin's shadow
   // one shadow tone down the far side
   s += P(`M ${r1(-m.shoulderW / 2 + 8)} ${r1(-T * 0.86)} C ${r1(-m.waistW / 2 + 6)} ${r1(-T * 0.6)} ${r1(-m.waistW / 2 + 6)} ${r1(-T * 0.3)} ${r1(-m.hipW / 2 + 4)} ${r1(below)} L ${r1(-m.hipW / 2 + 16)} ${r1(below)} C ${r1(-m.waistW / 2 + 18)} ${r1(-T * 0.3)} ${r1(-m.waistW / 2 + 18)} ${r1(-T * 0.6)} ${r1(-m.shoulderW / 2 + 20)} ${r1(-T * 0.86)} Z`, shade(top, -0.12));
   const ty = t.outfit.type;
@@ -332,10 +359,19 @@ function lowerGarment(m: Metrics, d: Dress): string {
   let s = P(`M ${r1(-ww)} ${r1(top)} C ${r1(-m.hipW / 2 - 6)} ${r1(top + 40)} ${r1(-flare)} ${r1(hem * 0.6)} ${r1(-flare)} ${r1(hem)} L ${r1(flare)} ${r1(hem)} C ${r1(flare)} ${r1(hem * 0.6)} ${r1(m.hipW / 2 + 6)} ${r1(top + 40)} ${r1(ww)} ${r1(top)} Z`, c);
   s += P(`M ${r1(-ww + 4)} ${r1(top + 6)} C ${r1(-m.hipW / 2)} ${r1(top + 40)} ${r1(-flare + 6)} ${r1(hem * 0.6)} ${r1(-flare + 2)} ${r1(hem)} L ${r1(-flare + 26)} ${r1(hem)} C ${r1(-flare + 26)} ${r1(hem * 0.6)} ${r1(-m.hipW / 2 + 18)} ${r1(top + 40)} ${r1(-ww + 18)} ${r1(top + 6)} Z`, shade(c, -0.12));
   if (d.skirt.kind === "saree") {
-    for (let k = -1; k <= 2; k++) s += line(k * 11 + 6, top + 30, k * 16 + 10, hem - 6, shade(c, -0.18), 3);
+    // the pleat fan in front: alternating light and shade panels from the tuck to the hem
+    const tuck = m.waistW * 0.12;
+    for (let k = 0; k < 6; k++) {
+      const x0 = tuck - 6 + k * 4,
+        x1 = flare * 0.05 + k * (flare * 0.16);
+      const x2 = x1 + flare * 0.08;
+      s += P(`M ${r1(x0)} ${r1(top + 26)} L ${r1(x1)} ${r1(hem)} L ${r1(x2)} ${r1(hem)} L ${r1(x0 + 3)} ${r1(top + 26)} Z`, shade(c, k % 2 ? -0.16 : 0.06));
+    }
+    s += P(`M ${r1(-ww)} ${r1(top + 4)} Q 0 ${r1(top + 18)} ${r1(ww)} ${r1(top + 4)}`, "none", ` stroke="${shade(c, -0.25)}" stroke-width="3"`); // the tuck
   }
   if (d.skirt.kind === "school_skirt") for (let k = -2; k <= 2; k++) s += line(k * 14, top + 10, k * 20, hem - 2, shade(c, -0.2), 2.5);
   if (d.skirt.kind === "lungi") s += line(-ww * 0.2, top + 8, flare * 0.3, hem, shade(c, -0.2), 3);
+  s += P(`M ${r1(-ww)} ${r1(top)} C ${r1(-m.hipW / 2 - 6)} ${r1(top + 40)} ${r1(-flare)} ${r1(hem * 0.6)} ${r1(-flare)} ${r1(hem)} L ${r1(flare)} ${r1(hem)} C ${r1(flare)} ${r1(hem * 0.6)} ${r1(m.hipW / 2 + 6)} ${r1(top + 40)} ${r1(ww)} ${r1(top)} Z`, "url(#VOLID)");
   if (d.skirt.border) s += P(`M ${r1(-flare)} ${r1(hem - 14)} L ${r1(flare)} ${r1(hem - 14)} L ${r1(flare)} ${r1(hem)} L ${r1(-flare)} ${r1(hem)} Z`, d.skirt.border);
   return s;
 }
@@ -385,6 +421,14 @@ function hairBack(st: string, hw: number, hh: number, c: string, dark: string): 
 }
 
 function hairFront(st: string, hw: number, hh: number, c: string, cap: (fringe: number, part?: number) => string): string {
+  const base = hairBase(st, hw, hh, c, cap);
+  if (!base || st === "balding" || st === "bald") return base;
+  const hi = shade(c, c === "#e8e4dc" || c === "#d8d2c8" ? 0.15 : 0.35);
+  const strands = [-0.5, -0.1, 0.3].map((k) => P(`M ${r1(hw * k)} ${r1(-hh * 1.08)} Q ${r1(hw * (k + 0.12))} ${r1(-hh * 0.96)} ${r1(hw * (k + 0.05))} ${r1(-hh * 0.82)}`, "none", ` stroke="${shade(c, -0.3)}" stroke-width="${r1(hw * 0.035)}" stroke-linecap="round" opacity="0.7"`)).join("");
+  return base + strands + P(`M ${r1(-hw * 0.55)} ${r1(-hh * 1.06)} Q ${r1(hw * 0.05)} ${r1(-hh * 1.2)} ${r1(hw * 0.6)} ${r1(-hh * 1.02)}`, "none", ` stroke="${hi}" stroke-width="${r1(hw * 0.09)}" stroke-linecap="round" opacity="0.35"`);
+}
+
+function hairBase(st: string, hw: number, hh: number, c: string, cap: (fringe: number, part?: number) => string): string {
   const dark = shade(c, -0.18);
   switch (st) {
     case "bun":
@@ -464,7 +508,7 @@ function brows(id: string, m: Metrics, t: CharacterTraits): string {
     by = -hh * 0.685;
   const bw = hw * 0.25;
   const c = t.hair.color === "#e8e4dc" || t.hair.color === "#9a9590" ? shade(t.hair.color, -0.25) : shade(t.hair.color, -0.05);
-  const th = t.gender === "female" ? 3.8 : 5.4;
+  const th = hw * (t.gender === "female" ? 0.085 : 0.11);
   // (inner dy, outer dy) per brow: negative is up
   const sets: Record<(typeof BROWS)[number], [number, number, number]> = {
     neutral: [0, 2, -5],
@@ -488,6 +532,7 @@ function mouths(id: string, m: Metrics, t: CharacterTraits): string {
   const cx = hw * 0.1,
     cy = -hh * 0.2;
   const w = hw * 0.36;
+  const k = hh / 134;
   const stroke = (d: string, sw = 3.2) => P(d, "none", ` stroke="${LIPS}" stroke-width="${sw}" stroke-linecap="round"`);
   const open = (ow: number, oh: number, teeth = true) =>
     P(`M ${r1(cx - ow)} ${r1(cy)} Q ${r1(cx)} ${r1(cy - oh * 0.35)} ${r1(cx + ow)} ${r1(cy)} Q ${r1(cx)} ${r1(cy + oh * 1.2)} ${r1(cx - ow)} ${r1(cy)} Z`, MOUTH_IN, ` stroke="${LIPS}" stroke-width="2.4"`) +
@@ -495,9 +540,9 @@ function mouths(id: string, m: Metrics, t: CharacterTraits): string {
     (teeth && oh > 6 ? P(`M ${r1(cx - ow * 0.75)} ${r1(cy - oh * 0.08)} Q ${r1(cx)} ${r1(cy - oh * 0.2)} ${r1(cx + ow * 0.75)} ${r1(cy - oh * 0.08)} L ${r1(cx + ow * 0.6)} ${r1(cy + oh * 0.12)} Q ${r1(cx)} ${r1(cy + oh * 0.05)} ${r1(cx - ow * 0.6)} ${r1(cy + oh * 0.12)} Z`, TEETH) : "");
   const shapes: Record<(typeof MOUTHS)[number], string> = {
     closed: stroke(`M ${r1(cx - w * 0.55)} ${r1(cy)} Q ${r1(cx)} ${r1(cy + 4)} ${r1(cx + w * 0.55)} ${r1(cy)}`),
-    small: open(w * 0.45, 7, false),
-    open: open(w * 0.58, 14),
-    wide: open(w * 0.75, 22),
+    small: open(w * 0.45, 7 * k + 2, false),
+    open: open(w * 0.58, 14 * k + 2),
+    wide: open(w * 0.75, 22 * k + 2),
     o: ellipse(cx, cy + 4, w * 0.32, w * 0.42, MOUTH_IN, ` stroke="${LIPS}" stroke-width="2.4"`),
     smile: stroke(`M ${r1(cx - w * 0.75)} ${r1(cy - 4)} Q ${r1(cx)} ${r1(cy + 14)} ${r1(cx + w * 0.75)} ${r1(cy - 4)}`, 3.6),
     frown: stroke(`M ${r1(cx - w * 0.6)} ${r1(cy + 6)} Q ${r1(cx)} ${r1(cy - 7)} ${r1(cx + w * 0.6)} ${r1(cy + 6)}`, 3.6),
@@ -518,11 +563,15 @@ function head(id: string, t: CharacterTraits, m: Metrics, skin: string): { back:
   const back = hair(t, m, "back");
   let s = "";
   // ears
-  s += ellipse(-hw * 0.97, -hh * 0.47, 9, 15, shade(skin, -0.08)) + ellipse(hw * 0.97, -hh * 0.47, 9, 15, shade(skin, -0.08));
-  if (t.gender === "female" && t.age !== "child") s += circle(-hw * 0.97, -hh * 0.36, 4.5, "#e0b44a") + circle(hw * 0.97, -hh * 0.36, 4.5, "#e0b44a");
+  s += ellipse(-hw * 0.97, -hh * 0.47, hw * 0.18, hh * 0.12, shade(skin, -0.08)) + ellipse(hw * 0.97, -hh * 0.47, hw * 0.18, hh * 0.12, shade(skin, -0.08));
+  if (t.gender === "female" && t.age !== "child") s += circle(-hw * 0.97, -hh * 0.36, hw * 0.09, "#e0b44a") + circle(hw * 0.97, -hh * 0.36, hw * 0.09, "#e0b44a");
   // face shape
-  s += P(`M 0 0 C ${r1(hw * 0.62)} 0 ${r1(hw)} ${r1(-hh * 0.28)} ${r1(hw)} ${r1(-hh * 0.55)} C ${r1(hw)} ${r1(-hh * 0.86)} ${r1(hw * 0.6)} ${r1(-hh)} 0 ${r1(-hh)} C ${r1(-hw * 0.6)} ${r1(-hh)} ${r1(-hw)} ${r1(-hh * 0.86)} ${r1(-hw)} ${r1(-hh * 0.55)} C ${r1(-hw)} ${r1(-hh * 0.28)} ${r1(-hw * 0.62)} 0 0 0 Z`, skin);
-  // jaw shadow tone
+  const jaw = t.gender === "male" && t.age !== "child" ? 0.5 : 0.36; // chin half-width (fraction of hw)
+  const face = `M ${r1(-hw * jaw)} ${r1(-hh * 0.02)} Q 0 ${r1(hh * 0.04)} ${r1(hw * jaw)} ${r1(-hh * 0.02)} C ${r1(hw * (jaw + 0.25))} ${r1(-hh * 0.08)} ${r1(hw * 0.96)} ${r1(-hh * 0.26)} ${r1(hw)} ${r1(-hh * 0.5)} C ${r1(hw * 1.04)} ${r1(-hh * 0.84)} ${r1(hw * 0.62)} ${r1(-hh)} 0 ${r1(-hh)} C ${r1(-hw * 0.62)} ${r1(-hh)} ${r1(-hw * 1.04)} ${r1(-hh * 0.84)} ${r1(-hw)} ${r1(-hh * 0.5)} C ${r1(-hw * 0.96)} ${r1(-hh * 0.26)} ${r1(-hw * (jaw + 0.25))} ${r1(-hh * 0.08)} ${r1(-hw * jaw)} ${r1(-hh * 0.02)} Z`;
+  s += P(face, skin);
+  s += P(face, `url(#${id}-skinvol)`);
+  // cheekbone highlight (near side) and jaw shadow tone (far side)
+  s += ellipse(hw * 0.5 + dx, -hh * 0.36, hw * 0.2, hh * 0.08, "#fff", ' opacity="0.10"');
   s += P(`M ${r1(-hw * 0.9)} ${r1(-hh * 0.35)} C ${r1(-hw * 0.8)} ${r1(-hh * 0.1)} ${r1(-hw * 0.45)} ${r1(-hh * 0.02)} 0 0 C ${r1(-hw * 0.35)} ${r1(-hh * 0.06)} ${r1(-hw * 0.7)} ${r1(-hh * 0.18)} ${r1(-hw * 0.9)} ${r1(-hh * 0.35)} Z`, shade(skin, -0.07));
   if (f.wrinkles) {
     s += line(-hw * 0.4 + dx, -hh * 0.75, hw * 0.4 + dx, -hh * 0.75, shade(skin, -0.25), 2) + line(-hw * 0.3 + dx, -hh * 0.79, hw * 0.3 + dx, -hh * 0.79, shade(skin, -0.25), 2);
@@ -534,7 +583,8 @@ function head(id: string, t: CharacterTraits, m: Metrics, skin: string): { back:
   s += eyes(id, m, t, skin);
   s += brows(id, m, t);
   // nose
-  s += P(`M ${r1(dx * 2.2)} ${r1(-hh * 0.43)} Q ${r1(dx * 2.2 + 8)} ${r1(-hh * 0.33)} ${r1(dx * 2.2 + 2)} ${r1(-hh * 0.31)}`, "none", ` stroke="${shade(skin, -0.3)}" stroke-width="2.6" stroke-linecap="round"`);
+  s += P(`M ${r1(dx * 2)} ${r1(-hh * 0.5)} L ${r1(dx * 2 + hw * 0.16)} ${r1(-hh * 0.33)} L ${r1(dx * 2 - hw * 0.02)} ${r1(-hh * 0.31)} Z`, shade(skin, -0.12));
+  s += P(`M ${r1(dx * 2 - hw * 0.1)} ${r1(-hh * 0.31)} Q ${r1(dx * 2 + hw * 0.04)} ${r1(-hh * 0.27)} ${r1(dx * 2 + hw * 0.17)} ${r1(-hh * 0.32)}`, "none", ` stroke="${shade(skin, -0.35)}" stroke-width="${r1(hw * 0.05)}" stroke-linecap="round"`);
   if (f.moustache) s += P(`M ${r1(dx * 1.4 - hw * 0.34)} ${r1(-hh * 0.24)} Q ${r1(dx * 1.4)} ${r1(-hh * 0.33)} ${r1(dx * 1.4 + hw * 0.34)} ${r1(-hh * 0.24)} Q ${r1(dx * 1.4)} ${r1(-hh * 0.27)} ${r1(dx * 1.4 - hw * 0.34)} ${r1(-hh * 0.24)} Z`, t.hair.color);
   s += mouths(id, m, t);
   if (f.beard) s += P(`M ${r1(-hw * 0.92)} ${r1(-hh * 0.42)} C ${r1(-hw * 0.85)} ${r1(-hh * 0.05)} ${r1(-hw * 0.4)} ${r1(hh * 0.08)} 0 ${r1(hh * 0.08)} C ${r1(hw * 0.4)} ${r1(hh * 0.08)} ${r1(hw * 0.85)} ${r1(-hh * 0.05)} ${r1(hw * 0.92)} ${r1(-hh * 0.42)} C ${r1(hw * 0.7)} ${r1(-hh * 0.2)} ${r1(hw * 0.45)} ${r1(-hh * 0.1)} ${r1(hw * 0.3)} ${r1(-hh * 0.13)} Q ${r1(dx)} ${r1(-hh * 0.02)} ${r1(-hw * 0.3)} ${r1(-hh * 0.13)} C ${r1(-hw * 0.45)} ${r1(-hh * 0.1)} ${r1(-hw * 0.7)} ${r1(-hh * 0.2)} ${r1(-hw * 0.92)} ${r1(-hh * 0.42)} Z`, t.hair.color);
@@ -556,21 +606,27 @@ function head(id: string, t: CharacterTraits, m: Metrics, skin: string): { back:
 }
 
 /** The whole rigged character as an SVG <g> (not yet placed on stage). */
+function volumeDefs(id: string): string {
+  return `<defs><linearGradient id="${id}-vol" x1="0" y1="0" x2="1" y2="0.35"><stop offset="0" stop-color="#000" stop-opacity="0.16"/><stop offset="0.45" stop-color="#000" stop-opacity="0"/><stop offset="0.75" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#000" stop-opacity="0.1"/></linearGradient>` +
+    `<linearGradient id="${id}-skinvol" x1="0" y1="0" x2="0.25" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.06"/><stop offset="0.6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.14"/></linearGradient></defs>`;
+}
+
 export function buildCharacter(id: string, t: CharacterTraits): { svg: string; m: Metrics } {
   const m = metrics(t);
   const d = dress(t, m);
   const skin = t.skin;
   const legs = leg(id, "B", m, d, skin) + leg(id, "F", m, d, skin);
-  const lower = g(`${id}-lower`, lowerGarment(m, d));
+  const lower = g(`${id}-lower`, lowerGarment(m, d), "", d.skirt ? INK_F : "");
   const hd = head(id, t, m, skin);
   const at = `translate(0,${r1(-m.torsoH - m.neck)})`;
   // the hair behind the head (buns, braids, long hair) is its own layer behind the body, moved with the head
   const torsoG = g(
     `${id}-torso`,
     arm(id, "B", t, m, d, skin) + g(`${id}-headback`, hd.back, at) + torso(t, m, d, skin) + drapes(t, m, d) +
-      g(`${id}-head`, hd.front, at) + arm(id, "F", t, m, d, skin),
+      g(`${id}-head`, hd.front, at, INK_F) + arm(id, "F", t, m, d, skin),
   );
-  const hips = g(`${id}-hips`, legs + lower + torsoG, `translate(0,${r1(m.hipY)})`);
+  const hips = g(`${id}-hips`, legs + lower + torsoG, `translate(0,${r1(m.hipY)})`, INK_F);
   const shadow = ellipse(0, 4, m.hipW * 0.75, 12, "#000", ' opacity="0.16"');
-  return { svg: g(`${id}-root`, shadow + hips), m };
+  // VOLID: the body parts are built without the id; the volume gradient is per character
+  return { svg: g(`${id}-root`, volumeDefs(id) + shadow + hips).split("VOLID").join(`${id}-vol`), m };
 }

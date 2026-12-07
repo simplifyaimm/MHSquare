@@ -2,6 +2,7 @@
 // joint angle, face part, camera and overlay value. `mount` applies frames to the SVG in a page.
 
 import type {
+  CharacterTraits,
   CameraMove,
   CastEntry,
   Expression,
@@ -11,6 +12,7 @@ import type {
   ShotType,
   TimelineEvent,
 } from "./types.ts";
+import { SPRITE_HEIGHT, pickSprite, spriteFor, type SpriteKey } from "./sprites.ts";
 import { ENV_STEP_MS } from "./types.ts";
 import { buildCharacter, type BrowShape, type EyeShape, type Metrics, type MouthShape } from "./character.ts";
 import { buildLocation, type BuiltLocation } from "./location.ts";
@@ -56,6 +58,7 @@ interface CharTrack {
   boundaries: number[];
   blinks: number[];
   phase: number;
+  sprites?: Set<string>;
 }
 
 export interface CharFrame {
@@ -73,6 +76,7 @@ export interface CharFrame {
   tears: boolean;
   blush: boolean;
   speaking: boolean;
+  sprite?: string; // sprite characters: the picture shown this frame
 }
 
 export interface Frame {
@@ -147,7 +151,8 @@ export function compile(scene: Scene, assets: SceneAssets, opts: PlayerOptions):
       blinks.push(b);
       b += 2000 + rand(c.char, "b", blinks.length) * 4000;
     }
-    return { id: c.char, cast: c, m, scale: S, moves, faces, poses, lines: mine,
+    const sp = traits.sprites ? new Set(Object.keys(traits.sprites)) : undefined;
+    return { id: c.char, cast: c, m, scale: S, moves, faces, poses, lines: mine, sprites: sp,
              boundaries: [...boundaries].sort((x, y) => x - y), blinks, phase: rand(c.char, "phase") * Math.PI * 2 }; // prettier-ignore
   });
   const cameras: Compiled["cameras"] = [];
@@ -254,8 +259,15 @@ function charFrame(c: Compiled, tr: CharTrack, t: number, xs: Record<string, num
     mouth = mouthFor(v);
     if (mouth === "closed" && (ex.mouth === "smile" || ex.mouth === "frown")) mouth = ex.mouth;
   }
+  let sprite: string | undefined;
+  if (tr.sprites) {
+    const key: SpriteKey = walking && moving ? (Math.floor((t - moving.t) / 260) % 2 ? "walk2" : "walk1") : spriteFor(name, expressionAt(tr, t));
+    sprite = pickSprite(tr.sprites, key) ?? undefined;
+    if (sprite && speaking && (mouth === "open" || mouth === "wide") && tr.sprites.has(`${sprite}_open`)) sprite = `${sprite}_open`;
+    if (walking) bob = -6 * Math.abs(Math.sin(((t - moving!.t) / 520) * Math.PI));
+  }
   return { x, y: c.loc.floorY, facing, scale: tr.scale, angles, bob, breathe, headExtra, eyes, brows: ex.brows, mouth,
-           tears: !!ex.tears, blush: !!ex.blush, speaking }; // prettier-ignore
+           tears: !!ex.tears, blush: !!ex.blush, speaking, sprite }; // prettier-ignore
 }
 
 // ------------------------------------------------------------------------------------------------- camera
@@ -352,7 +364,7 @@ const PARALLAX = { far: 0.55, mid: 1, near: 1.3 };
 export function sceneSvg(c: Compiled, assets: SceneAssets): string {
   const { W, H, loc } = c;
   let chars = "";
-  for (const tr of c.tracks) chars += `<g id="${tr.id}">${buildCharacter(tr.id, assets.characters[tr.id]).svg}</g>`;
+  for (const tr of c.tracks) chars += `<g id="${tr.id}">${tr.sprites ? spriteSvg(tr, assets.characters[tr.id]) : buildCharacter(tr.id, assets.characters[tr.id]).svg}</g>`;
   let props = "";
   (c.scene.props ?? []).forEach((p, i) => {
     if (p.held_by) return;
@@ -364,11 +376,26 @@ export function sceneSvg(c: Compiled, assets: SceneAssets): string {
     ? `<g id="e2d-sub" style="display:none"><rect id="e2d-subbg" x="0" y="${H * 0.86}" rx="${H * 0.012}" height="${H * 0.075}" fill="#000" opacity="0.55"/><text id="e2d-subtx" x="${W / 2}" y="${H * 0.912}" text-anchor="middle" font-family="'Noto Sans Devanagari','Poppins',sans-serif" font-weight="600" font-size="${H * 0.042}" fill="#fff"></text></g>`
     : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block">
+<defs><filter id="e2d-ink" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB"><feMorphology in="SourceAlpha" operator="dilate" radius="2.2" result="d"/><feFlood flood-color="#2b1a12" flood-opacity="0.92"/><feComposite in2="d" operator="in" result="o"/><feMerge><feMergeNode in="o"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<radialGradient id="e2d-vignette" cx="50%" cy="48%" r="75%"><stop offset="62%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity="0.32"/></radialGradient></defs>
 <g id="e2d-far">${loc.far}</g><g id="e2d-mid">${loc.mid}${props}${chars}</g><g id="e2d-near">${loc.near}</g>
 ${tint}${sub}<rect id="e2d-wipe" x="0" y="0" width="0" height="${H}" fill="#000"/><rect id="e2d-black" width="${W}" height="${H}" fill="#000" opacity="0"/></svg>`;
 }
 
 const f2 = (v: number) => Math.round(v * 100) / 100;
+
+/** A sprite character: a contact shadow and every pose picture (hidden but one), feet at (0,0), standing height m.H. */
+function spriteSvg(tr: CharTrack, traits: CharacterTraits): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  let imgs = "";
+  for (const [key, sp] of Object.entries(traits.sprites ?? {})) {
+    const h = tr.m.H * (SPRITE_HEIGHT[key.replace(/_open$/, "") as SpriteKey] ?? 1);
+    const w = (h * sp.w) / sp.h;
+    imgs += `<image id="${tr.id}-sp-${key}" href="${esc(sp.src)}" x="${f2(-sp.ax * w)}" y="${f2(-h)}" width="${f2(w)}" height="${f2(h)}" preserveAspectRatio="none" style="display:none"/>`;
+  }
+  const shadow = `<ellipse cx="0" cy="4" rx="${f2(tr.m.hipW * 0.8)}" ry="13" fill="#000" opacity="0.2"/>`;
+  return `<g id="${tr.id}-root">${shadow}<g id="${tr.id}-body">${imgs}</g></g>`;
+}
 
 function layerTransform(c: Compiled, cam: Frame["camera"], f: number): string {
   const z = 1 + (cam.z - 1) * f;
@@ -407,6 +434,13 @@ export function mount(root: HTMLElement, scene: Scene, assets: SceneAssets, opts
       const cf = fr.chars[tr.id];
       const id = tr.id;
       const a = cf.angles;
+      if (tr.sprites) {
+        set(el(id), `translate(${f2(cf.x)},${f2(cf.y)}) scale(${f2(cf.scale * cf.facing * 1000) / 1000},${f2(cf.scale * 1000) / 1000})`);
+        set(el(`${id}-root`), `translate(0,${f2(cf.bob)})`);
+        set(el(`${id}-body`), `scale(1,${f2(cf.breathe * 1000) / 1000})`);
+        for (const k of tr.sprites) show(el(`${id}-sp-${k}`), k === cf.sprite);
+        continue;
+      }
       set(el(id), `translate(${f2(cf.x)},${f2(cf.y)}) scale(${f2(cf.scale * cf.facing * 1000) / 1000},${f2(cf.scale * 1000) / 1000})`);
       const sitDrop = a.sit * tr.m.thigh * 0.62 + a.drop;
       set(el(`${id}-root`), `translate(0,${f2(cf.bob + sitDrop)})`);

@@ -5,6 +5,7 @@ import fs from "node:fs";
 
 import { LOCATION_TEMPLATES } from "../src/location.ts";
 import { PROP_NAMES } from "../src/props.ts";
+import { EXPRESSION_SPRITE, GESTURE_POSES, POSE_SPRITE, SPRITE_FALLBACK, SPRITE_HEIGHT, SPRITE_KEYS, TALKABLE } from "../src/sprites.ts";
 import { CLOTH, HAIR_COLOURS, SKIN_TONES } from "../src/palette.ts";
 import {
   ACCESSORIES, AGES, BUILDS, CAMERA_MOVES, DRESSINGS, EXPRESSION_LIST, GENDERS, HAIR_STYLES, OUTFITS, POSE_LIST, SHOTS, TIMES, TRANSITIONS,
@@ -79,6 +80,7 @@ const scene = {
     ["scene_id", "location", "duration_ms", "cast", "timeline"],
   ),
   "x-location-templates": LOCATION_TEMPLATES,
+  "x-sprites": { keys: SPRITE_KEYS, pose: POSE_SPRITE, expression: EXPRESSION_SPRITE, gesture: GESTURE_POSES, fallback: SPRITE_FALLBACK, talkable: TALKABLE, height: SPRITE_HEIGHT },
 };
 
 fs.mkdirSync(out, { recursive: true });

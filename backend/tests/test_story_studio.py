@@ -614,3 +614,156 @@ def test_publish_api_edits_and_checks(api, monkeypatch, tmp_path):
     ).json()
     assert chk["title_score"] == 6 and chk["title"] == "नया टाइटल"
     assert api.get(f"/api/story/stories/{sid}").json()["publish"]["check"]["title_score"] == 6
+
+
+# ------------------------------------------------------------------ painted characters (sprites)
+
+
+def _figure_png(w=300, h=450, body=(180, 40, 50), shadow=True, mouth=None) -> bytes:
+    """A flat green picture with a figure on it (and a green ground shadow under the feet, like the model draws)."""
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (w, h), (0, 255, 0))
+    d = ImageDraw.Draw(im)
+    if shadow:
+        d.ellipse((80, 400, 220, 430), fill=(0, 190, 20))
+    d.ellipse((120, 40, 180, 110), fill=(230, 180, 140))  # head
+    d.rectangle((110, 110, 190, 420), fill=body)  # body to the feet
+    if mouth:
+        d.rectangle((140, 90, 160, 100), fill=mouth)
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    return out.getvalue()
+
+
+def test_sprite_keying_cuts_the_figure_and_drops_the_ground_shadow():
+    from app.storystudio import sprites as SP
+
+    fig, ax = SP.key_figure(_figure_png())
+    assert fig.mode == "RGBA"
+    assert abs(fig.width - 81) <= 4 and abs(fig.height - 381) <= 6  # the shadow's width is not part of it
+    assert 0.4 < ax < 0.6
+    assert fig.getpixel((2, fig.height - 3))[3] > 200  # the feet stay
+
+
+def test_mouth_twin_patches_only_the_head_band():
+    from app.storystudio import sprites as SP
+
+    base, twin = _figure_png(), _figure_png(body=(20, 20, 200), mouth=(60, 0, 0))
+    out = SP.patch_mouth(base, twin)
+    assert out is not None
+    cx = out.width // 2
+    assert out.getpixel((cx, out.height - 20))[:3] == (180, 40, 50)  # the body is the base's
+    assert any(out.getpixel((cx, y))[:3] == (60, 0, 0) for y in range(40, 70))  # the mouth is the twin's
+    misaligned = _figure_png(w=300, h=450, body=(20, 20, 200))
+    from PIL import Image
+
+    big = Image.open(io.BytesIO(misaligned)).crop((0, 0, 300, 300)).resize((300, 450))
+    buf = io.BytesIO()
+    big.save(buf, "PNG")
+    assert SP.patch_mouth(base, buf.getvalue()) is None
+
+
+def test_scene_asks_for_the_poses_it_shows_and_falls_back_to_near_ones():
+    from app.storystudio import sprites as SP
+
+    sc = {"cast": [{"char": "kamla", "pose": "stand", "expression": "neutral", "enter": {"from": "left"}},
+                   {"char": "raju", "pose": "stand", "expression": "sad"}],
+          "timeline": [{"t": 0, "line": "l1", "speaker": "kamla", "expression": "angry"},
+                       {"t": 900, "pose": {"char": "kamla", "pose": "point"}}]}  # fmt: skip
+    k = SP.needed(sc, "kamla")
+    assert {"stand", "angry", "angry_open", "point", "point_open", "walk1", "walk2"} <= k
+    assert not any(x.endswith("_open") for x in SP.needed(sc, "raju"))  # raju never speaks
+    assert SP.resolve({"stand", "angry", "angry_open"}, {"angry_open"}) == {"angry", "angry_open"}
+    assert SP.resolve({"stand"}, {"laugh"}) == {"stand"}
+
+
+class FakeArtist:
+    def __init__(self, fail: set[str] = frozenset()):
+        self.cost, self.calls, self.fail = 0.0, [], fail
+
+    def draw_base(self, c, ref):
+        self.calls.append((c.slug, "stand", ref))
+        self.cost += 0.04
+        return {"key": f"{c.slug}/stand.webp", "raw": f"{c.slug}/stand.png", "w": 10, "h": 30, "ax": 0.5}
+
+    def draw_pose(self, slug, key, base_raw):
+        if key in self.fail:
+            raise RuntimeError("model down")
+        self.calls.append((slug, key, None))
+        self.cost += 0.04
+        return {"key": f"{slug}/{key}.webp", "raw": f"{slug}/{key}.png", "w": 10, "h": 30, "ax": 0.5}
+
+    def draw_open(self, slug, key, pose_raw):
+        self.calls.append((slug, f"{key}_open", None))
+        self.cost += 0.04
+        return {"key": f"{slug}/{key}_open.webp", "w": 10, "h": 30, "ax": 0.5}
+
+    def read(self, key):
+        return key.encode()
+
+
+def test_characters_are_drawn_once_and_a_second_look_is_drawn_from_its_person():
+    from app.storystudio import sprites as SP
+
+    a = StoryCharacter(slug="aryan", name="Aryan", traits={"gender": "male", "age": "adult"}, bible={})
+    b = StoryCharacter(slug="aryan_rich", name="Aryan", traits={"gender": "male", "age": "adult"},
+                       bible={"same_person_as": "aryan"})  # fmt: skip
+    art = FakeArtist(fail={"laugh"})
+    want = {"aryan": {"stand", "angry", "angry_open", "laugh"}, "aryan_rich": {"stand"}}
+    out = SP.ensure([b, a], want, art, budget_left=4.0, workers=1)
+    assert set(out["aryan"]["sprites"]) == {"stand", "angry", "angry_open"}  # laugh failed: falls back later
+    assert [c for c in art.calls if c[0] == "aryan_rich"][0][2] == b"aryan/stand.png"  # drawn from aryan
+    # a second run with the art saved draws nothing
+    a.bible, b.bible = {"art": out["aryan"]}, {"same_person_as": "aryan", "art": out["aryan_rich"]}
+    again = FakeArtist(fail={"laugh"})
+    SP.ensure([a, b], {"aryan": {"stand", "angry", "angry_open"}}, again, budget_left=4.0, workers=1)
+    assert again.calls == []
+
+
+def test_sprite_drawing_respects_the_budget():
+    from app.storystudio import sprites as SP
+
+    a = StoryCharacter(slug="aryan", name="Aryan", traits={}, bible={})
+    art = FakeArtist()
+    out = SP.ensure(
+        [a], {"aryan": {"stand", "angry", "point", "laugh", "sad"}}, art, budget_left=0.13, workers=1
+    )
+    assert art.cost <= 0.13 + 1e-9
+    assert "stand" in out["aryan"]["sprites"]
+
+
+def test_appearance_keeps_facial_hair_rules():
+    from app.storystudio import sprites as SP
+
+    c = StoryCharacter(slug="v", name="Vikram", traits={"gender": "male", "age": "adult", "face": {"moustache": True},
+                                                        "outfit": {"type": "suit", "color": "#1c2433"}}, bible={})  # fmt: skip
+    text = SP.appearance(c)
+    assert "NO beard" in text and "navy blue" in text and "suit" in text
+
+
+def test_old_stories_keep_the_drawn_look(monkeypatch):
+    st = Story(channel="story", title="t", target_s=60, budget_usd=4, stages=P.initial_stages(), meta={})
+    assert not P.painted(st)
+    st.meta = {"art_style": P.ART_STYLE}
+    assert P.painted(st)
+
+
+def test_sprite_keying_clears_background_enclosed_by_the_figure():
+    """The model paints a sage green, not pure green; a gap between a cane and a leg is not reachable by the fill."""
+    from PIL import Image, ImageDraw
+
+    from app.storystudio import sprites as SP
+
+    sage = (148, 186, 124)
+    im = Image.new("RGB", (300, 450), sage)
+    d = ImageDraw.Draw(im)
+    d.rectangle((100, 60, 220, 120), fill=(200, 120, 60))  # shoulders and an arm reaching to the cane
+    d.rectangle((100, 120, 150, 420), fill=(240, 240, 230))  # the body
+    d.rectangle((210, 120, 220, 420), fill=(90, 50, 30))  # the cane
+    d.rectangle((100, 415, 220, 420), fill=(60, 40, 30))  # the floor line joins cane and feet: a closed hole
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    fig, _ = SP.key_figure(buf.getvalue())
+    assert fig.getpixel((80, 150))[3] == 0  # inside the hole (x 180 in the picture)
+    assert fig.getpixel((20, 150))[3] > 200  # the body stays

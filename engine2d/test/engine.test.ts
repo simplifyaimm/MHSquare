@@ -144,3 +144,28 @@ test("every template, pose, expression and prop renders", () => {
   for (const p of PROP_NAMES) assert.ok(PROPS[p].startsWith("<"), p);
   assert.ok(sceneSvg(compile(scene, assets, { width: 640, height: 360 }), assets).startsWith("<svg"));
 });
+
+test("a sprite character shows one pose picture per frame: by pose/expression, lip-sync twin, walk strides", () => {
+  const { scene, assets } = sample();
+  const img = (w = 400, h = 1100) => ({ src: "data:image/png;base64,AAAA", w, h, ax: 0.5 });
+  assets.characters.dadi = { ...dadi, sprites: { stand: img(), stand_open: img(), point: img(600), angry: img() } };
+  assets.characters.raju = { ...raju, sprites: { stand: img(), walk1: img(), walk2: img() } };
+  scene.timeline = [
+    { t: 0, camera: { shot: "wide" } },
+    { t: 500, line: "l1", speaker: "dadi", pose: "stand", expression: "neutral" },
+    { t: 3000, move: { char: "raju", to_x: 0.5, walk: true, duration: 1500 } },
+    { t: 4800, pose: { char: "dadi", pose: "point", expression: "angry" } },
+    { t: 5400, pose: { char: "dadi", pose: "cry", expression: "crying" } },
+  ];
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const during = new Set<string>();
+  for (let t = 600; t < 2400; t += 40) during.add(frameAt(c, t).chars.dadi.sprite!);
+  assert.deepEqual([...during].sort(), ["stand", "stand_open"]); // the mouth opens and closes with the voice
+  assert.equal(frameAt(c, 5000).chars.dadi.sprite, "point");
+  assert.equal(frameAt(c, 5600).chars.dadi.sprite, "stand"); // no "cry" picture yet: cry → sad → stand
+  const strides = new Set([3100, 3400, 3700, 4000].map((t) => frameAt(c, t).chars.raju.sprite));
+  assert.deepEqual([...strides].sort(), ["walk1", "walk2"]);
+  assert.equal(frameAt(c, 5000).chars.raju.sprite, "stand");
+  const svg = sceneSvg(c, assets);
+  assert.ok(svg.includes('id="dadi-sp-point"') && !svg.includes('id="dadi-head"'), "sprites replace the puppet");
+});
