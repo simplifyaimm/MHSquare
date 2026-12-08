@@ -210,6 +210,9 @@ the door). Then stage the scene so every one of them is really there:
 - A thing in a hand: "held_by" the character, with "from"/"until" (ms) so it appears when picked up and passes from
   hand to hand (two entries: held_by the giver until t, held_by the receiver from t); the giver uses give_object
   and the receiver receive_object at that moment.
+- Only big things stand on the floor (no "y"). Things on a wall (a clock, a picture, a chart) get "y" 0.25-0.4;
+  small things nobody holds rest on a counter or table ("y" about 0.7) or are left out; nothing small lies on the
+  floor unless the story drops it there.
 - Something that arrives (a car pulling up): "from" = when the line says it, "from_x" 1.3 (or -0.3) to slide in.
 - A person who is not in the cast but must be seen (a seller, a customer at the door) is a prop too, with "from" when
   they appear; "flip": true makes a prop face left.
