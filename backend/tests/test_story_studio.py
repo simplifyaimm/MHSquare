@@ -909,3 +909,18 @@ def test_painted_director_prompt_asks_to_show_what_is_said():
     assert "SHOW WHAT IS SAID" in painted and "white_car" in painted and "new_props" in painted
     drawn = P.PR.scene_json(sc, [], {}, "stand", "neutral", "chai_cup", "")
     assert "SHOW WHAT IS SAID" not in drawn and "only these): chai_cup" in drawn
+
+
+def test_prop_green_ground_shadow_is_cleared():
+    from PIL import Image, ImageDraw
+
+    from app.storystudio import sprites as SP
+
+    im = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rectangle((40, 40, 260, 150), fill=(20, 20, 24, 255))  # a black car body
+    d.ellipse((20, 140, 280, 190), fill=(45, 70, 42, 255))  # the dark green shadow under it
+    d.rectangle((40, 140, 260, 150), fill=(20, 20, 24, 255))
+    out = SP.drop_green(im)
+    assert out.height <= 115  # the shadow is gone and the picture cropped to the car
+    assert out.getpixel((out.width // 2, 50))[3] == 255

@@ -274,6 +274,20 @@ def key_figure(png: bytes) -> tuple[Image.Image, float]:
     return fig, round(ax, 3)
 
 
+def drop_green(fig: Image.Image) -> Image.Image:
+    """Props: clear the green ground shadow the model paints under an object (anywhere, not only at the feet), then
+    crop again. Clearly green pixels only, so a green object keeps its own shaded colours mostly intact."""
+    r, g, b, a = fig.split()
+    hi = ImageChops.lighter(r, b)  # green must stand clearly above both red and blue (dark shadow greens too)
+    green = ImageChops.multiply(ImageChops.subtract(g, hi).point(lambda v: 255 if v > 9 else 0),
+                                ImageChops.subtract(g, hi.point(lambda v: min(255, int(v * 1.12)))).point(
+                                    lambda v: 255 if v > 0 else 0))  # fmt: skip
+    out = fig.copy()
+    out.putalpha(ImageChops.subtract(a, green.filter(ImageFilter.MaxFilter(3))))
+    bb = out.getchannel("A").point(lambda v: 255 if v > 128 else 0).getbbox()
+    return out.crop(bb) if bb else out
+
+
 def hand_point(fig: Image.Image) -> tuple[float, float]:
     """The front hand (where a held prop goes): the figure's furthest point toward the right in the arm band."""
     a = fig.getchannel("A").point(lambda v: 255 if v > 128 else 0)
@@ -385,6 +399,8 @@ class Artist:
 
     def _entry(self, slug: str, key: str, raw: bytes, folder: str = "characters") -> dict:
         fig, ax = key_figure(raw)
+        if folder == "props":
+            fig, ax = drop_green(fig), 0.5
         hx, hy = hand_point(fig)
         return {"key": self._store(slug, f"{key}.webp", webp(fig), folder),
                 "raw": self._store(slug, f"{key}-raw.png", raw, folder),
