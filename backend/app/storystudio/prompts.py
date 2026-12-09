@@ -353,3 +353,35 @@ Candidates (id [scene, length; on screen] text):
 {rows}
 
 Reply: {{"moments": [{{"line": "<id>", "prompt": "...", "big": false}}, ...]}}"""
+
+
+def illustrated_shots(title: str, place: str, cast: str, lines: str, max_heroes: int) -> str:
+    """Shot list for an illustrated scene: one painted picture per beat, each showing exactly what its lines say."""
+    return f"""Episode: {title}
+Place of this scene: {place}
+Characters you may show (slug: name — look):
+{cast}
+The scene's voice lines in order (id [speaker, seconds] text):
+{lines}
+
+You are the storyboard artist of a Hindi animated drama told by a narrator. Break the scene into shots; each shot is
+ONE painted picture on screen while its lines play. Every line belongs to exactly one shot, in order; a shot covers 1-3
+consecutive lines and lasts at most about 10 seconds unless it is a single long line.
+SHOW WHAT IS SAID — the most important rule: each picture shows exactly the moment its lines describe — the action, the
+people, the objects and the place. "He told the whole queue" → the queue of customers is there, turning to look. "A
+voice answered from inside" → we see the inside, who answers. A flashback shows the past (younger, poorer, the old
+shop), a phone call shows the phone at the ear. Never a generic picture of people standing while the line describes
+something else.
+For each shot give:
+- "lines": [ids]
+- "characters": slugs of the named characters visible (only from the list; the speaker of a dialogue line is visible,
+  facing whom they speak to)
+- "camera": wide | medium | close — vary it: two shots in a row never have the same framing and pose
+- "picture": the picture for an illustrator, in English, 2-3 sentences: who is where, doing what, their expressions,
+  the objects, background people if the moment has them (customers, staff, a crowd — unnamed, not from the list).
+  No writing anywhere in the picture: no signs, labels, names or numbers.
+- "hero": true for at most {max_heroes} shots of the whole scene where real movement matters most (an insult landing, a
+  shock, a reveal, tears, a bow); otherwise false
+- "motion": for hero shots only: what visibly moves over 5 seconds, small and natural (a head turns, tears fall, a hand
+  trembles, people step back), never anyone new appearing
+Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "hero": false, "motion": ""}}]}}"""

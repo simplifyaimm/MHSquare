@@ -1094,3 +1094,35 @@ def test_painted_props_are_things_without_writing_and_never_float():
     )  # no counter
     wall = [{"asset": "files", "x": 0.5, "y": 0.3}]
     assert errs({}, wall, sizes) == []
+
+
+def test_illustrated_storyboard_covers_every_line_in_order_and_times_the_shots():
+    from app.storystudio import illustrated as IL
+
+    ids, ms = ["a", "b", "c"], {"a": 4000, "b": 9000, "c": 5000}
+    ok = {"shots": [{"lines": ["a"], "characters": ["vikram"], "camera": "wide", "picture": "queue turns to look"},
+                    {"lines": ["b", "c"], "characters": [], "camera": "close", "picture": "inside the cabin"}]}  # fmt: skip
+    assert IL.check_shots(ok, ids, {"vikram"}, {"a": 4000, "b": 5000, "c": 5000}) == []
+    errs = IL.check_shots(ok, ids, {"vikram"}, ms)
+    assert any("too long" in e for e in errs)  # b + c = 14 s
+    bad = {"shots": [{"lines": ["b"], "characters": ["teller"], "camera": "pan", "picture": ""}]}
+    errs = IL.check_shots(bad, ids, {"vikram"}, ms)
+    assert any("unknown characters" in e for e in errs) and any("camera" in e for e in errs)
+    assert any("picture" in e for e in errs) and any("exactly one shot" in e for e in errs)
+    span = IL.timing(ok["shots"], {"a": 2500, "b": 9000, "c": 18000}, 25000)
+    assert span == [(0, 9000), (9000, 25000)]  # the first shot opens the scene; the last runs to its end
+
+
+def test_illustrated_picture_prompt_names_references_and_forbids_text():
+    from app.storystudio import illustrated as IL
+
+    shot = {
+        "characters": ["vikram", "aryan"],
+        "camera": "medium",
+        "picture": "Aryan flicks a coin at Vikram.",
+    }
+    p = IL.picture_prompt(
+        shot, {"vikram": "Vikram", "aryan": "Aryan"}, {"vikram": "grey shirt"}, "a bank hall", True
+    )
+    assert "Vikram = reference 1" in p and "Aryan = reference 2" in p and "grey shirt" in p
+    assert "last reference picture (a bank hall)" in p and "No text" in p
