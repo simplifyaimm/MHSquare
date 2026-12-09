@@ -1145,3 +1145,11 @@ def test_new_stories_are_illustrated_and_still_use_painted_art():
     st = SimpleNamespace(meta={"art_style": P.ART_STYLE})
     assert P.ART_STYLE == "illustrated" and P.illustrated(st) and P.painted(st)
     assert not P.illustrated(SimpleNamespace(meta={"art_style": "painted"}))
+
+
+def test_illustrated_storyboard_may_draw_either_look_of_a_person():
+    from app.storystudio import illustrated as IL
+
+    chars = {"vikram": 1, "vikram_ceo": 2, "aryan": 3, "assistant": 4}
+    assert IL.with_looks(["vikram_ceo", "assistant"], chars) == ["vikram_ceo", "assistant", "vikram"]
+    assert IL.with_looks(["aryan"], chars) == ["aryan"]

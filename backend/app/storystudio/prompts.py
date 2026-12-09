@@ -375,7 +375,11 @@ something else.
 For each shot give:
 - "lines": [ids]
 - "characters": slugs of the named characters visible (only from the list; the speaker of a dialogue line is visible,
-  facing whom they speak to)
+  facing whom they speak to). One person may have two slugs for two looks (e.g. vikram in his plain clothes and
+  vikram_ceo in a suit): use the slug whose look matches what the story says he wears AT THIS MOMENT, not the slug
+  that speaks the line ("in the same old shirt" → the plain-clothes slug, even after the reveal)
+- unnamed people who come back (the manager, the guard, the teller) keep one look all scene: describe them the same
+  way every time (e.g. "the bald branch manager in a white shirt and dark tie")
 - "camera": wide | medium | close — vary it: two shots in a row never have the same framing and pose
 - "picture": the picture for an illustrator, in English, 2-3 sentences: who is where, doing what, their expressions,
   the objects, background people if the moment has them (customers, staff, a crowd — unnamed, not from the list).

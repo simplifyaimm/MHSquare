@@ -79,6 +79,13 @@ def timing(shots: list[dict], starts: dict[str, int], total_ms: int) -> list[tup
     return [(a[k], a[k + 1] if k + 1 < len(a) else total_ms) for k in range(len(a))]
 
 
+def with_looks(slugs: list[str], chars) -> list[str]:
+    """The scene's characters plus the other looks of the same people (vikram ↔ vikram_ceo): the storyboard draws
+    the look the story says, whichever slug speaks."""
+    base = {s.split("_")[0] for s in slugs}
+    return list(dict.fromkeys(slugs + [c for c in chars if c.split("_")[0] in base]))
+
+
 def to_frame(img: bytes) -> bytes:
     """Centre-crop to 16:9 and scale to the video size."""
     im = Image.open(io.BytesIO(img)).convert("RGB")
@@ -173,6 +180,7 @@ def render(db, st) -> str:
             place = backdrops.describe(loc) if loc else str((sc.get("location") or {}).get("asset", ""))
             in_scene = list(dict.fromkeys([c["char"] for c in sc.get("cast", [])] +
                                           [lines[k].speaker for k in ids if lines[k].speaker in chars]))  # fmt: skip
+            in_scene = with_looks(in_scene, chars)
             entry = dict(cache.get(sid) or {})
             if entry.get("ids") != ids:
                 cast_txt = "\n".join(
