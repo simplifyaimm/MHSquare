@@ -346,24 +346,21 @@ def test_thumbnail_title_splits_into_two_banner_lines():
     assert KP._two_lines("MINE!") == ("", "MINE!")
 
 
-def test_motion_budget_pays_for_action_shots_first_and_stills_the_rest():
+def test_motion_budget_moves_as_many_shots_as_it_can():
     from types import SimpleNamespace as NS
 
     def shot(order, kind, ms, clips=0):
         media = {"clips": [f"k{i}" for i in range(clips)]} if clips else {}
         return NS(order=order, shot_type=kind, duration_ms=ms, media=media, meta={}, action="", characters=[])
 
-    action = [shot(0, "motion", 5000), shot(5, "motion", 9000)]  # $0.35 + $0.70 (one 10 s clip)
+    def run(cap, full=False):
+        cut, softer = KP.motion_cut(action + calm, cap=cap, full=full)
+        return sorted(s.order for s in cut), [s.order for s in softer]
+
+    # calm model: 5 s $0.18, 10 s $0.36; action model: 5 s $0.35, 10 s $0.70
+    action = [shot(0, "motion", 5000), shot(5, "motion", 9000)]
     calm = [shot(1, "still_pan", 4000), shot(2, "still_pan", 9000), shot(3, "still_pan", 4000, clips=1)]
-    cut = KP.motion_cut(action + calm, cap=1.3)
-    # action: 0.35 + 0.70 = 1.05; calm (cheapest first): the made one is free, then 0.18 fits, the 10 s one (0.36) not
-    assert [s.order for s in cut] == [2]
-    assert [s.order for s in KP.motion_cut(action + calm, cap=1.3, full=True)] == [
-        3,
-        2,
-    ]  # redo: made clips cost again
-    assert {s.order for s in KP.motion_cut(action + calm, cap=0.3)} == {
-        0,
-        5,
-        2,
-    }  # no action fits; a short calm one does
+    # all move at the calm price ($1.08); the $0.22 left upgrades shot 0 (+$0.17) but not shot 5 (+$0.34)
+    assert run(1.3) == ([], [5])
+    assert run(1.3, full=True) == ([], [0, 5])  # redo: the made clip costs again, nothing left to upgrade
+    assert run(0.3) == ([1, 2, 5], [0])  # shot 0 at the calm price, shot 3 already made

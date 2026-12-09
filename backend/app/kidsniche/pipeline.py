@@ -670,11 +670,11 @@ def _clips(s: KidsShot, sf: str = "") -> list[str]:
 MOTION_USD = 4.0  # clip spend per episode (decision 171): keeps a whole episode under about $10
 
 
-def _todo_usd(s: KidsShot, full: bool = False) -> float:
-    """What the clips a shot still lacks would cost."""
+def _todo_usd(s: KidsShot, full: bool = False, kind: str | None = None) -> float:
+    """What the clips a shot still lacks would cost (with `kind`'s model, default the shot's own)."""
     if s.shot_type not in KIND:
         return 0.0
-    kind = KIND[s.shot_type]
+    kind = kind or KIND[s.shot_type]
     return sum(
         X.video_usd(kind, n)
         for sf, *_ in views(s)
@@ -682,30 +682,46 @@ def _todo_usd(s: KidsShot, full: bool = False) -> float:
     )
 
 
-def motion_cut(shots: list[KidsShot], cap: float, full: bool = False) -> list[KidsShot]:
-    """The animated shots that don't fit in `cap`: action shots are paid for first (in story order), then calm shots
-    (cheapest first, so more of them move); shots whose clips are already made cost nothing and always stay."""
+def motion_cut(
+    shots: list[KidsShot], cap: float, full: bool = False
+) -> tuple[list[KidsShot], list[KidsShot]]:
+    """Fit the clips in `cap` so that as many shots as possible move: first every shot is priced with the cheap calm
+    model (action shots first, then calm ones, cheapest first) and those that don't fit become stills; then the action
+    shots that fit get the stronger action model, in story order, while the money lasts — the others are made with
+    the calm model. Returns (shots to still, action shots to make calm). Made clips cost nothing and always stay."""
     action = [s for s in shots if s.shot_type == "motion"]
     calm = sorted(
         (s for s in shots if s.shot_type == "still_pan"), key=lambda s: (_todo_usd(s, full), s.order)
     )
-    left, cut = cap, []
-    for s in action + calm:
-        c = _todo_usd(s, full)
+    left, cut, kept = cap, [], []
+    for s in sorted(action, key=lambda s: (_todo_usd(s, full, "calm"), s.order)) + calm:
+        c = _todo_usd(s, full, "calm")
         if c <= left + 1e-9:
             left -= c
+            kept.append(s)
         else:
             cut.append(s)
-    return cut
+    softer = []
+    for s in sorted((s for s in kept if s.shot_type == "motion"), key=lambda s: s.order):
+        extra = _todo_usd(s, full) - _todo_usd(s, full, "calm")
+        if extra <= left + 1e-9:
+            left -= extra
+        else:
+            softer.append(s)
+    return cut, softer
 
 
 def run_motion(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
     if not only:  # a shot the user asks for by name is always made
         cap = min(MOTION_USD, max(0.0, (cx.ep.budget_usd or 0) - (cx.ep.cost_usd or 0)))
-        for s in motion_cut(cx.shots(), cap, full=redo):
+        cut, softer = motion_cut(cx.shots(), cap, full=redo)
+        for s in cut:
             s.shot_type = "still"  # a slow push-in on its picture (free)
             s.meta = {**(s.meta or {}), "still_for_budget": True}
             s.media = {**s.media, **NO_SEGS}
+        for s in softer:
+            s.shot_type = "still_pan"  # the calm model: half the price of the action model
+            s.meta = {**(s.meta or {}), "calm_for_budget": True}
         cx.db.commit()
     plan = []
     for s in cx.shots():
