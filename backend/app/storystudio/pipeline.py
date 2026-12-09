@@ -1082,7 +1082,7 @@ def assemble(db: Session, st: Story, quality: str) -> str:
     if quality == "animatic":
         keys = [r.animatic_key for r in rows]
     else:
-        keys = [hero.final_for(st.meta or {}, r.index, r.final_key) for r in rows]
+        keys = [hero.final_for(st.meta or {}, r.index, r.final_key, _path) for r in rows]
     if not keys or not all(keys):
         raise ValueError("some scenes have no render")
     joins = scene_joins(st, [r.scene_json for r in rows])

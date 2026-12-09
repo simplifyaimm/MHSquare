@@ -83,14 +83,15 @@ def wanted(loc: StoryLocation) -> bool:
 
 
 def trim_bars(img: bytes) -> bytes:
-    """Cut away black letterbox bars the model sometimes paints along the edges (they would show in wide shots)."""
+    """Cut away letterbox bars (flat black or flat white) the model sometimes paints along the edges: they would show
+    in wide shots."""
     im = Image.open(io.BytesIO(img)).convert("RGB")
     g = im.convert("L")
     w, h = g.size
 
-    def dark(box) -> bool:
+    def dark(box) -> bool:  # a flat bar: black, or white (a painted ceiling has lights and shading)
         st = ImageStat.Stat(g.crop(box))
-        return st.mean[0] < 28 and st.stddev[0] < 14
+        return (st.mean[0] < 28 and st.stddev[0] < 14) or (st.mean[0] > 232 and st.stddev[0] < 6)
 
     top, bottom, left, right = 0, h, 0, w
     while top < h // 4 and dark((0, top, w, top + 1)):

@@ -217,7 +217,8 @@ a vehicle that arrives, a place like a tea stall. Then stage the scene so every 
 - Only big things stand on the floor (no "y"). Things on a wall (a clock, a picture, a chart) get "y" 0.25-0.4.
   A small thing nobody holds rests ON a table, counter or stall placed in the same scene: {"asset": "files", "x":
   same x as the table, "on": "<that table's asset>"} (no "y"); with no such surface, hand it to someone or leave it
-  out. Nothing small lies on the floor unless the story drops it there.
+  out. Never add a table, stand or easel only to put something on it, and never set furniture in the middle of a
+  room or a road. Nothing small lies on the floor unless the story drops it there.
 - Something that arrives (a car pulling up): "from" = when the line says it, "from_x" 1.3 (or -0.3) to slide in.
   "flip": true makes a prop face left.
 - Poses: sit (the picture includes a chair) when someone sits; phone_call for a phone talk.
@@ -329,7 +330,9 @@ Score honestly and return JSON:
 def hero_moments(title: str, logline: str, candidates: list[dict], n: int) -> str:
     """Pick the beats worth animating with a video model (narration lines only, so no lip-sync is needed)."""
     rows = "\n".join(
-        f"{c['id']} [scene {c['scene'] + 1}, {c['ms'] / 1000:.1f}s] {c['text']}" for c in candidates
+        f"{c['id']} [scene {c['scene'] + 1}, {c['ms'] / 1000:.1f}s; on screen: "
+        f"{', '.join(c.get('on_screen') or []) or 'the set only'}] {c['text']}"
+        for c in candidates
     )
     return f"""Episode: {title}
 {logline}
@@ -340,11 +343,13 @@ shock, the emotional ending. Spread them across the episode; never two in the sa
 
 For each, write a short image-to-video prompt (English, 1-2 sentences) for the picture on screen while the line plays:
 what the people visibly do over 5 seconds (a slow turn of the head, tears welling, a proud smile spreading, a crowd
-stepping back, a hand resting on a car), plus at most one gentle camera move (slow push in / slow pan). Describe only
-people and things the narration says are there; no speaking, no new people, no text.
+stepping back, a hand resting on a car), plus at most one gentle camera move (slow push in / slow pan).
+Move ONLY who and what is listed "on screen" for that line (people by name; things in brackets): never bring in
+anyone else (no clerk, crowd or passer-by who is not listed), never let anyone walk into or through a building or
+a prop — small movements in place (head, face, hands, a step) are safest. No speaking, no text.
 Mark exactly one moment "big": true — the single most important beat (usually the reveal).
 
-Candidates (id [scene, length] text):
+Candidates (id [scene, length; on screen] text):
 {rows}
 
 Reply: {{"moments": [{{"line": "<id>", "prompt": "...", "big": false}}, ...]}}"""

@@ -1004,20 +1004,30 @@ def test_hero_moments_are_drawn_once_within_budget_and_spliced(tmp_path, monkeyp
     monkeypatch.setattr(
         H, "splice", lambda v, clips, out, ff: spliced.append((v.name, clips)) or out.write_bytes(b"v")
     )
+    path = kw["path"]
+    for r in rows:
+        path(r.final_key).write_bytes(b"render")
     H.apply(st, rows, _hero_lines(), **kw)
     assert made == [("tears", True)]  # Kling $0.35 fits; the second ($0.18) would pass the $1.40 budget
     assert spent == [H.usd(True)] and len(spliced) == 1
-    assert H.final_for(st.meta, 0, "s0/final.mp4") == "scene01/final-hero.mp4"
-    assert H.final_for(st.meta, 1, "s1/final.mp4") == "s1/final.mp4"
-    assert (
-        H.final_for(st.meta, 0, "s0/final-v2.mp4") == "s0/final-v2.mp4"
-    )  # a re-render drops the stale splice
+    assert H.final_for(st.meta, 0, "s0/final.mp4", path) == "scene01/final-hero.mp4"
+    assert H.final_for(st.meta, 1, "s1/final.mp4", path) == "s1/final.mp4"
 
     st.budget_usd = 2.0  # raised: only the missing clip is made; the plan is not asked for again
     H.apply(st, rows, _hero_lines(), **kw)
     assert made == [("tears", True), ("smile", False)] and plans == [6] and len(spliced) == 2
     H.apply(st, rows, _hero_lines(), **kw)  # nothing new: no clip, no splice
     assert len(made) == 2 and len(spliced) == 2
+
+    import os
+
+    p0 = path("s0/final.mp4")  # scene 1 is rendered again under the same key: its clip and splice are redone
+    os.utime(p0, ns=(p0.stat().st_atime_ns, p0.stat().st_mtime_ns + 10**9))
+    assert H.final_for(st.meta, 0, "s0/final.mp4", path) == "s0/final.mp4"
+    st.budget_usd = 3.0
+    H.apply(st, rows, _hero_lines(), **kw)
+    assert made[-1] == ("tears", True) and len(made) == 3 and len(spliced) == 3
+    assert H.final_for(st.meta, 0, "s0/final.mp4", path) == "scene01/final-hero.mp4"
 
 
 def test_hero_splice_overlays_the_clip_and_keeps_the_audio(tmp_path):
