@@ -318,3 +318,27 @@ Score honestly and return JSON:
    honesty, description hook, no spoiler, chapters, call to action, hashtags),
  "better_titles": [3 improved titles],
  "description_fixes": [up to 4 concrete edits]}}"""
+
+
+def hero_moments(title: str, logline: str, candidates: list[dict], n: int) -> str:
+    """Pick the beats worth animating with a video model (narration lines only, so no lip-sync is needed)."""
+    rows = "\n".join(
+        f"{c['id']} [scene {c['scene'] + 1}, {c['ms'] / 1000:.1f}s] {c['text']}" for c in candidates
+    )
+    return f"""Episode: {title}
+{logline}
+
+These narration lines each play over a still-posed 2D painted picture. Choose up to {n} of them where real motion
+would hold the viewer most: the opening hook, the cruellest humiliation, the moment of the reveal, the bullies'
+shock, the emotional ending. Spread them across the episode; never two in the same scene unless it is the reveal.
+
+For each, write a short image-to-video prompt (English, 1-2 sentences) for the picture on screen while the line plays:
+what the people visibly do over 5 seconds (a slow turn of the head, tears welling, a proud smile spreading, a crowd
+stepping back, a hand resting on a car), plus at most one gentle camera move (slow push in / slow pan). Describe only
+people and things the narration says are there; no speaking, no new people, no text.
+Mark exactly one moment "big": true — the single most important beat (usually the reveal).
+
+Candidates (id [scene, length] text):
+{rows}
+
+Reply: {{"moments": [{{"line": "<id>", "prompt": "...", "big": false}}, ...]}}"""

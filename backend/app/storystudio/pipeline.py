@@ -26,7 +26,7 @@ from app.services import routing
 from app.services.generation import renderer
 from app.services.planner import extract_json
 from app.services.storage import get_storage
-from app.storystudio import audio, backdrops, casting, originality, scene_check
+from app.storystudio import audio, backdrops, casting, hero, originality, scene_check
 from app.storystudio import prompts as PR
 from app.storystudio import sprites as SP
 from app.storystudio.models import (
@@ -656,6 +656,20 @@ ART_STYLE = (
 )
 
 
+def _compact(d) -> str:
+    return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+
+
+def _brief(sc: dict) -> dict:
+    """The screenplay scene for the director without the spoken words: the voice lines list already carries them."""
+    out = {k: v for k, v in sc.items() if k != "lines"}
+    if sc.get("lines"):
+        out["lines"] = [
+            {k: v for k, v in ln.items() if k != "text"} for ln in sc["lines"] if isinstance(ln, dict)
+        ]
+    return out
+
+
 def painted(st: Story) -> bool:
     return (st.meta or {}).get("art_style") == "painted"
 
@@ -826,10 +840,10 @@ def build_scene(
     if note or st.meta.get("llm_scenes", True):
         try:
             sj = _llm(db, st, "scenes",
-                      PR.scene_json(sc, [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text,
+                      PR.scene_json(_compact(_brief(sc)), [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text,
                                          **({"focus": _spec(sc, ln).get("focus")} if ln.speaker == NARRATOR else {})}
                                         for ln in lines],
-                                    draft, ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note,
+                                    _compact(draft), ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note,
                                     library=_library_text(library.values()) if paint else None),
                       max_tokens=12000, temperature=0.4,
                       validate=lambda d: scene_check.check_scene(director_parts(d)[0], characters=chars, locations=locs,
@@ -1015,7 +1029,10 @@ def render_scene(db: Session, st: Story, row: StoryScene, lines: list[StoryLine]
 
 def assemble(db: Session, st: Story, quality: str) -> str:
     rows = db.scalars(select(StoryScene).where(StoryScene.story_id == st.id).order_by(StoryScene.index)).all()
-    keys = [r.animatic_key if quality == "animatic" else r.final_key for r in rows]
+    if quality == "animatic":
+        keys = [r.animatic_key for r in rows]
+    else:
+        keys = [hero.final_for(st.meta or {}, r.index, r.final_key) for r in rows]
     if not keys or not all(keys):
         raise ValueError("some scenes have no render")
     joins = scene_joins(st, [r.scene_json for r in rows])
@@ -1145,7 +1162,39 @@ def run_final(db: Session, st: Story) -> None:
     for row in rows:  # one at a time: 1080p renders share the renderer with everything else
         if not row.final_key:
             render_scene(db, st, row, by.get(row.index, []), "final")
+    if painted(st):
+        run_heroes(db, st, list(rows))
     assemble(db, st, "final")
+
+
+def _frame_at(video: Path, t_s: float) -> bytes:
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "f.jpg"
+        audio._ffmpeg("-ss", f"{t_s:.3f}", "-i", str(video), "-frames:v", "1", "-q:v", "2", str(out))
+        return out.read_bytes()
+
+
+def run_heroes(db: Session, st: Story, rows: list[StoryScene]) -> None:
+    """Animate the episode's few strongest narration beats with a video model (hero.py), within the budget."""
+    lines = {ln.key: ln for ln in db.scalars(select(StoryLine).where(StoryLine.story_id == st.id))}
+
+    def plan(cands: list[dict], n: int) -> list[dict]:
+        ids = {c["id"] for c in cands}
+        prompt = PR.hero_moments(st.title, str((st.premise or {}).get("logline", "")), cands, n)
+        d = _llm(db, st, "hero", prompt, max_tokens=3000, temperature=0.5,
+                 validate=lambda d: hero.check_plan(d, ids, n))  # fmt: skip
+        return d["moments"]
+
+    def record(cost: float) -> None:
+        _record(st, "hero", cost)
+        db.commit()
+
+    try:
+        hero.apply(st, rows, lines, path=_path, put=_put, key=lambda *p: _key(st, *p), ffmpeg=audio._ffmpeg,
+                   frame_at=_frame_at, plan=plan, record=record)  # fmt: skip
+    except (Paused, ValueError) as e:
+        log.warning("hero moments skipped: %s", e)
+    db.commit()
 
 
 # ------------------------------------------------------------------ publish pack

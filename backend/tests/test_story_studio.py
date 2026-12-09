@@ -924,3 +924,141 @@ def test_prop_green_ground_shadow_is_cleared():
     out = SP.drop_green(im)
     assert out.height <= 115  # the shadow is gone and the picture cropped to the car
     assert out.getpixel((out.width // 2, 50))[3] == 255
+
+
+# ------------------------------------------------------------------ hero moments (no paid calls: the model is faked)
+
+
+class _Ln:
+    def __init__(self, key, speaker, ms, text="..."):
+        self.key, self.speaker, self.duration_ms, self.text = key, speaker, ms, text
+
+
+def _hero_scenes():
+    return [
+        {"timeline": [{"t": 0, "line": "a"}, {"t": 7000, "line": "b"}, {"t": 9000, "camera": {"shot": "close"}},
+                      {"t": 20000, "line": "c"}]},
+        {"timeline": [{"t": 500, "line": "d"}]},
+    ]  # fmt: skip
+
+
+def _hero_lines():
+    return {"a": _Ln("a", "narrator", 6000), "b": _Ln("b", "narrator", 8000), "c": _Ln("c", "aryan", 9000),
+            "d": _Ln("d", "narrator", 7000)}  # fmt: skip
+
+
+def test_hero_candidates_are_long_narration_lines_without_a_camera_move():
+    from app.storystudio import hero as H
+
+    got = [c["id"] for c in H.candidates(_hero_scenes(), _hero_lines())]
+    assert got == ["a", "d"]  # b: a camera move under the clip; c: dialogue (lip-sync)
+
+
+def test_hero_plan_is_checked():
+    from app.storystudio import hero as H
+
+    ok = {"moments": [{"line": "a", "prompt": "slow push in", "big": True}, {"line": "d", "prompt": "x"}]}
+    assert H.check_plan(ok, {"a", "d"}, 6) == []
+    bad = {"moments": [{"line": "zz", "prompt": "p", "big": True}, {"line": "a", "prompt": "", "big": True}]}
+    errs = H.check_plan(bad, {"a"}, 1)
+    assert any("at most 1" in e for e in errs) and any("candidate" in e for e in errs)
+    assert any("prompt" in e for e in errs) and any("one moment may be big" in e for e in errs)
+
+
+def test_hero_moments_are_drawn_once_within_budget_and_spliced(tmp_path, monkeypatch):
+    from app.storystudio import hero as H
+
+    class Row:
+        def __init__(self, i, sc):
+            self.index, self.scene_json, self.final_key = i, sc, f"s{i}/final.mp4"
+
+    class St:
+        meta, cost_usd, budget_usd = {}, 1.0, 1.4
+
+    rows = [Row(i, sc) for i, sc in enumerate(_hero_scenes())]
+    store, made, spliced, spent, plans = {}, [], [], [], []
+    monkeypatch.setattr(H, "make_clip", lambda frame, prompt, big: made.append((prompt, big)) or b"mp4")
+
+    def put(k, p):
+        store[k] = p.read_bytes()
+        return k
+
+    def record(c):
+        spent.append(c)
+        st.cost_usd += c
+
+    def plan(cands, n):
+        plans.append(n)
+        return [{"line": "a", "prompt": "tears", "big": True}, {"line": "d", "prompt": "smile", "big": False}]
+
+    st = St()
+    kw = {
+        "path": lambda k: tmp_path / k.replace("/", "_"),
+        "put": put,
+        "key": lambda *p: "/".join(p),
+        "ffmpeg": None,
+        "frame_at": lambda v, t: b"jpg",
+        "plan": plan,
+        "record": record,
+    }
+    monkeypatch.setattr(
+        H, "splice", lambda v, clips, out, ff: spliced.append((v.name, clips)) or out.write_bytes(b"v")
+    )
+    H.apply(st, rows, _hero_lines(), **kw)
+    assert made == [("tears", True)]  # Kling $0.35 fits; the second ($0.18) would pass the $1.40 budget
+    assert spent == [H.usd(True)] and len(spliced) == 1
+    assert H.final_for(st.meta, 0, "s0/final.mp4") == "scene01/final-hero.mp4"
+    assert H.final_for(st.meta, 1, "s1/final.mp4") == "s1/final.mp4"
+    assert (
+        H.final_for(st.meta, 0, "s0/final-v2.mp4") == "s0/final-v2.mp4"
+    )  # a re-render drops the stale splice
+
+    st.budget_usd = 2.0  # raised: only the missing clip is made; the plan is not asked for again
+    H.apply(st, rows, _hero_lines(), **kw)
+    assert made == [("tears", True), ("smile", False)] and plans == [6] and len(spliced) == 2
+    H.apply(st, rows, _hero_lines(), **kw)  # nothing new: no clip, no splice
+    assert len(made) == 2 and len(spliced) == 2
+
+
+def test_hero_splice_overlays_the_clip_and_keeps_the_audio(tmp_path):
+    import subprocess
+
+    from app.storystudio import hero as H
+
+    def ff(*a):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *a], check=True)  # noqa: S603, S607
+
+    base, clip, out = tmp_path / "b.mp4", tmp_path / "c.mp4", tmp_path / "o.mp4"
+    ff("-f", "lavfi", "-i", "color=c=blue:s=1920x1080:r=30:d=8", "-f", "lavfi", "-i", "sine=d=8",
+       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(base))  # fmt: skip
+    ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:s=1280x720:r=24:d=5",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(clip),
+    )
+    H.splice(base, [(clip, 1.0)], out, ff)
+
+    def px(t):
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(t), "-i", str(out), "-frames:v", "1",  # noqa: S603, S607
+                            "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True)  # fmt: skip
+        return tuple(r.stdout[:3])
+
+    assert px(0.5)[2] > 150 and px(3.0)[0] > 150 and px(7.5)[2] > 150  # blue, red clip, blue again
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(out)],  # noqa: S603, S607
+                           capture_output=True, text=True, check=True).stdout.split()  # fmt: skip
+    assert probe.count("audio") == 1
+
+
+def test_director_prompt_does_not_repeat_the_spoken_words():
+    sc = {
+        "location": "showroom",
+        "lines": [{"speaker": "narrator", "text": "बहुत लंबी बात", "focus": "dadaji"}],
+    }
+    b = P._compact(P._brief(sc))
+    assert "बहुत" not in b and '"focus":"dadaji"' in b and sc["lines"][0]["text"]
