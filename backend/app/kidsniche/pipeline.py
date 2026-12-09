@@ -716,8 +716,8 @@ def run_motion(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
         cap = min(MOTION_USD, max(0.0, (cx.ep.budget_usd or 0) - (cx.ep.cost_usd or 0)))
         cut, softer = motion_cut(cx.shots(), cap, full=redo)
         for s in cut:
+            s.meta = {**(s.meta or {}), "still_for_budget": True, "was": s.shot_type}
             s.shot_type = "still"  # a slow push-in on its picture (free)
-            s.meta = {**(s.meta or {}), "still_for_budget": True}
             s.media = {**s.media, **NO_SEGS}
         for s in softer:
             s.shot_type = "still_pan"  # the calm model: half the price of the action model
