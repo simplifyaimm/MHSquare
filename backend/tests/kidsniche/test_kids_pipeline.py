@@ -344,3 +344,26 @@ def test_thumbnail_title_splits_into_two_banner_lines():
     assert KP._two_lines("अब मेरी बारी, तुम्हारी बारी!") == ("अब मेरी बारी,", "तुम्हारी बारी!")
     assert KP._two_lines("Whose Turn Is It?") == ("Whose Turn", "Is It?")
     assert KP._two_lines("MINE!") == ("", "MINE!")
+
+
+def test_motion_budget_pays_for_action_shots_first_and_stills_the_rest():
+    from types import SimpleNamespace as NS
+
+    def shot(order, kind, ms, clips=0):
+        media = {"clips": [f"k{i}" for i in range(clips)]} if clips else {}
+        return NS(order=order, shot_type=kind, duration_ms=ms, media=media, meta={}, action="", characters=[])
+
+    action = [shot(0, "motion", 5000), shot(5, "motion", 9000)]  # $0.35 + $0.70 (one 10 s clip)
+    calm = [shot(1, "still_pan", 4000), shot(2, "still_pan", 9000), shot(3, "still_pan", 4000, clips=1)]
+    cut = KP.motion_cut(action + calm, cap=1.3)
+    # action: 0.35 + 0.70 = 1.05; calm (cheapest first): the made one is free, then 0.18 fits, the 10 s one (0.36) not
+    assert [s.order for s in cut] == [2]
+    assert [s.order for s in KP.motion_cut(action + calm, cap=1.3, full=True)] == [
+        3,
+        2,
+    ]  # redo: made clips cost again
+    assert {s.order for s in KP.motion_cut(action + calm, cap=0.3)} == {
+        0,
+        5,
+        2,
+    }  # no action fits; a short calm one does

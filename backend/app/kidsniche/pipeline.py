@@ -667,7 +667,46 @@ def _clips(s: KidsShot, sf: str = "") -> list[str]:
     )
 
 
+MOTION_USD = 4.0  # clip spend per episode (decision 171): keeps a whole episode under about $10
+
+
+def _todo_usd(s: KidsShot, full: bool = False) -> float:
+    """What the clips a shot still lacks would cost."""
+    if s.shot_type not in KIND:
+        return 0.0
+    kind = KIND[s.shot_type]
+    return sum(
+        X.video_usd(kind, n)
+        for sf, *_ in views(s)
+        for n in pieces(s.duration_ms)[0 if full else len(_clips(s, sf)) :]
+    )
+
+
+def motion_cut(shots: list[KidsShot], cap: float, full: bool = False) -> list[KidsShot]:
+    """The animated shots that don't fit in `cap`: action shots are paid for first (in story order), then calm shots
+    (cheapest first, so more of them move); shots whose clips are already made cost nothing and always stay."""
+    action = [s for s in shots if s.shot_type == "motion"]
+    calm = sorted(
+        (s for s in shots if s.shot_type == "still_pan"), key=lambda s: (_todo_usd(s, full), s.order)
+    )
+    left, cut = cap, []
+    for s in action + calm:
+        c = _todo_usd(s, full)
+        if c <= left + 1e-9:
+            left -= c
+        else:
+            cut.append(s)
+    return cut
+
+
 def run_motion(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
+    if not only:  # a shot the user asks for by name is always made
+        cap = min(MOTION_USD, max(0.0, (cx.ep.budget_usd or 0) - (cx.ep.cost_usd or 0)))
+        for s in motion_cut(cx.shots(), cap, full=redo):
+            s.shot_type = "still"  # a slow push-in on its picture (free)
+            s.meta = {**(s.meta or {}), "still_for_budget": True}
+            s.media = {**s.media, **NO_SEGS}
+        cx.db.commit()
     plan = []
     for s in cx.shots():
         if s.shot_type not in KIND or (only and str(s.id) not in only):
@@ -1309,8 +1348,7 @@ def estimate(db: Session, ep: KidsEpisode, stage: str) -> float:
         return round(sum(1 for s in shots for sf, *_ in views(s) if not s.media.get(mk(sf, "picture")))
                      * X.PICTURE_USD, 2)  # fmt: skip
     if stage == "motion":
-        return round(sum(X.video_usd(KIND[s.shot_type], n) for s in shots if s.shot_type in KIND
-                         for sf, *_ in views(s) for n in pieces(s.duration_ms)[len(_clips(s, sf)):]), 2)  # fmt: skip
+        return round(min(sum(_todo_usd(s) for s in shots), MOTION_USD), 2)
     if stage == "voice":
         return 0.0  # ElevenLabs plan credits
     return {"idea": 0.15, "outline": 0.2, "script": 0.6, "shots": 0.6, "packaging": 0.2}.get(stage, 0.0)
