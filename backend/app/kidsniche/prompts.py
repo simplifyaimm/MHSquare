@@ -16,6 +16,7 @@ def cast_text(chars: list[dict]) -> str:
     return "\n".join(
         f"- {c['slug']}: {c['name_en']} / {c['name_hi']} ({c['role']}, age {c.get('age') or 'adult'}) — "
         f"{'; '.join(c.get('traits') or [])} {c.get('speech_style') or ''}"
+        + (f" — looks: {c['look']}" if c.get("look") else "")
         for c in chars
     )
 
@@ -44,7 +45,9 @@ a final RECAP scene ("What did we learn today?") with 3-5 key words. The childre
 YOU are the director: for every scene decide the location and its look (furniture, props, light), who is in it (parents
 or friends only when the story needs them), and what EACH character in it wears — outfits must fit the place and time
 (cosy full-length pyjamas at bedtime, school uniform at school, play clothes in the park, festive Indian clothes at a
-festival, raincoat in rain). Always modest, full-coverage children's clothing. Keep the SAME outfit for a character
+festival, raincoat in rain). A character whose "looks" in the cast list includes a signature outfit (a god's yellow
+dhoti and peacock feather, a saffron saree) wears exactly that in every scene unless the story changes it. Always
+modest, full-coverage children's clothing. Keep the SAME outfit for a character
 across consecutive scenes that happen at the same time/place, and describe it precisely (garment, colour, pattern) so
 every picture of that scene matches.
 Use the cast SLUGS (the word before the colon in the cast list) for "characters" and as the "outfits" keys.
@@ -86,6 +89,12 @@ For each shot give:
 - "characters": slugs of EVERY person visible in the frame (parents sitting in the background count). IMPORTANT: the picture model works best with BOTH children in frame — keep both in
   almost every shot (frame on whoever speaks); parents may join.
 - "picture": what the first frame shows (setting details, who is where, poses, expressions, props). No text in pictures.
+  SHOW WHAT IS SAID: the picture shows the exact action, object and place its lines talk about, at that moment — if
+  the narrator says he climbs up to the hanging butter pot, the picture shows him on tiptoe on a stool, hands in the
+  pot; butter on his face when someone sees it; the monkeys eating from his hands when he feeds them. Never a generic
+  picture of the characters standing side by side while the line describes an action.
+  VARIETY: two shots in a row never look alike — change the camera (wide/medium/close), the pose or the place in the
+  room; a scene of several shots moves through its action.
 - "motion": for motion shots, only the movement during the shot (who talks — mouth moving — and what they do).
 "picture" and "motion" describe ONLY literal, physically possible things a real child could do. NEVER put a simile
 or metaphor from the dialogue into them (no "melts like ice cream", "floppy noodle", "turns into a puddle", "explodes

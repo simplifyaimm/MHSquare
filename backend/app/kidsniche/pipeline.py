@@ -109,7 +109,8 @@ class Ctx:
 
     def cast(self) -> list[dict]:
         return [{"slug": c.slug, "name_en": c.name_en, "name_hi": c.name_hi, "role": c.role, "age": c.age,
-                 "traits": c.traits, "speech_style": c.speech_style} for c in self.chars.values()]  # fmt: skip
+                 "traits": c.traits, "speech_style": c.speech_style, "look": c.visual_descriptor}
+                for c in self.chars.values()]  # fmt: skip
 
     def speakers(self) -> list[str]:
         return [
@@ -471,6 +472,9 @@ def _refs_for(
     return refs, idx
 
 
+REUSE_PICTURES = False  # decision 173: shared pictures read as repeated shots; a new picture is about $0.04
+
+
 def _plan_reuse(shots: list[KidsShot], todo: list[KidsShot]) -> dict:
     """A calm (still) shot right after a shot of the same scene with the same characters reuses that picture with a
     different camera move — no new picture. At most two shots in a row share one picture."""
@@ -511,7 +515,7 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
     fresh = bool(redo or only)  # redo every view of the chosen shots; otherwise only views without a picture
     todo = [s for s in shots if views(s) and (not only or str(s.id) in only)
             and (fresh or any(not s.media.get(mk(sf, "picture")) for sf, *_ in views(s)))]  # fmt: skip
-    reuse = {} if only else _plan_reuse(shots, todo)
+    reuse = {} if only or not REUSE_PICTURES else _plan_reuse(shots, todo)
     todo = [s for s in todo if s.id not in reuse]
     work = Path(tempfile.mkdtemp(dir=_tmp_root()))
     try:
