@@ -266,16 +266,15 @@ def recover_interrupted() -> int:
 
 
 # The circle shows the webcam frame's full height (the creator's normal framing; a tighter head-and-shoulders crop
-# looked too zoomed in), with a light grade so a bright room doesn't glow on a dark video: a little less exposure,
-# a little more contrast, and a soft vignette that lets the edge fall off into the background.
+# looked too zoomed in). The picture is the camera's own, ungraded: the creator found any grade (darker, more
+# contrast, vignette) looked like a filter next to their recorder's plain picture.
 def face_crop(w: int, h: int) -> str:
     """Centred crop of the recording to the w:h box, keeping the full height for a square (the normal framing)."""
     return f"crop='min(iw,ih*{w}/{h})':'min(ih,iw*{h}/{w})'"
 
 
-FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vignette=angle=PI/4.5"
-# a background-removed face-cam already sits on a dark backdrop: only a touch of contrast and a gentle vignette
-KEYED_GRADE = "eq=contrast=1.05:saturation=1.06,vignette=angle=PI/5"
+FACE_GRADE = ""  # no grade: the recording as it is
+KEYED_GRADE = "null"  # a background-removed face-cam on its backdrop: no grade either (null = pass-through filter)
 
 
 @dataclass
