@@ -651,9 +651,8 @@ def _narrate(tl: list[dict], ln: StoryLine, spec: dict, cast: list[str], opening
     return t + ln.duration_ms, last_cam
 
 
-ART_STYLE = (
-    "painted"  # new stories: painted sets and AI-drawn characters; older ones (no art_style) stay drawn
-)
+ART_STYLE = "illustrated"  # new stories: a painted picture per beat (illustrated.py); "painted" = the puppet engine on
+# painted sets; older stories (no art_style) stay drawn
 
 
 def _compact(d) -> str:
@@ -671,7 +670,12 @@ def _brief(sc: dict) -> dict:
 
 
 def painted(st: Story) -> bool:
-    return (st.meta or {}).get("art_style") == "painted"
+    """Painted sets and character art (both the painted puppet and the illustrated styles)."""
+    return (st.meta or {}).get("art_style") in ("painted", "illustrated")
+
+
+def illustrated(st: Story) -> bool:
+    return (st.meta or {}).get("art_style") == "illustrated"
 
 
 def _loc_spec(loc: StoryLocation, time: str, paint: bool = True) -> dict:
@@ -790,7 +794,9 @@ def ensure_sprites(db: Session, st: Story, scenes: list[dict]) -> None:
     want: dict[str, set[str]] = {}
     for sc in scenes:
         for e in sc.get("cast", []):
-            want.setdefault(e["char"], set()).update(SP.needed(sc, e["char"], tb))
+            want.setdefault(e["char"], set()).update(
+                {"stand"} if illustrated(st) else SP.needed(sc, e["char"], tb)
+            )
     with tempfile.TemporaryDirectory() as td:
         artist = SP.Artist(_put, lambda k: _path(k).read_bytes(), Path(td))
         left = max(0.0, st.budget_usd - (st.cost_usd or 0))
@@ -840,7 +846,7 @@ def build_scene(
     library = {p.slug: p for p in props_of(db, st.channel) if not retired(p)} if paint else {}
     known = set(library) if paint else set(_props())
     sizes = {k: p.size for k, p in library.items()}
-    if note or st.meta.get("llm_scenes", True):
+    if (note or st.meta.get("llm_scenes", True)) and not illustrated(st):  # illustrated: the timing is enough
         try:
             sj = _llm(db, st, "scenes",
                       PR.scene_json(_compact(_brief(sc)), [{"id": ln.key, "speaker": ln.speaker, "ms": ln.duration_ms, "text": ln.text,
@@ -1194,6 +1200,15 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
         db.commit()
         todo.append(row)
     ensure_sprites(db, st, [r.scene_json for r in todo])  # all scenes first: the poses are drawn in one batch
+    if illustrated(
+        st
+    ):  # one painted picture per beat instead of the puppet render; this is also the final video
+        from app.storystudio import illustrated as IL
+
+        db.execute(delete(StoryScene).where(StoryScene.story_id == st.id,
+                                            StoryScene.index >= len(st.screenplay["scenes"])))  # fmt: skip
+        st.animatic_key = IL.render(db, st)
+        return
     ensure_extras(db, st, [r.scene_json for r in todo])
     ensure_props(db, st, [r.scene_json for r in todo])
     for row in todo:
@@ -1209,6 +1224,15 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
 def run_final(db: Session, st: Story) -> None:
     by = _lines_by_scene(db, st)
     rows = db.scalars(select(StoryScene).where(StoryScene.story_id == st.id).order_by(StoryScene.index)).all()
+    if illustrated(st):
+        from app.storystudio import illustrated as IL
+
+        st.final_key = (st.meta or {}).get("illustrated_key") or IL.render(db, st)  # made by the Scenes stage
+        with tempfile.TemporaryDirectory() as td:
+            srt = Path(td) / "episode.srt"
+            srt.write_text(make_srt(db, st, list(rows)), "utf-8")
+            st.srt_key = _put(_key(st, "episode.hi.srt"), srt)
+        return
     for row in rows:  # one at a time: 1080p renders share the renderer with everything else
         if not row.final_key:
             render_scene(db, st, row, by.get(row.index, []), "final")
@@ -1433,7 +1457,7 @@ def estimate_usd(db: Session, st: Story, stage: str) -> float:
         )
     per_min = st.target_s / 60
     return round({"premise": 0.08, "outline": 0.06, "screenplay": 0.15 * max(1, per_min) + 0.1,
-                  "scenes": 0.04 * max(1, per_min * 2), "final": 0.0, "publish": 0.3}.get(stage, 0.0), 2)  # fmt: skip
+                  "scenes": (0.6 * max(1, per_min) + 1.1) if illustrated(st) else 0.04 * max(1, per_min * 2), "final": 0.0, "publish": 0.3}.get(stage, 0.0), 2)  # fmt: skip
 
 
 def cleanup_story(st: Story) -> None:

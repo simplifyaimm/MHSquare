@@ -35,7 +35,13 @@ CAMERAS = ("wide", "medium", "close")
 STYLE = ("A frame of a 2D animated Hindi drama, in EXACTLY the art style of the reference pictures: hand-drawn "
          "digital illustration, soft dark outlines, cel shading with soft shadows, warm natural colours, a painted "
          "background. Cinematic 16:9 composition, the people full-bodied and natural in proportion to the room.")  # fmt: skip
-NO_TEXT = "No text, letters, numbers, signs, labels, logos or captions anywhere in the picture."
+NO_TEXT = ("No text, letters, numbers, labels, logos or captions anywhere in the picture: shop, bank and building "
+           "signboards are blank coloured boards.")  # fmt: skip
+PAST = ("This is a FLASHBACK to years earlier: draw the named people as they looked then, as the description says "
+        "(younger: slimmer, smoother face, simpler clothes), still recognisably the same person as the reference.")  # fmt: skip
+TINT = (
+    "colorbalance=rs=0.10:gs=0.03:bs=-0.10,eq=saturation=0.7,vignette=PI/4"  # flashbacks look like memories
+)
 ENC = ("-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-r", str(FPS))
 
 
@@ -91,9 +97,12 @@ def to_frame(img: bytes) -> bytes:
 def picture_prompt(
     shot: dict, names: dict[str, str], looks: dict[str, str], place: str, has_set: bool
 ) -> str:
+    past = bool(shot.get("flashback"))
+    keep = "keep that face, hair and skin; age and clothes as described" if past else (
+        "keep exactly that face, hair, skin, build and clothes")  # fmt: skip
     who = "; ".join(
-        f"{names[c]} = reference {k + 1} (keep exactly that face, hair, skin, build and clothes"
-        + (f": {looks[c]}" if looks.get(c) else "")
+        f"{names[c]} = reference {k + 1} ({keep}"
+        + (f": {looks[c]}" if looks.get(c) and not past else "")
         + ")"
         for k, c in enumerate(shot["characters"])
     )
@@ -102,7 +111,8 @@ def picture_prompt(
         f" The place is the last reference picture ({place}): keep its look and colours." if has_set else ""
     )
     people = (f" The named people: {who}. Each appears once." if n else " No named character in this picture.")  # fmt: skip
-    return (f"{STYLE} {shot['camera'].capitalize()} shot. {shot['picture']}{people}{setref} Only the reference "
+    return (f"{STYLE} {shot['camera'].capitalize()} shot. {PAST + ' ' if past else ''}{shot['picture']}{people}"
+            f"{setref} Only the reference "
             f"pictures' people are named characters; anyone else is an unnamed background person. Everyone dressed "
             f"modestly, bodies normal. {NO_TEXT}")  # fmt: skip
 
@@ -117,7 +127,7 @@ def _dur(p: Path) -> float:
     return float(out.strip())
 
 
-def still_track(pic: Path, ms: int, k: int, out: Path) -> None:
+def still_track(pic: Path, ms: int, k: int, out: Path, past: bool = False) -> None:
     """A slow camera move on the picture: push in, pull back or pan, by turns."""
     frames = max(1, round(ms / 1000 * FPS))
     move = k % 3
@@ -125,15 +135,16 @@ def still_track(pic: Path, ms: int, k: int, out: Path) -> None:
     x = "iw/2-(iw/zoom/2)" if move < 2 else f"(iw-iw/zoom)*on/{frames}"
     _ffmpeg("-loop", "1", "-i", str(pic), "-vf",
             f"scale={int(W * 1.15)}:{int(H * 1.15)},zoompan=z='{z}':d={frames}:x='{x}':y='ih/2-(ih/zoom/2)'"
-            f":s={W}x{H}:fps={FPS}", "-frames:v", str(frames), *ENC, str(out))  # fmt: skip
+            f":s={W}x{H}:fps={FPS}" + (f",{TINT}" if past else ""), "-frames:v", str(frames), *ENC, str(out))  # fmt: skip
 
 
-def clip_track(clip: Path, ms: int, out: Path) -> None:
+def clip_track(clip: Path, ms: int, out: Path, past: bool = False) -> None:
     """The hero clip for the shot's length: if the shot is longer, its last frame holds with a slow push in."""
     d = ms / 1000
     pad = max(0.0, d - _dur(clip))
     _ffmpeg("-i", str(clip), "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},"
-            f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.3f}", "-t", f"{d:.3f}", *ENC, str(out))  # fmt: skip
+            f"fps={FPS},tpad=stop_mode=clone:stop_duration={pad:.3f}" + (f",{TINT}" if past else ""),
+            "-t", f"{d:.3f}", *ENC, str(out))  # fmt: skip
 
 
 def render(db, st) -> str:
@@ -231,9 +242,9 @@ def render(db, st) -> str:
                             log.warning("hero clip scene %s shot %s failed: %s", i, k, e)
                 t = work / f"t{i}-{k}.mp4"
                 if s.get("clip"):
-                    clip_track(P._path(s["clip"]), b - a, t)
+                    clip_track(P._path(s["clip"]), b - a, t, bool(s.get("flashback")))
                 else:
-                    still_track(P._path(s["key"]), b - a, k, t)
+                    still_track(P._path(s["key"]), b - a, k, t, bool(s.get("flashback")))
                 tracks.append(t)
             lst = work / f"scene{i}.txt"
             lst.write_text("".join(f"file '{t}'\n" for t in tracks), "utf-8")

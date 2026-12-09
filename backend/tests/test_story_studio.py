@@ -781,7 +781,7 @@ def test_painted_scenes_dissolve_and_a_new_place_opens_on_the_set():
     assert next(e for e in s["timeline"] if "line" in e)["t"] == 700 + P.LEAD_MS
     assert P.painted_staging(sc, establish=False)["duration_ms"] == 5000
     st = Story(channel="story", title="t", target_s=60, budget_usd=4, stages=P.initial_stages(),
-               meta={"art_style": P.ART_STYLE})  # fmt: skip
+               meta={"art_style": "painted"})  # fmt: skip
     other = {**sc, "location": {"asset": "office", "time": "noon"}}
     assert P.scene_joins(st, [sc, sc, other]) == [0, P.JOIN_SAME, P.JOIN_NEW]
     assert P.scene_starts(st, [sc, sc, other]) == [0, 5000 - P.JOIN_SAME, 10000 - P.JOIN_SAME - P.JOIN_NEW]
@@ -868,7 +868,7 @@ def test_new_props_join_the_library_and_are_drawn_once_within_budget(monkeypatch
 
     db = get_sessionmaker()()
     st = Story(channel="props-test", title="t", target_s=60, budget_usd=4, stages=P.initial_stages(),
-               meta={"art_style": P.ART_STYLE})  # fmt: skip
+               meta={"art_style": "painted"})  # fmt: skip
     db.add(st)
     db.flush()
     lib = {p.slug: p for p in P.props_of(db, st.channel)}
@@ -1126,3 +1126,22 @@ def test_illustrated_picture_prompt_names_references_and_forbids_text():
     )
     assert "Vikram = reference 1" in p and "Aryan = reference 2" in p and "grey shirt" in p
     assert "last reference picture (a bank hall)" in p and "No text" in p
+
+
+def test_illustrated_flashback_asks_for_the_younger_look_not_todays_clothes():
+    from app.storystudio import illustrated as IL
+
+    shot = {"characters": ["vikram"], "camera": "wide", "flashback": True,
+            "picture": "Vikram at 20, slim, in a worn shirt, gathers his papers."}  # fmt: skip
+    p = IL.picture_prompt(shot, {"vikram": "Vikram"}, {"vikram": "navy suit"}, "a street", False)
+    assert "FLASHBACK" in p and "navy suit" not in p and "age and clothes as described" in p
+    shot["flashback"] = False
+    assert "FLASHBACK" not in IL.picture_prompt(shot, {"vikram": "Vikram"}, {"vikram": "navy suit"}, "", False)
+
+
+def test_new_stories_are_illustrated_and_still_use_painted_art():
+    from types import SimpleNamespace
+
+    st = SimpleNamespace(meta={"art_style": P.ART_STYLE})
+    assert P.ART_STYLE == "illustrated" and P.illustrated(st) and P.painted(st)
+    assert not P.illustrated(SimpleNamespace(meta={"art_style": "painted"}))

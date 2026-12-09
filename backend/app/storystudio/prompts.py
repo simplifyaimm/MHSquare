@@ -379,9 +379,11 @@ For each shot give:
 - "camera": wide | medium | close — vary it: two shots in a row never have the same framing and pose
 - "picture": the picture for an illustrator, in English, 2-3 sentences: who is where, doing what, their expressions,
   the objects, background people if the moment has them (customers, staff, a crowd — unnamed, not from the list).
-  No writing anywhere in the picture: no signs, labels, names or numbers.
+  No writing anywhere in the picture: no signs, labels, names or numbers (a shop or bank front has a blank board).
+- "flashback": true when the shot shows the past (years earlier) rather than the story's present; then "picture"
+  says how each person looked then (e.g. "Vikram at 20: slim, boyish, thin first moustache, worn cotton shirt")
 - "hero": true for at most {max_heroes} shots of the whole scene where real movement matters most (an insult landing, a
   shock, a reveal, tears, a bow); otherwise false
 - "motion": for hero shots only: what visibly moves over 5 seconds, small and natural (a head turns, tears fall, a hand
   trembles, people step back), never anyone new appearing
-Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "hero": false, "motion": ""}}]}}"""
+Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "flashback": false, "hero": false, "motion": ""}}]}}"""
