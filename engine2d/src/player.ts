@@ -410,6 +410,7 @@ export function extrasAt(c: Compiled, t: number): ExtraFrame[] {
 
 const ADULT_H = 0.57; // a standing adult character's height as a share of the frame (619 px at 1080)
 const SLIDE_MS = 2200;
+const SURFACE = 0.93; // a counter's or table's top is a little below the top of its picture
 
 export interface PropFrame {
   x: number;
@@ -446,8 +447,21 @@ export function propsAt(c: Compiled, t: number, chars: Record<string, CharFrame>
       const k = clamp((t - (p.from ?? 0)) / (p.slide_ms ?? SLIDE_MS), 0, 1);
       x = lerp(p.from_x, p.x, 1 - (1 - k) * (1 - k));
     }
-    return { x: x * c.loc.worldW, y: p.y !== undefined ? p.y * c.H : c.loc.floorY, show, flip: p.flip ? -1 : 1 };
+    let y = p.y !== undefined ? p.y * c.H : c.loc.floorY;
+    const base = p.on ? surfaceOf(c, p.on, t) : undefined;
+    if (base !== undefined) y = base;
+    return { x: x * c.loc.worldW, y, show, flip: p.flip ? -1 : 1 };
   });
+}
+
+/** The top of a floor prop (a counter, a table) on screen at time t: where things placed "on" it rest. */
+function surfaceOf(c: Compiled, asset: string, t: number): number | undefined {
+  const q = (c.scene.props ?? []).find(
+    (o) => o.asset === asset && !o.held_by && !o.on && o.y === undefined && (o.from ?? 0) <= t && t < (o.until ?? Number.POSITIVE_INFINITY),
+  );
+  const sp = q ? c.painted[q.asset] : undefined;
+  if (!q || !sp) return undefined;
+  return c.loc.floorY - propSize(c, q, sp).h * SURFACE;
 }
 
 /** Painted props: on the floor (behind the cast) or held (in front, centred on the hand). */
@@ -461,8 +475,12 @@ function paintedPropsSvg(c: Compiled, held: boolean): string {
       const x = held ? -w / 2 : -sp.ax * w;
       const y = held ? -h / 2 : -h;
       const shadow = held ? "" : `<ellipse cx="0" cy="2" rx="${f2(w * 0.42)}" ry="${f2(Math.max(4, h * 0.04))}" fill="#000" opacity="0.18"/>`;
-      return `<g id="pp${i}" style="display:none">${shadow}<image href="${esc(sp.src)}" x="${f2(x)}" y="${f2(y)}" width="${f2(w)}" height="${f2(h)}" preserveAspectRatio="none"/></g>`;
+      const g = `<g id="pp${i}" style="display:none">${p.on ? "" : shadow}<image href="${esc(sp.src)}" x="${f2(x)}" y="${f2(y)}" width="${f2(w)}" height="${f2(h)}" preserveAspectRatio="none"/></g>`;
+      return { g, top: !!p.on };
     })
+    .filter((e): e is { g: string; top: boolean } => typeof e !== "string")
+    .sort((a, b) => Number(a.top) - Number(b.top)) // things resting on a prop are drawn after it
+    .map((e) => e.g)
     .join("");
 }
 

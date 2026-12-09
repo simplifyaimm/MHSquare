@@ -59,7 +59,7 @@ const scene = {
       props: {
         type: "array",
         maxItems: 16,
-        items: obj({ asset: id, x: unit, y: unit, held_by: id, scale: { type: "number", minimum: 0.3, maximum: 3 }, from: ms, until: ms, from_x: { type: "number", minimum: -0.5, maximum: 1.5 }, slide_ms: ms, flip: { type: "boolean" } }, ["asset", "x"]),
+        items: obj({ asset: id, x: unit, y: unit, held_by: id, on: id, scale: { type: "number", minimum: 0.3, maximum: 3 }, from: ms, until: ms, from_x: { type: "number", minimum: -0.5, maximum: 1.5 }, slide_ms: ms, flip: { type: "boolean" } }, ["asset", "x"]),
       },
       timeline: {
         type: "array",

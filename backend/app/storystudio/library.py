@@ -128,6 +128,28 @@ STARTER_LOCATIONS = [
 ]
 
 
+# Places power-reveal stories keep coming back to; painted (once per channel) the first time a story uses one. Each
+# description names the furniture the set already has, so the director doesn't add a second copy as a prop.
+STARTER_SETS = [
+    ("bank_hall", "Bank ka hall", "office",
+     "the customer hall of an Indian bank branch: a long wooden teller counter across the back with glass partitions "
+     "and three counter windows, a row of steel waiting chairs at one side, a wall clock, a potted plant, a polished "
+     "stone floor, plain blue wall panels, ceiling lights; no readable writing anywhere"),
+    ("hospital_reception", "Hospital ka reception", "office",
+     "the reception of a private hospital in an Indian city: a curved white reception desk, rows of blue waiting "
+     "chairs, a water cooler, potted plants, glossy floor, soft clinical light; no readable writing anywhere"),
+    ("shopping_mall", "Mall", "city_street",
+     "the inside of a big shopping mall in an Indian city: shining tiled floor, glass shop fronts with colourful "
+     "clothes on display, an escalator in the background, hanging lights; no readable writing anywhere"),
+    ("restaurant", "Restaurant", "office",
+     "a fancy family restaurant in an Indian city: tables with white cloths and chairs, warm hanging lamps, a wooden "
+     "bar counter at the back, potted plants, big windows; no readable writing anywhere"),
+    ("hotel_lobby", "Hotel ki lobby", "mansion_hall",
+     "the lobby of a five-star hotel in India: marble floor, a long front desk at the back, a chandelier, sofas, "
+     "tall flower vases, a revolving glass door; no readable writing anywhere"),
+]  # fmt: skip
+
+
 def seed(db: Session, channel: str = "story") -> int:
     """Create the starter cast/locations that don't exist yet (voices auto-cast). Returns how many were added."""
     have = set(db.scalars(select(StoryCharacter.slug)))
@@ -148,6 +170,12 @@ def seed(db: Session, channel: str = "story") -> int:
     for slug, name, tpl in STARTER_LOCATIONS:
         if slug not in have_loc:
             db.add(StoryLocation(channel=channel, slug=slug, name=name, template=tpl, params={}))
+            added += 1
+    for slug, name, tpl, prompt in STARTER_SETS:
+        if slug not in have_loc:
+            db.add(
+                StoryLocation(channel=channel, slug=slug, name=name, template=tpl, params={"prompt": prompt})
+            )
             added += 1
     db.commit()
     return added

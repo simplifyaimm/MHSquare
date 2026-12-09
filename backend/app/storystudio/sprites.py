@@ -513,6 +513,14 @@ EXTRAS: dict[str, list[dict]] = {
         {"desc": "a young woman customer in a kurti and jeans with a handbag", "x": 0.75, "depth": 1.0,
          "facing": "left", "speed": 0.02},
     ],
+    "bank_hall": [
+        {"desc": "a bank security guard in a navy uniform and cap", "x": 0.06, "depth": 0.6, "facing": "right",
+         "poses": STAFF},
+        {"desc": "an elderly man customer in a white kurta waiting with a passbook", "x": 0.88, "depth": 0.8,
+         "facing": "left", "poses": ("stand", "shocked")},
+        {"desc": "a young woman customer in a salwar kameez with a handbag", "x": 0.3, "depth": 1.0,
+         "facing": "right", "poses": ("stand", "shocked")},
+    ],
     "city_street": [
         {"desc": "a middle-aged man in a checked shirt carrying a cloth bag", "x": 0.2, "depth": 0.85,
          "facing": "right", "speed": 0.03},

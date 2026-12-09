@@ -197,32 +197,37 @@ FORMAT: {{"location": "slug", "time": "...", "cast": ["slug"], "lines": [{{"spea
 SHOW_WHAT_IS_SAID = """SHOW WHAT IS SAID — the most important rule. The viewer must SEE what each line talks about, while it
 plays. First go through every line (narration and dialogue) and write in "visuals" what must be on screen for it:
 objects touched, used, given or looked at (a car and its bonnet, a glass of water, a phone, a mop, files, money),
-a vehicle that arrives, a place like a tea stall, and people who are not in the cast (a tea seller, a customer at
-the door). Then stage the scene so every one of them is really there:
+a vehicle that arrives, a place like a tea stall. Then stage the scene so every one of them is really there:
 - Each such thing is a prop {"asset": name, "x": ...}. Reuse a name from the prop library when it fits. Otherwise
   invent a short snake_case name and describe it in "new_props": {name: {"desc": "<what to draw, in English: ONE
-  object or ONE person with colours and details, e.g. 'a shiny white luxury sedan car', 'a roadside tea stall with a
-  thin tea seller in a vest pouring chai from a kettle'>", "size": <its height relative to a standing adult: car 0.75,
-  tea stall with its seller 1.2, chair 0.6, mop 0.8, file 0.12, glass 0.09, phone 0.08, a person 1.0>,
-  "shape": "wide" | "tall" | "square"}}.
+  object with colours and details, e.g. 'a shiny white luxury sedan car', 'a roadside tea stall with a kettle and
+  glasses on its counter'>", "size": <its height relative to a standing adult: car 0.75, tea stall 1.2, counter 0.6,
+  chair 0.6, mop 0.8, file 0.12, glass 0.09, phone 0.08>, "shape": "wide" | "tall" | "square"}}.
+- A prop is a THING, never a person: no people (or parts of people) in a prop, ever. Everyone who acts, speaks or
+  is talked about while on screen is in the cast; the set's background people stand in for crowds.
+- No writing in props: no signs, boards, name plates, labels, logos, letters or numbers (they come out garbled and
+  mirror when flipped). Say "a plain blue board", never "a board reading ...".
+- The set already has its own furniture (an office set has its desk, a bank hall its teller counter): never place
+  a second copy of what the set already has; add only what the lines need on top of it.
 - Whoever touches or uses a thing stands right next to it (x within 0.10-0.15 of a car or stall, facing it), from the
   line that mentions it. Big things (cars, stalls) stand behind or beside the characters, never in front of a face.
 - A thing in a hand: "held_by" the character, with "from"/"until" (ms) so it appears when picked up and passes from
   hand to hand (two entries: held_by the giver until t, held_by the receiver from t); the giver uses give_object
   and the receiver receive_object at that moment.
-- Only big things stand on the floor (no "y"). Things on a wall (a clock, a picture, a chart) get "y" 0.25-0.4;
-  small things nobody holds rest on a counter or table ("y" about 0.7) or are left out; nothing small lies on the
-  floor unless the story drops it there.
+- Only big things stand on the floor (no "y"). Things on a wall (a clock, a picture, a chart) get "y" 0.25-0.4.
+  A small thing nobody holds rests ON a table, counter or stall placed in the same scene: {"asset": "files", "x":
+  same x as the table, "on": "<that table's asset>"} (no "y"); with no such surface, hand it to someone or leave it
+  out. Nothing small lies on the floor unless the story drops it there.
 - Something that arrives (a car pulling up): "from" = when the line says it, "from_x" 1.3 (or -0.3) to slide in.
-- A person who is not in the cast but must be seen (a seller, a customer at the door) is a prop too, with "from" when
-  they appear; "flip": true makes a prop face left.
+  "flip": true makes a prop face left.
 - Poses: sit (the picture includes a chair) when someone sits; phone_call for a phone talk.
 - While a line is about a thing, frame it in: a wide or two_shot on the character next to it, not a closeup."""
 
 
 def scene_json(scene: dict, lines: list[dict], suggested: dict, poses: str, expressions: str, props: str,
-               note: str, library: str | None = None) -> str:  # fmt: skip
-    """`library` (painted stories): the painted prop library as text; the director may add new props."""
+               note: str, library: str | None = None, set_desc: str = "") -> str:  # fmt: skip
+    """`library` (painted stories): the painted prop library as text; the director may add new props. `set_desc`:
+    what the painted set already shows (its furniture is not added again as props)."""
     props_rule = (f"- Props: see SHOW WHAT IS SAID below. Prop library: {library or '(empty)'}."
                   if library is not None else f"- Props (optional, only these): {props}.")  # fmt: skip
     show = f"\n\n{SHOW_WHAT_IS_SAID}" if library is not None else ""
@@ -235,6 +240,7 @@ def scene_json(scene: dict, lines: list[dict], suggested: dict, poses: str, expr
 Screenplay scene: {scene}
 Voice lines (ids, speaker, audio length in ms, suggested start): {lines}
 A valid draft you may improve (timings already fit the audio): {suggested}
+{f"The painted set already shows: {set_desc}." if set_desc else ""}
 {f"Director's note: {note}" if note else ""}
 
 Rules:

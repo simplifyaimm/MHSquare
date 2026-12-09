@@ -221,3 +221,20 @@ test("painted props: on the floor behind the cast, in a hand in front, shown in 
   assert.ok(svg.indexOf('id="pp1"') > svg.indexOf(`id="${who}"`), "held props are in front");
   assert.ok(svg.includes('id="prop2"'), "the flat chai cup is still drawn");
 });
+
+test("painted props: a small thing placed on a counter rests on its top and is drawn after it", () => {
+  const { scene, assets } = sample();
+  const img = (w: number, h: number) => ({ src: "data:image/png;base64,AAAA", w, h, ax: 0.5 });
+  assets.props = { counter: { ...img(900, 500), size: 0.6 }, files: { ...img(200, 100), size: 0.06 } };
+  scene.props = [
+    { asset: "files", x: 0.5, on: "counter" },
+    { asset: "counter", x: 0.5 },
+  ];
+  const c = compile(scene, assets, { width: 1920, height: 1080 });
+  const [files, counter] = frameAt(c, 500).props;
+  const top = c.loc.floorY - 1080 * 0.57 * 0.6 * 0.93;
+  assert.equal(counter.y, c.loc.floorY);
+  assert.ok(Math.abs(files.y - top) < 1, "the files sit on the counter's top, not on the floor or in the air");
+  const svg = sceneSvg(c, assets);
+  assert.ok(svg.indexOf('id="pp0"') > svg.indexOf('id="pp1"'), "the files are drawn after (in front of) the counter");
+});

@@ -112,6 +112,7 @@ export interface PropPlacement {
   x: number;
   y?: number; // 0..1 down the frame; default: on the floor
   held_by?: string; // a character id: the prop follows that character's front hand
+  on?: string; // the asset of a floor prop in the scene: this one rests on its top (a file on a counter)
   scale?: number;
   from?: number; // ms: shown from then (default: the whole scene)
   until?: number; // ms: gone from then

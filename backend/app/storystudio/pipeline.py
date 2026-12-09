@@ -830,13 +830,16 @@ def build_scene(
 ) -> StoryScene:
     poses, expressions = _enum("pose"), _enum("expression")
     chars = {c.slug for c in cast_of(db, st.channel)}
-    locs = {loc.slug for loc in locations_of(db, st.channel)}
+    loc_rows = {loc.slug: loc for loc in locations_of(db, st.channel)}
+    locs = set(loc_rows)
+    here = loc_rows.get(sc.get("location", ""))
     durs = {ln.key: ln.duration_ms for ln in lines}
     draft = auto_scene(i, sc, lines, poses, expressions)
     source, scene, errs = "auto", draft, []
     paint = painted(st)
-    library = {p.slug: p for p in props_of(db, st.channel)} if paint else {}
+    library = {p.slug: p for p in props_of(db, st.channel) if not retired(p)} if paint else {}
     known = set(library) if paint else set(_props())
+    sizes = {k: p.size for k, p in library.items()}
     if note or st.meta.get("llm_scenes", True):
         try:
             sj = _llm(db, st, "scenes",
@@ -844,10 +847,11 @@ def build_scene(
                                          **({"focus": _spec(sc, ln).get("focus")} if ln.speaker == NARRATOR else {})}
                                         for ln in lines],
                                     _compact(draft), ", ".join(poses), ", ".join(expressions), ", ".join(_props()), note,
-                                    library=_library_text(library.values()) if paint else None),
+                                    library=_library_text(library.values()) if paint else None,
+                                    set_desc=backdrops.describe(here) if paint and here else ""),
                       max_tokens=12000, temperature=0.4,
                       validate=lambda d: scene_check.check_scene(director_parts(d)[0], characters=chars, locations=locs,
-                                                                 lines=durs) + prop_errors(d, known, paint))  # fmt: skip
+                                                                 lines=durs) + prop_errors(d, known, paint, sizes))  # fmt: skip
             sj, visuals, new = director_parts(sj)
             scene, source = frame_speakers(keep_staging(sj, draft)), "llm"
             if paint:
@@ -897,6 +901,11 @@ def props_of(db: Session, channel: str) -> list[StoryProp]:
     return list(db.scalars(select(StoryProp).where(StoryProp.channel == channel).order_by(StoryProp.slug)))
 
 
+def retired(p: StoryProp) -> bool:
+    """Props drawn before the things-only, no-writing rule (decision 172): kept for old renders, not offered again."""
+    return bool(PERSON.search(p.desc) or WRITING.search(p.desc))
+
+
 def _library_text(props) -> str:
     return "; ".join(f"{p.slug}: {p.desc} (size {p.size:g})" for p in props) or "(empty)"
 
@@ -908,15 +917,31 @@ def director_parts(d: dict) -> tuple[dict, list, dict]:
     return scene, d.get("visuals") or [], new if isinstance(new, dict) else {}
 
 
-def prop_errors(d: dict, known: set[str], paint: bool) -> list[str]:
+PERSON = re.compile(
+    r"\b(man|men|woman|women|boy|girl|child|children|kid|person|people|lady|gentleman|uncle|aunty|seller|vendor|"
+    r"shopkeeper|customer|driver|officer|manager|clerk|teller|guard|waiter|staff|worker|employee|owner|crowd|he|she|"
+    r"his|her|wearing)\b",
+    re.I,
+)
+WRITING = re.compile(
+    r"\b(reading|reads|written|says|sign|signs|signboard|nameplate|name plate|label|labels|logo|logos|text|letters|"
+    r"lettering|words|banner|caption|number plate)\b",
+    re.I,
+)
+SMALL = 0.35  # props shorter than this (relative to an adult) can't stand on the floor by themselves
+
+
+def prop_errors(d: dict, known: set[str], paint: bool, sizes: dict[str, float] | None = None) -> list[str]:
     """Every placed prop must be one the engine can draw: a flat drawing (drawn stories), or a painted prop from the
-    library or described in new_props (painted stories)."""
+    library or described in new_props (painted stories). Painted props are things (no people), carry no writing, and
+    a small thing nobody holds rests "on" a table or counter of the scene or hangs on a wall (never mid-air)."""
     if not isinstance(d, dict):
         return ["the reply must be a JSON object"]
     new = d.get("new_props") or {}
     if not isinstance(new, dict):
         return ["new_props must be an object {name: {desc, size, shape}}"]
     errs = []
+    size = dict(sizes or {})
     for name, spec in new.items():
         if (
             not PROP_NAME.match(str(name))
@@ -924,12 +949,39 @@ def prop_errors(d: dict, known: set[str], paint: bool) -> list[str]:
             or not str(spec.get("desc", "")).strip()
         ):
             errs.append(f"new_props/{name}: needs a snake_case name and a desc")
-    for i, p in enumerate(d.get("props") or []):
-        a = p.get("asset") if isinstance(p, dict) else None
+            continue
+        desc = str(spec["desc"])
+        if PERSON.search(desc):
+            errs.append(f"new_props/{name}: a prop is a thing, never a person — put people in the cast")
+        if WRITING.search(desc):
+            errs.append(
+                f"new_props/{name}: no writing in props (signs, labels, letters) — describe it plainly"
+            )
+        try:
+            size[name] = float(spec.get("size", 1))
+        except (TypeError, ValueError):
+            errs.append(f"new_props/{name}: size must be a number")
+    props = [p for p in d.get("props") or [] if isinstance(p, dict)]
+    surfaces = {
+        p.get("asset") for p in props if not p.get("held_by") and not p.get("on") and p.get("y") is None
+    }
+    for i, p in enumerate(props):
+        a = p.get("asset")
         if a not in known and not (paint and a in new):
             errs.append(
                 f"props/{i}: {a!r} is not in the prop library" + (" and not in new_props" if paint else "")
             )
+            continue
+        if not paint:
+            continue
+        if p.get("on") is not None:
+            if p["on"] not in surfaces or size.get(p["on"], 1) < SMALL:
+                errs.append(
+                    f"props/{i}: 'on' must name a table, counter or stall standing on the floor in this scene"
+                )
+        elif not p.get("held_by") and size.get(a, 1) < SMALL and p.get("y") is not None and p["y"] > 0.45:
+            errs.append(f"props/{i}: {a} would float in the air — rest it 'on' a table/counter of the scene, hang it "
+                        "on a wall (y 0.25-0.4), give it to someone, or leave it out")  # fmt: skip
     return errs
 
 
@@ -943,15 +995,13 @@ def add_props(db: Session, st: Story, new: dict, used: set[str], library: dict[s
             max(float(size) if isinstance(size, int | float) else 0.5, SP.PROP_SIZE[0]), SP.PROP_SIZE[1]
         )
         shape = spec.get("shape") if spec.get("shape") in SP.SHAPES else "square"
-        p = StoryProp(
-            channel=st.channel,
-            slug=name,
-            desc=str(spec["desc"]).strip()[:600],
-            size=size,
-            shape=shape,
-            art={},
-        )
-        db.add(p)
+        desc = str(spec["desc"]).strip()[:600]
+        p = db.scalar(select(StoryProp).where(StoryProp.channel == st.channel, StoryProp.slug == name))
+        if p is not None:  # a retired prop (a person or writing in it): redrawn from the new description
+            p.desc, p.size, p.shape, p.art = desc, size, shape, {}
+        else:
+            p = StoryProp(channel=st.channel, slug=name, desc=desc, size=size, shape=shape, art={})
+            db.add(p)
         library[name] = p
     db.flush()
 

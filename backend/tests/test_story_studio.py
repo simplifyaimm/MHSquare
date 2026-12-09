@@ -1062,3 +1062,25 @@ def test_director_prompt_does_not_repeat_the_spoken_words():
     }
     b = P._compact(P._brief(sc))
     assert "बहुत" not in b and '"focus":"dadaji"' in b and sc["lines"][0]["text"]
+
+
+def test_painted_props_are_things_without_writing_and_never_float():
+    def errs(new, props, sizes=None):
+        return P.prop_errors({"new_props": new, "props": props}, {"counter", "files"}, True, sizes or {})
+
+    sizes = {"counter": 0.6, "files": 0.06}
+    person = {"tea_stall": {"desc": "a tea stall with a thin tea seller pouring chai", "size": 1.2}}
+    assert any("never a person" in e for e in errs(person, [{"asset": "tea_stall", "x": 0.5}]))
+    sign = {"bank_door": {"desc": "a glass door with a sign reading BANK", "size": 1.2}}
+    assert any("no writing" in e for e in errs(sign, [{"asset": "bank_door", "x": 0.5}]))
+    ok = {"tea_stall": {"desc": "a roadside tea stall with a kettle and glasses", "size": 1.2}}
+    assert errs(ok, [{"asset": "tea_stall", "x": 0.5}]) == []
+    floating = [{"asset": "counter", "x": 0.5}, {"asset": "files", "x": 0.5, "y": 0.7}]
+    assert any("float" in e for e in errs({}, floating, sizes))
+    resting = [{"asset": "counter", "x": 0.5}, {"asset": "files", "x": 0.5, "on": "counter"}]
+    assert errs({}, resting, sizes) == []
+    assert any(
+        "'on'" in e for e in errs({}, [{"asset": "files", "x": 0.5, "on": "counter"}], sizes)
+    )  # no counter
+    wall = [{"asset": "files", "x": 0.5, "y": 0.3}]
+    assert errs({}, wall, sizes) == []
