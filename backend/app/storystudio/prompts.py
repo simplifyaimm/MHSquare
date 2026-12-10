@@ -56,6 +56,23 @@ EVERY episode must differ on these axes (state them in the JSON):
 - ending_type: forgiveness, a lesson taught, the wife standing by him, he walks away, etc.
 Titles: one long, curiosity-driven Hindi line that tells the twist, like "भिखारी समझकर जिस बुढ़िया को खिलाया खाना,
 वही निकली करोड़पति की मालकिन!" or "जिसे निकम्मा कहकर घर से निकाला, वही निकला अरबों की कंपनी का मालिक!".""",
+    "history_life": """SERIES FORMAT — "purana zamana": how ordinary Indians really lived about 100 years ago (one era, one
+subject per episode: surviving a winter without a quilt, summer without electricity, a wedding, the monsoon,
+cooking, light at night, travel, a doctor-less village...), told as an immersive story of ONE village family over
+one night or one day. This format replaces the drama structure above: there is no villain, no humiliation and no
+reveal. The narrator speaks like a grandparent who saw it all — warm, vivid, slow when it is cold and dark, with
+sounds and sensations (the fog, the crackle of the fire, the smell of smoke and jaggery).
+Structure: a hook QUESTION in the first 15 seconds ("सोचिए... आज से सौ साल पहले, न रजाई, न हीटर — फिर भी लोग कैसे
+बचते थे?"); then the family's night/day step by step; EACH step shows one real practice of the time and why it worked
+(in one simple line), e.g. a paddy-straw bed under a coarse blanket, an alav of cow-dung cakes and dry wood,
+animals' warmth in the house, thick mud walls, hot bajra roti with ghee and jaggery, a sigdi of embers, old clothes
+stitched into a gudri; small human moments between the steps (a child's question, grandma's trick, the father
+guarding the cattle); a curiosity line before each new step ("लेकिन असली कमाल तो रात के तीसरे पहर होता था..."); an
+emotional close that compares it with today and a gentle message (gratitude, resilience, sharing).
+Facts: only practices that really were common; no invented numbers, dates, names of real people or claims of
+"science proves". Characters speak short, natural village Hindi lines.
+State in the JSON: era (e.g. "1920s north Indian village") and subject (e.g. "winter nights without a quilt").
+Titles: one curiosity question in Hindi about that life, e.g. "100 साल पहले बिना बिजली के गर्मी की रातें कैसे कटती थीं?".""",
 }
 
 SYSTEM = "You are the head writer of an Indian animated drama channel. Reply with ONE JSON object and nothing else."
@@ -75,6 +92,12 @@ speak before that line. Use helper characters (assistant, waiter, guests...) fro
 someone to arrive, serve or announce."""
 
 
+AXES = {  # each format's own fields in a premise / screenplay reply
+    "hidden_identity": '"sub_type": "", "true_identity": "", "bullies": "", "setting": "", "reveal_device": "", ',
+    "history_life": '"era": "", "subject": "", ',
+}
+
+
 def _format(fmt: str) -> str:
     return FORMAT_BRIEFS.get(fmt, "")
 
@@ -82,9 +105,8 @@ def _format(fmt: str) -> str:
 def premise(
     n: int, target_s: int, brief: str, cast: str, recent: str, banned: str, fmt: str = "family"
 ) -> str:
-    axes = ('"sub_type": "", "true_identity": "", "bullies": "", "setting": "", "reveal_device": "", '
-            if fmt == "hidden_identity" else "")  # fmt: skip
-    rotate = "" if fmt == "hidden_identity" else f"Rotate genres: {', '.join(GENRES)}."
+    axes = AXES.get(fmt, "")
+    rotate = "" if fmt in AXES else f"Rotate genres: {', '.join(GENRES)}."
     return f"""{STYLE}
 {RULES}
 {_format(fmt)}
@@ -126,8 +148,7 @@ def screenplay(premise: dict, outline: dict, target_s: int, cast: str, locations
                actions: str, fmt: str = "family", part: dict | None = None) -> str:  # fmt: skip
     """`part` (long episodes): {"n", "of", "beats", "seconds", "so_far"} — write only those beats' scenes."""
     words = max(20, int((part["seconds"] if part else target_s) * 2.1))
-    axes = ('"sub_type": "", "true_identity": "", "bullies": "", "setting": "", "reveal_device": "", '
-            if fmt == "hidden_identity" else "")  # fmt: skip
+    axes = AXES.get(fmt, "")
     return f"""{STYLE}
 {RULES}
 {_format(fmt)}
@@ -164,9 +185,16 @@ def fix(errors: list[str]) -> str:
     return "Your JSON had these problems — return the corrected full JSON object:\n- " + "\n- ".join(errors)
 
 
-def judge(screenplay: dict, target_s: int) -> str:
+def judge(screenplay: dict, target_s: int, fmt: str = "family") -> str:
+    twist = (
+        "\nThis is a purana-zamana episode with no twist: score 'twist' as CURIOSITY — does each step end with a pull "
+        "to the next and does the opening question pay off? Score accuracy inside 'originality': penalise "
+        "invented facts or numbers."
+        if fmt == "history_life"
+        else ""
+    )
     return f"""You are a strict script editor for a narrated Hindi animated drama channel.
-{RULES}
+{RULES}{twist}
 Score this ~{target_s}-second screenplay 1–10 on: hook, emotional_arc, twist, originality, narration (a strong,
 gripping storyteller voice carrying most of the story; natural spoken Hindi, NOT bookish), dialogue (few, sharp,
 natural lines; flag any shuddh/formal line), moral, pacing, content_rules (10 = fully compliant).
@@ -179,10 +207,17 @@ FORMAT: {{"scores": {{"hook": 0, "emotional_arc": 0, "twist": 0, "originality": 
 
 
 def rewrite_scene(
-    screenplay: dict, index: int, note: str, emotions: str, actions: str, locations: str = ""
+    screenplay: dict,
+    index: int,
+    note: str,
+    emotions: str,
+    actions: str,
+    locations: str = "",
+    fmt: str = "family",
 ) -> str:
     return f"""{STYLE}
 {RULES}
+{_format(fmt)}
 Rewrite scene {index} (0-based) of this screenplay. Keep the same location, time, cast and story function.
 Note: {note}
 {f"Locations (use only these slugs): {locations}" if locations else ""}

@@ -36,6 +36,15 @@ FORMATS = {
                    "humiliated", "humiliates", "insult", "insulted", "insults", "mock", "mocks", "mocked", "vikram",
                    "kavya", "kamla", "bunty", "useless", "truth", "real"},
     },
+    "history_life": {
+        "label": "Purana zamana (how people lived 100 years ago, told through one family)",
+        "allows": [],
+        "rotation": {"era": 2, "subject": 6},
+        "skip_rotation": ["twist_type"],  # no twist here: the hook is a question about the past
+        "fields": ("era", "subject"),
+        "common": {"village", "family", "winter", "summer", "years", "ago", "old", "times", "people", "life",
+                   "lived", "how", "without", "100", "1920", "zamana"},
+    },
 }  # fmt: skip
 DEFAULT_FORMAT = "hidden_identity"
 

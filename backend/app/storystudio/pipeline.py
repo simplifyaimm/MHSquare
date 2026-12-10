@@ -158,6 +158,20 @@ def fmt_of(st: Story) -> str:
     return (st.meta or {}).get("format", "family")
 
 
+def _period(x) -> bool:
+    """A purana-zamana (history_life) character or set: the 1920s village family and village sets."""
+    if isinstance(x, StoryCharacter):
+        return "history_life" in str((x.bible or {}).get("use", ""))
+    return x.slug.endswith("_1920")
+
+
+def for_story(st: Story, items: list) -> list:
+    """The characters / locations a story's writers may use: a purana-zamana episode only its period ones, every
+    other story everything else."""
+    old = fmt_of(st) == "history_life"
+    return [x for x in items if _period(x) == old]
+
+
 def _cast_text(chars: list[StoryCharacter]) -> str:
     return "\n".join(
         f"- {c.slug}: {c.name}, {c.traits.get('gender')} {c.traits.get('age')}; {c.bible.get('personality', '')}"
@@ -214,7 +228,7 @@ def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8
 
 
 def run_premise(db: Session, st: Story) -> None:
-    chars = cast_of(db, st.channel)
+    chars = for_story(st, cast_of(db, st.channel))
     past = _past(db, st)
     recent = "\n".join(f"- {p['title']}: {p.get('logline', '')} [twist: {p.get('twist_type')}, ending: "
                        f"{p.get('ending_type')}]" for p in past[:12])  # fmt: skip
@@ -252,7 +266,7 @@ def _words(bible: dict) -> dict:
 
 
 def run_outline(db: Session, st: Story) -> None:
-    chars, locs = cast_of(db, st.channel), locations_of(db, st.channel)
+    chars, locs = for_story(st, cast_of(db, st.channel)), for_story(st, locations_of(db, st.channel))
     slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
     bible = "; ".join(
         f"{c.slug}: {json.dumps(_words(c.bible), ensure_ascii=False)}" for c in chars if c.bible
@@ -318,7 +332,7 @@ def _scene_errors(sc: dict, i: int, slugs, lslugs, emotions, actions) -> list[st
 
 
 def run_screenplay(db: Session, st: Story) -> None:
-    chars, locs = cast_of(db, st.channel), locations_of(db, st.channel)
+    chars, locs = for_story(st, cast_of(db, st.channel)), for_story(st, locations_of(db, st.channel))
     slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
     emotions, actions = _enum("expression"), _enum("pose")
 
@@ -338,7 +352,7 @@ def run_screenplay(db: Session, st: Story) -> None:
             piece = write({"n": n, "of": len(parts), "beats": beats, "seconds": secs, "so_far": so_far})
             sp = {**piece, "scenes": [*sp.get("scenes", []), *piece.get("scenes", [])],
                   "title": sp.get("title") or piece.get("title"), "title_en": sp.get("title_en") or piece.get("title_en")}  # fmt: skip
-    judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s), temperature=0.2,
+    judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s, fmt_of(st)), temperature=0.2,
                  validate=lambda d: [] if isinstance(d.get("scores"), dict) else ["missing scores"])  # fmt: skip
     rewrites = 0
     if min(judge["scores"].values(), default=10) < JUDGE_MIN:
@@ -348,7 +362,7 @@ def run_screenplay(db: Session, st: Story) -> None:
                 continue
             try:
                 new = _llm(db, st, "screenplay", PR.rewrite_scene(sp, i, w.get("why", ""), ", ".join(emotions), ", ".join(actions),
-                                                                  ", ".join(sorted(lslugs))),
+                                                                  ", ".join(sorted(lslugs)), fmt_of(st)),
                            validate=lambda d, i=i: _scene_errors(d, i, slugs, lslugs, emotions, actions))  # fmt: skip
             except ValueError:  # a rewrite that stays invalid keeps the (valid) original scene
                 log.warning("story %s: rewrite of scene %s stayed invalid; kept the original", st.id, i)
@@ -356,7 +370,7 @@ def run_screenplay(db: Session, st: Story) -> None:
             sp["scenes"][i] = new
             rewrites += 1
         if rewrites:
-            judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s), temperature=0.2,
+            judge = _llm(db, st, "screenplay", PR.judge(sp, st.target_s, fmt_of(st)), temperature=0.2,
                          validate=lambda d: [] if isinstance(d.get("scores"), dict) else ["missing scores"])  # fmt: skip
     judge["rewrites"] = rewrites
     st.screenplay, st.judge = sp, judge

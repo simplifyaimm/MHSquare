@@ -299,8 +299,10 @@ def test_seeded_cast_has_distinct_voices(api):
     # one person in two looks (vikram / vikram_ceo) keeps one voice; everyone else sounds different
     people = {c["bible"].get("same_person_as", c["slug"]) if c["slug"].endswith("_ceo") else c["slug"]: c
               for c in chars}  # fmt: skip
-    speakers = [c["voice"]["speaker"] for c in people.values()]
-    assert len(set(speakers)) == len(speakers)
+    for period in (False, True):  # the 1920s family never meets the modern cast: voices are distinct per group
+        speakers = [c["voice"]["speaker"] for c in people.values()
+                    if ("history_life" in str(c["bible"].get("use", ""))) == period]  # fmt: skip
+        assert len(set(speakers)) == len(speakers)
     assert {c["slug"]: c["voice"]["speaker"] for c in chars}["vikram_ceo"] == "kabir"
 
 
@@ -1153,3 +1155,26 @@ def test_illustrated_storyboard_may_draw_either_look_of_a_person():
     chars = {"vikram": 1, "vikram_ceo": 2, "aryan": 3, "assistant": 4}
     assert IL.with_looks(["vikram_ceo", "assistant"], chars) == ["vikram_ceo", "assistant", "vikram"]
     assert IL.with_looks(["aryan"], chars) == ["aryan"]
+
+
+def test_purana_zamana_stories_use_only_their_period_cast_and_sets():
+    from types import SimpleNamespace
+
+    from app.storystudio.models import StoryCharacter, StoryLocation
+
+    baba = StoryCharacter(slug="bhola_baba", bible={"use": "only in purana-zamana (history_life) episodes"})
+    vikram = StoryCharacter(slug="vikram", bible={})
+    hut, bank = StoryLocation(slug="mud_hut_1920"), StoryLocation(slug="bank_hall")
+    old = SimpleNamespace(meta={"format": "history_life"})
+    drama = SimpleNamespace(meta={"format": "hidden_identity"})
+    assert P.for_story(old, [baba, vikram]) == [baba] and P.for_story(old, [hut, bank]) == [hut]
+    assert P.for_story(drama, [baba, vikram]) == [vikram] and P.for_story(drama, [hut, bank]) == [bank]
+
+
+def test_purana_zamana_prompts_ask_for_era_and_subject_and_judge_curiosity_not_twist():
+    from app.storystudio import originality
+
+    assert "history_life" in originality.FORMATS
+    p = P.PR.premise(4, 600, "", "- bhola_baba", "", "", "history_life")
+    assert '"era"' in p and '"subject"' in p and "purana zamana" in p and "Rotate genres" not in p
+    assert "CURIOSITY" in P.PR.judge({}, 600, "history_life") and "CURIOSITY" not in P.PR.judge({}, 600)
