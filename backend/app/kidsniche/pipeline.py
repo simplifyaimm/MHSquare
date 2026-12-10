@@ -510,6 +510,29 @@ def _side_bars(img: bytes) -> bool:
     return flat(0) and flat(152)
 
 
+EMPTY_SET = ("Wide establishing shot of EXACTLY the place in the reference picture: the same layout, furniture, "
+             "objects, walls, light and colours, from the same camera position. Completely EMPTY: no people and no "
+             "children anywhere; where people stood there is only the floor and what is behind them. Fill the whole "
+             "16:9 frame edge to edge. No text, no letters, no logos.")  # fmt: skip
+
+
+def _empty_set(cx: Ctx, s: KidsShot, pic: Path, work: Path) -> str | None:
+    """The location reference is the place without its people: a reference with people in it made the model copy
+    their clothes into later shots (decision 181). None when it can't be drawn (the shot's own picture is used)."""
+    try:
+        img, cost = X.picture(f"{cx.series.style_prompt} {EMPTY_SET}", [pic])
+    except X.ProviderPaused:
+        raise
+    except Exception:  # noqa: BLE001 — the shot's picture still works as a reference
+        log.warning("empty set for %s failed", s.meta.get("location"), exc_info=True)
+        return None
+    cx.record("scenes", "image", X.PICTURE, cost, shot=str(s.id))
+    raw, out = work / f"set-{s.id}_raw.jpg", work / f"set-{s.id}.jpg"
+    raw.write_bytes(img)
+    _ffmpeg("-i", str(raw), "-vf", "crop=iw:min(ih\\,iw*9/16)", "-q:v", "2", str(out))
+    return _put(_key(cx.ep, "pic", f"set-{X.new_id()}.jpg"), out)
+
+
 def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
     shots = cx.shots()
     fresh = bool(redo or only)  # redo every view of the chosen shots; otherwise only views without a picture
@@ -571,7 +594,7 @@ def run_scenes(cx: Ctx, redo: bool, only: list[str] | None = None) -> None:
                     cx.record("scenes", "image", X.PICTURE, cost, shot=str(s.id))
                     loc = s.meta.get("location", "").lower()
                     if loc and loc not in locs:
-                        locs[loc] = key
+                        locs[loc] = _empty_set(cx, s, _path(key), work) or key
                         cx.series.meta = {**(cx.series.meta or {}), "locations": dict(locs)}
                     s.error = None
                     cx.db.commit()

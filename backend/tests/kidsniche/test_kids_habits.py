@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.core.db import get_sessionmaker
 from app.kidsniche import pipeline as KP
 from app.kidsniche import providers as X
-from app.kidsniche.models import KidsCharacter, KidsEpisode, KidsShot
+from app.kidsniche.models import KidsCharacter, KidsEpisode, KidsSeries, KidsShot
 
 IDEAS = {"ideas": [{"title_en": "Good Habits vs Bad Habits: Morning", "title_hi": "अच्छी आदतें बुरी आदतें: सुबह",
                     "lesson": "Small habits make a happy morning", "theme": "health_habits", "setting": "home",
@@ -132,8 +132,14 @@ def test_split_halves_get_their_own_pictures_and_one_child_each(habits_episode, 
         shots = db.scalars(q).all()
         assert shots[2].media.get("picture") and shots[2].media.get("picture_b")
         assert not shots[1].media.get("picture")  # the title card needs no picture
+    sets = [p for p in prompts if KP.EMPTY_SET in p]
+    prompts = [p for p in prompts if KP.EMPTY_SET not in p]
     halves = [p for p in prompts if KP.HALF_FRAME in p]
     assert len(prompts) == 4 and len(halves) == 2
+    with get_sessionmaker()() as db:  # each new place's reference is drawn once, without its people
+        series = db.get(KidsSeries, db.get(KidsEpisode, uuid.UUID(eid)).series_id)
+        assert len(sets) == len(series.meta["locations"]) >= 1
+        assert all("/pic/set-" in k for k in series.meta["locations"].values())
     assert all("Exactly 1 people" in p for p in halves)  # one child per half, the other lead is not added
     assert "Pahi = reference 1" in halves[0] and "Prish = reference 1" in halves[1]
     assert all("Exactly 2 people" in p for p in prompts if KP.HALF_FRAME not in p)
@@ -230,4 +236,5 @@ def test_a_padded_picture_is_redrawn_once_and_old_clips_are_dropped(habits_episo
         assert KP._clips(s) == []  # the new picture is animated afresh, not covered by the old clip
         assert not KP._side_bars(KP._path(s.media["picture"]).read_bytes())
         assert s.cost_usd >= 0.08  # both tries are paid for
+    prompts = [p for p in prompts if KP.EMPTY_SET not in p]
     assert prompts[-1].endswith(KP.FILL_FRAME) and not prompts[-2].endswith(KP.FILL_FRAME)
