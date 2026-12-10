@@ -443,3 +443,14 @@ def test_a_short_never_runs_over_a_mistake_cut_from_the_long_video():
 def test_planner_asks_for_a_two_second_hook_and_a_harsh_score():
     text = SH.PLAN_SYSTEM.format(brand="b", tagline="t", accents="x")
     assert "FIRST 2 SECONDS" in text and "2–4 clips" in text and "first_line" in text
+
+
+def test_a_short_can_drop_a_soft_lead_in_and_start_at_the_strong_line():
+    said = "Now, one detail that confuses people. The model never actually runs GetPayment."
+    words = [{"w": w, "start_ms": 10_000 + k * 400, "end_ms": 10_300 + k * 400} for k, w in enumerate(said.split())]
+    start = SH.start_at(words, "The model never actually runs", 10_000, 20_000)
+    assert start == 10_000 + 6 * 400 - 120  # just before "The"
+    assert SH.start_at(words, "", 10_000, 20_000) == 10_000  # nothing to drop
+    assert SH.start_at(words, "words that were never said", 10_000, 20_000) == 10_000  # not found: the shot's start
+    pk = SH.Pick.model_validate({"from": 0, "to": 2, "hook": "h", "title": "t", "start_words": "The model never"})
+    assert SH.normalise([pk], SHOTS)[0]["meta"]["start_words"] == "The model never"

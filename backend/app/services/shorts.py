@@ -101,6 +101,9 @@ class Pick(BaseModel):
     series: str | None = None
     day: int | None = None  # the model's posting order, if it gave one
     context_line: str = ""  # on-screen setup in the first seconds: who / what situation
+    start_words: str = (
+        ""  # start inside the first shot, at these words (a soft lead-in like "Now, ..." dropped)
+    )
     hook: str
     title: str
     description: str = ""
@@ -129,6 +132,11 @@ class Pick(BaseModel):
     @classmethod
     def _hook(cls, v: object) -> str:
         return _clip(v, 44)
+
+    @field_validator("start_words", mode="before")
+    @classmethod
+    def _start(cls, v: object) -> str:
+        return _clip(v, 80)
 
     @field_validator("context_line", mode="before")
     @classmethod
@@ -234,14 +242,18 @@ For each clip write:
 - day: posting order (1 = first); series parts on consecutive days; the strongest identity hook first
 - score: 1–10, judged harshly as a stranger scrolling: would the first line stop you, is every second needed, does
   it end on a satisfying takeaway? 8+ only for a clip you would post without edits; why: one short reason
-- first_line / last_line: quote the clip's first and last spoken sentences exactly (check them before you answer)
+- start_words: when the first shot opens with a soft lead-in ("Now,", "So,", "Of course,", "Now, one detail that
+  confuses people.") and a strong sentence follows in that same shot, the exact first 4–6 words the Short should start
+  from (copied from the narration); else "". Judge the first line after this trim.
+- first_line / last_line: quote the clip's first and last spoken sentences exactly, as the viewer hears them
+  (after start_words); check them before you answer
 Voice: no hype, no clickbait, no invented numbers, English only.
 
 Reply with ONLY JSON: {{"shorts": [{{"from": 6, "to": 16, "series": null, "day": 1, "context_line": "...",
 "hook": "...", "title": "...", "description": "...", "hashtags": ["#..."], "pinned_comment": "...",
 "cover": {{"headline": "...", "highlight": "...", "visual": "..."}},
 "cover_plan": {{"accent": "#3a86ff", "framing": "wide", "expression": "...", "pose_gesture": "...",
-"layout_variation": "..."}}, "first_line": "...", "last_line": "...", "score": 8, "why": "..."}}]}}"""
+"layout_variation": "..."}}, "start_words": "", "first_line": "...", "last_line": "...", "score": 8, "why": "..."}}]}}"""
 
 # Cover accents: readable on the dark cover, distinct from each other in a grid. One per series.
 ACCENTS = ("#3a86ff", "#48cae4", "#e63946", "#9d4edd", "#f4a261", "#2ec4b6")
@@ -336,10 +348,28 @@ def normalise(picks: list[Pick], shots: list[Shot], taken: list[tuple[int, int]]
                         "series": series, "part": k if series else None, "parts": n if series else None,
                         "hook": pk.hook, "title": title, "description": desc[:4900], "hashtags": tags,
                         "score": pk.score, "why": _clip(pk.why, 300),
-                        "meta": {"context_line": pk.context_line, "pinned_comment": pk.pinned_comment,
+                        "meta": {"context_line": pk.context_line, "pinned_comment": pk.pinned_comment, "start_words": pk.start_words,
                                  "cover": pk.cover, "cover_plan": pk.cover_plan}})  # fmt: skip
     art_direction(out)
     return out
+
+
+def _tok(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def start_at(words: list[dict], start_words: str, shot_start: int, shot_end: int) -> int:
+    """Where a Short starts: at `start_words` when they are spoken inside its first shot (a soft lead-in dropped),
+    a moment before the first word so it isn't clipped; else the shot's start."""
+    want = [t for t in (_tok(w) for w in start_words.split()) if t][:4]
+    if not want:
+        return shot_start
+    ws = [w for w in words if shot_start <= w["start_ms"] < shot_end]
+    toks = [_tok(str(w.get("w", ""))) for w in ws]
+    for i in range(1, len(ws)):  # never the very first word: that is the shot's own start
+        if toks[i : i + len(want)] == want:
+            return max(shot_start, ws[i]["start_ms"] - 120)
+    return shot_start
 
 
 def plan(project_id: str) -> None:
@@ -383,6 +413,12 @@ def plan(project_id: str) -> None:
                 long_title,
                 (p.plan_meta or {}).get("post_cuts"),
             )
+            words = _words(db, pid)
+            by = {s.index: s for s in shots}
+            for r in rows:
+                r["start_ms"] = start_at(
+                    words, r["meta"].get("start_words", ""), r["start_ms"], by[r["shot_from"]].end_ms
+                )
             base = max((k.index for k in keep), default=0)
             for r in rows:
                 db.add(ShortClip(project_id=pid, **{**r, "index": base + r["index"]}))
@@ -771,6 +807,9 @@ def render(short_id: str) -> None:
                 (work / "list.txt").write_text("\n".join(f"file '{s}'" for s in segs))
                 stage = work / "stage.mp4"
                 _ffmpeg("-f", "concat", "-safe", "0", "-i", str(work / "list.txt"), "-c", "copy", str(stage))
+                # a Short that starts inside its first shot (a soft lead-in dropped): the panel starts there too
+                lead = max(0, clip.start_ms - shots[0].start_ms) / 1000
+                skip = ["-ss", f"{lead:.3f}"] if lead else []
                 chrome = chrome_png(p, profile, clip)
                 ass = work / "cap.ass"
                 ass.write_text(
@@ -780,7 +819,7 @@ def render(short_id: str) -> None:
                 dur = clip.duration_ms / 1000
                 out = work / "short.mp4"
                 at = ["-ss", f"{clip.start_ms / 1000:.3f}", "-t", f"{dur:.3f}"]
-                inputs = ["-loop", "1", "-framerate", str(p.fps), "-i", str(chrome), "-i", str(stage),
+                inputs = ["-loop", "1", "-framerate", str(p.fps), "-i", str(chrome), *skip, "-i", str(stage),
                           *at, "-i", str(storage.path(audio.storage_key))]  # fmt: skip
                 graph = f"[0:v][1:v]overlay=0:{STAGE_Y}:shortest=1[stage]"
                 # the closing card over the panel's last seconds: the next part of a series, or follow for more
