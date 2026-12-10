@@ -460,3 +460,13 @@ def test_a_long_hook_is_never_cut_on_a_dangling_word():
     assert SH.Pick.model_validate({"from": 0, "to": 1, "title": "t",
                                    "hook": "What really happens when an agent uses a tool"}).hook == (
         "What really happens when an agent uses")  # fmt: skip
+
+
+def test_a_context_line_that_repeats_the_hook_is_not_shown():
+    def clip(hook, ctx):
+        return SimpleNamespace(hook=hook, meta={"context_line": ctx})
+
+    assert SH.context_line(clip("When a plain workflow beats an AI agent",
+                                "Choosing between an AI workflow and an AI agent")) == ""  # fmt: skip
+    ctx = "Support agent for a grocery app checks a customer's payments"
+    assert SH.context_line(clip("Your AI agent never runs the tool. Who does?", ctx)) == ctx

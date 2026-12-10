@@ -241,7 +241,9 @@ Pick the clips that work ON THEIR OWN:
   "PART k/n" badge matches what is said. Same series name on every part; each part still teaches a complete idea.
 
 For each clip write:
-- context_line: ≤ 60 characters, the premise the narration assumes ("AI interview Q: chatbot over 50,000 policy
+- context_line: ≤ 60 characters, ONLY when the clip assumes something the hook doesn't say (who, which situation);
+  "" when the hook already sets it up — the box covers the top of the scene for its first seconds. The premise the
+  narration assumes ("AI interview Q: chatbot over 50,000 policy
   docs", "Java dev Robin keeps hearing: 'Learn Python for AI'")
 - hook: the on-screen title, ≤ 44 characters: a curiosity gap the clip really closes, specific and calm (no ALL
   CAPS, no emojis, no "you won't believe"); it must make sense before the narration starts
@@ -375,6 +377,29 @@ def normalise(picks: list[Pick], shots: list[Shot], taken: list[tuple[int, int]]
                                  "cover": pk.cover, "cover_plan": pk.cover_plan}})  # fmt: skip
     art_direction(out)
     return out
+
+
+def context_line(clip) -> str:
+    """The on-screen premise for the first seconds, or "" when it mostly repeats the hook: the box sits over the top
+    of the panel, so a redundant one only hides the scene's own headline at the moment the viewer decides."""
+    line = (clip.meta or {}).get("context_line", "")
+    words = {_tok(w) for w in line.split()} - {
+        "",
+        "a",
+        "an",
+        "the",
+        "of",
+        "and",
+        "to",
+        "in",
+        "for",
+        "with",
+        "between",
+    }
+    hook = {_tok(w) for w in (clip.hook or "").split()}
+    if words and len(words & hook) / len(words) >= 0.5:
+        return ""
+    return line
 
 
 def _tok(s: str) -> str:
@@ -877,7 +902,7 @@ def render(short_id: str) -> None:
                     graph += f";{face};[base][face]overlay={FACE_X}:{FACE_Y}:eof_action=repeat{on}[withface]"
                 cur = "withface" if with_face else "base"
                 # the context line: the premise the narration assumes, on screen for the first seconds
-                ctx_line = (clip.meta or {}).get("context_line", "")
+                ctx_line = context_line(clip)
                 if ctx_line:
                     lines = textwrap.wrap(ctx_line, 34)[:2]
                     ctx_file = work / "ctx.txt"
