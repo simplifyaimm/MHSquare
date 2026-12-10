@@ -81,7 +81,30 @@ def _clip(v: object, n: int) -> str:
     if len(s) <= n:
         return s
     cut = s[: n + 1].rsplit(" ", 1)[0]
-    return (cut if len(cut) >= n // 2 else s[:n]).rstrip(" ,;:-")
+    cut = (cut if len(cut) >= n // 2 else s[:n]).rstrip(" ,;:-")
+    while (tail := cut.rsplit(" ", 1))[-1].lower() in DANGLING and len(tail) == 2:  # never end on "uses a"
+        cut = tail[0].rstrip(" ,;:-")
+    return cut
+
+
+DANGLING = {
+    "a",
+    "an",
+    "the",
+    "of",
+    "to",
+    "and",
+    "or",
+    "with",
+    "for",
+    "in",
+    "on",
+    "at",
+    "your",
+    "my",
+    "is",
+    "are",
+}
 
 
 def hashtags(v: object) -> list[str]:

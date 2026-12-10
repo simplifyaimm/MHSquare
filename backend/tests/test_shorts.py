@@ -454,3 +454,9 @@ def test_a_short_can_drop_a_soft_lead_in_and_start_at_the_strong_line():
     assert SH.start_at(words, "words that were never said", 10_000, 20_000) == 10_000  # not found: the shot's start
     pk = SH.Pick.model_validate({"from": 0, "to": 2, "hook": "h", "title": "t", "start_words": "The model never"})
     assert SH.normalise([pk], SHOTS)[0]["meta"]["start_words"] == "The model never"
+
+
+def test_a_long_hook_is_never_cut_on_a_dangling_word():
+    assert SH.Pick.model_validate({"from": 0, "to": 1, "title": "t",
+                                   "hook": "What really happens when an agent uses a tool"}).hook == (
+        "What really happens when an agent uses")  # fmt: skip
