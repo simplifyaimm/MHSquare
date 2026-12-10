@@ -104,8 +104,12 @@ def picture(prompt: str, refs: list[Path], size: str = "1536x1024") -> tuple[byt
     cost, empty, waits = 0.0, 0, 0
     while True:
         try:
-            img, res = llm.edit_image(PICTURE, prompt + ("" if not empty else " Generate the image now."), files,
-                                      size=size, timeout=300)  # fmt: skip
+            text = prompt + ("" if not empty else " Generate the image now.")
+            if files:
+                img, res = llm.edit_image(PICTURE, text, files, size=size, timeout=300)
+            else:  # nothing to keep the same (a present-day aside): a plain picture from the prompt
+                img, res = llm.generate_image(PICTURE, text, size=size, timeout=300,
+                                              extra={"image_config": {"aspect_ratio": "3:2"}})  # fmt: skip
             return img, cost + res.cost_usd
         except LLMError as e:
             msg = str(e).lower()

@@ -260,6 +260,21 @@ def test_picture_waits_out_rate_limits_and_pauses_when_out_of_credit(monkeypatch
         X.picture("p", [ref])
 
 
+def test_a_picture_without_references_is_generated_from_the_prompt(monkeypatch):
+    calls = []
+
+    def gen(alias, prompt, **k):
+        calls.append(prompt)
+        return b"img", type("R", (), {"cost_usd": 0.04})()
+
+    def edit(*a, **k):
+        raise AssertionError("an edit needs at least one image")
+
+    monkeypatch.setattr(X.llm, "generate_image", gen)
+    monkeypatch.setattr(X.llm, "edit_image", edit)
+    assert X.picture("a modern bedroom", []) == (b"img", 0.04) and calls == ["a modern bedroom"]
+
+
 def test_calm_shots_reuse_the_previous_picture():
     sc1, sc2 = uuid.uuid4(), uuid.uuid4()
 
