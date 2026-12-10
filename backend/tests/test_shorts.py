@@ -19,6 +19,13 @@ def shot(i: int, start_s: float, end_s: float):
 SHOTS = [shot(i, i * 20, i * 20 + 20) for i in range(20)]  # 20 shots × 20 s
 
 
+@pytest.fixture(autouse=True)
+def _no_quality_gate(monkeypatch):
+    """Most tests are about ranges, series and order: the score gate and the cap are tested on their own."""
+    monkeypatch.setattr(SH, "MIN_SCORE", 0.0)
+    monkeypatch.setattr(SH, "MAX_SHORTS", 99)
+
+
 def pick(a, b, score=5, series=None, title="Title"):
     return SH.Pick.model_validate({"from": a, "to": b, "series": series, "hook": "Hook", "title": title,
                                    "description": "What you learn.", "hashtags": ["Java", "#AI", "shorts"],
@@ -288,7 +295,7 @@ def test_pick_keeps_context_line_cover_and_pinned_comment():
     assert (
         pk.cover["headline"] == "RAG In 4 Steps" and len(pk.cover["points"]) == 4 and "junk" not in pk.cover
     )
-    row = SH.normalise([pk.model_copy(update={"src": 0, "to": 4})], SHOTS)[0]
+    row = SH.normalise([pk.model_copy(update={"src": 0, "to": 3})], SHOTS)[0]
     assert row["meta"]["context_line"].startswith("AI interview Q") and row["meta"]["cover"]["headline"]
 
 
@@ -417,3 +424,22 @@ def test_faceless_short_cover_prompt_has_no_photo_column():
     )
     assert "FACELESS" in p and "no people" in p and "EMPTY" not in p and "photo" not in p
     assert '"Query Fan-Out" in white' in p and "question → 3 queries" in p
+
+
+def test_only_the_strongest_few_shorts_are_made(monkeypatch):
+    monkeypatch.setattr(SH, "MIN_SCORE", 8.0)
+    monkeypatch.setattr(SH, "MAX_SHORTS", 2)
+    out = SH.normalise([pick(0, 2, 9), pick(4, 6, 7.5), pick(8, 10, 8), pick(12, 14, 10)], SHOTS)
+    assert sorted((o["shot_from"], o["score"]) for o in out) == [(0, 9.0), (12, 10.0)]  # 7.5 fails; the cap keeps 2
+    # rendered Shorts count towards the cap
+    assert [o["shot_from"] for o in SH.normalise([pick(0, 2, 9), pick(4, 6, 9)], SHOTS, taken=[(8, 10)])] == [0]
+
+
+def test_a_short_never_runs_over_a_mistake_cut_from_the_long_video():
+    out = SH.normalise([pick(0, 2, 9), pick(4, 6, 9)], SHOTS, cuts=[[90_000, 93_000]])  # inside shots 4–6
+    assert [o["shot_from"] for o in out] == [0]
+
+
+def test_planner_asks_for_a_two_second_hook_and_a_harsh_score():
+    text = SH.PLAN_SYSTEM.format(brand="b", tagline="t", accents="x")
+    assert "FIRST 2 SECONDS" in text and "2–4 clips" in text and "first_line" in text

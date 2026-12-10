@@ -49,7 +49,9 @@ CAPTION_BOTTOM = FACE_Y - 16  # captions right above the talking head
 FACELESS_Y = (
     1640  # faceless: where the talking head would start — content and captions use the panel down to here
 )
-MIN_MS, MAX_MS = 40_000, 120_000  # 70–110 s is the target; a complete interview answer may be ~45 s
+MIN_MS, MAX_MS = 35_000, 95_000  # 45–80 s is the target: one sharp idea, watched to the end
+MIN_SCORE = 8.0  # only Shorts the strategist rates 8+/10 are made: fewer, but each one polished
+MAX_SHORTS = 4
 STAGE_VERSION = "s4"  # bump when the template stage render changes: cached segments are then rebuilt
 FITTED_VERSION = "f3"  # the same for text cards and fitted 16:9 scenes
 # templates are authored on a slightly smaller CSS canvas and rendered at 1.11×: bigger text and cards on a phone
@@ -187,19 +189,19 @@ class Pick(BaseModel):
 
 PLAN_SYSTEM = """You are a senior tech-education creator and short-form strategist (YouTube Shorts + Instagram Reels)
 cutting one long explainer video of the channel "{brand}" — “{tagline}” into Shorts. Reach and quality matter, not
-the number of Shorts. You get the timeline: one line per shot: number [start, seconds] narration.
+the number of Shorts: return only the 2–4 clips you would bet the channel on (fewer is fine, none rather than a weak
+one). The channel's voice is mature and credible — a senior engineer explaining, not a hype account. You get the timeline: one line per shot: number [start, seconds] narration.
 
 The narration is fixed: each Short is a continuous range of whole shots (from, to). You choose where it starts and
 ends. On screen the tool adds a context line (first seconds), a hook in the top band, captions and an end card.
 
 Pick the clips that work ON THEIR OWN:
-- 70–110 seconds per Short, about 90 s on average across the set: a Short that sets up a problem, shows the
-  example and lands the takeaway retains and gets recommended better than a fragment. Under 70 s only when the
-  range is exactly one complete idea that nothing around it extends (e.g. one interview question and its
-  answer); prefer joining a short idea with the shots that complete or illustrate it. Never pad with an unrelated
-  idea, never cut a concept in half.
-- the FIRST SPOKEN LINE must work as an opening: a question, a problem, "Skill 1. RAG.", "Let's start with…". Never
-  "so", "and", "as I said", "now", "here's the problem" with no problem stated, or a reference to earlier parts.
+- 45–80 seconds per Short (35–95 s at the very edges): one idea, set up, shown with its example, landed. Tight
+  beats long: a viewer who stays to the end is what gets a Short recommended. Never pad, never cut a concept in half.
+- THE FIRST 2 SECONDS decide everything: the first spoken line must stop the scroll on its own — a sharp question,
+  a bold specific claim, a stake or a surprising contrast ("Most 'AI agents' are just a prompt in a loop.").
+  Never "so", "and", "as I said", "now", a greeting, a slow setup, or "here's the problem" with no problem stated.
+- it has a payoff: the viewer leaves knowing or able to do something concrete.
 - it teaches ONE complete idea with its concrete example and ENDS on a complete takeaway sentence — never on a list
   item or a trailing comma.
 - a viewer who never saw the long video understands it from second 0 (the context line names the hidden premise).
@@ -210,8 +212,10 @@ Pick the clips that work ON THEIR OWN:
 For each clip write:
 - context_line: ≤ 60 characters, the premise the narration assumes ("AI interview Q: chatbot over 50,000 policy
   docs", "Java dev Robin keeps hearing: 'Learn Python for AI'")
-- hook: the on-screen title, ≤ 44 characters, plain and specific
-- title: ≤ 70 characters, main keyword FIRST; series parts end with " | <series> k/n"
+- hook: the on-screen title, ≤ 44 characters: a curiosity gap the clip really closes, specific and calm (no ALL
+  CAPS, no emojis, no "you won't believe"); it must make sense before the narration starts
+- title: ≤ 70 characters, main keyword FIRST, then the specific promise (what they will understand or avoid);
+  series parts end with " | <series> k/n"
 - description: 2–3 short sentences: what the viewer learns (the tool adds the full-video pointer)
 - hashtags: 3–5 (topic, field, audience)
 - pinned_comment: one question that invites replies (experience, stack, which part to go deeper on)
@@ -228,14 +232,16 @@ For each clip write:
   layout_variation: ONE small change (photo slightly larger, an accent glow shaped like the topic behind the photo,
   a hub instead of a flow) — never add text, move the headline or change the type.
 - day: posting order (1 = first); series parts on consecutive days; the strongest identity hook first
-- score: 1–10 standalone strength; why: one short reason
+- score: 1–10, judged harshly as a stranger scrolling: would the first line stop you, is every second needed, does
+  it end on a satisfying takeaway? 8+ only for a clip you would post without edits; why: one short reason
+- first_line / last_line: quote the clip's first and last spoken sentences exactly (check them before you answer)
 Voice: no hype, no clickbait, no invented numbers, English only.
 
 Reply with ONLY JSON: {{"shorts": [{{"from": 6, "to": 16, "series": null, "day": 1, "context_line": "...",
 "hook": "...", "title": "...", "description": "...", "hashtags": ["#..."], "pinned_comment": "...",
 "cover": {{"headline": "...", "highlight": "...", "visual": "..."}},
 "cover_plan": {{"accent": "#3a86ff", "framing": "wide", "expression": "...", "pose_gesture": "...",
-"layout_variation": "..."}}, "score": 8, "why": "..."}}]}}"""
+"layout_variation": "..."}}, "first_line": "...", "last_line": "...", "score": 8, "why": "..."}}]}}"""
 
 # Cover accents: readable on the dark cover, distinct from each other in a grid. One per series.
 ACCENTS = ("#3a86ff", "#48cae4", "#e63946", "#9d4edd", "#f4a261", "#2ec4b6")
@@ -277,17 +283,22 @@ def timeline(shots: list[Shot]) -> str:
 
 
 def normalise(picks: list[Pick], shots: list[Shot], taken: list[tuple[int, int]] | None = None,
-              long_title: str = "") -> list[dict]:  # fmt: skip
-    """Model picks → valid, non-overlapping clips with series parts and a daily posting order."""
+              long_title: str = "", cuts: list | None = None) -> list[dict]:  # fmt: skip
+    """Model picks → valid, non-overlapping clips with series parts and a daily posting order. Only the strongest
+    (score ≥ MIN_SCORE, at most MAX_SHORTS) are kept, and none that runs over a mistake cut from the long video
+    (`plan_meta.post_cuts`, which the Short's own render would still contain)."""
     by = {s.index: s for s in shots}
     used = list(taken or [])  # shot ranges already rendered (kept across re-planning)
+    room = max(0, MAX_SHORTS - len(used))
     accepted: list[tuple[Pick, int, int]] = []
     for pk in sorted(picks, key=lambda x: -x.score):
         a, b = sorted((pk.src, pk.to))
-        if a not in by or b not in by:
+        if a not in by or b not in by or pk.score < MIN_SCORE or len(accepted) >= room:
             continue
         dur = by[b].end_ms - by[a].start_ms
         if not MIN_MS <= dur <= MAX_MS or any(a <= y and x <= b for x, y in used):
+            continue
+        if any(by[a].start_ms < int(ce) and int(cs) < by[b].end_ms for cs, ce in cuts or []):
             continue
         used.append((a, b))
         accepted.append((pk, a, b))
@@ -365,7 +376,13 @@ def plan(project_id: str) -> None:
                 select(ShortClip).where(ShortClip.project_id == pid, ShortClip.status != "done")
             ):
                 db.delete(old)
-            rows = normalise(picks, shots, [(k.shot_from, k.shot_to) for k in keep], long_title)
+            rows = normalise(
+                picks,
+                shots,
+                [(k.shot_from, k.shot_to) for k in keep],
+                long_title,
+                (p.plan_meta or {}).get("post_cuts"),
+            )
             base = max((k.index for k in keep), default=0)
             for r in rows:
                 db.add(ShortClip(project_id=pid, **{**r, "index": base + r["index"]}))
