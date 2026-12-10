@@ -225,6 +225,11 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
                 aac = _encoded_audio(p.id, audio, abr)  # the narration rarely changes: encode it once
                 _ffmpeg("-i", str(video), "-i", str(aac), "-map", "0:v", "-map", "1:a", "-c", "copy",
                         "-shortest", "-movflags", "+faststart", str(out))  # fmt: skip
+                cuts = keep_ranges((p.plan_meta or {}).get("post_cuts"), media.media_meta(out)["duration_ms"])
+                if cuts:  # mistakes removed by hand after the edit: every rebuild removes them again
+                    cut = work / f"{kind}-cut.mp4"
+                    remove_ranges(out, cuts, cut, crf, preset, abr)
+                    out = cut
                 info = media.media_meta(out) | {"missing_shots": missing, "shots": len(shots),
                                                 "layout": "shorts" if cv.is_short else "long_form"}  # fmt: skip
                 replace_derived(db, p, kind, out, "mp4", "video/mp4", info)
@@ -243,6 +248,39 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
         db.refresh(p, with_for_update=True)
         p.plan_meta = {**(p.plan_meta or {}), meta_key: result}
         db.commit()
+
+
+def keep_ranges(post_cuts, total_ms: int) -> list[tuple[int, int]]:
+    """`plan_meta.post_cuts` ([[start_ms, end_ms], ...] on the built video's timeline: a fluffed line the creator
+    asked to drop) → the stretches to keep, in ms; [] when nothing is cut."""
+    cuts = sorted(
+        (max(0, int(a)), min(total_ms, int(b)))
+        for a, b in (post_cuts or [])
+        if int(b) > int(a) and int(a) < total_ms
+    )
+    if not cuts:
+        return []
+    keep, t = [], 0
+    for a, b in cuts:
+        if a > t:
+            keep.append((t, a))
+        t = max(t, b)
+    if t < total_ms:
+        keep.append((t, total_ms))
+    return keep
+
+
+def remove_ranges(src: Path, keep: list[tuple[int, int]], out: Path, crf: str, preset: str, abr: str) -> None:
+    """Join the kept stretches of `src` (video and audio), with a 15 ms audio fade at each join so it never clicks."""
+    parts, labels = [], ""
+    for k, (a, b) in enumerate(keep):
+        s, e, d = a / 1000, b / 1000, (b - a) / 1000
+        parts.append(f"[0:v]trim={s:.3f}:{e:.3f},setpts=PTS-STARTPTS[v{k}];[0:a]atrim={s:.3f}:{e:.3f},"
+                     f"asetpts=PTS-STARTPTS,afade=t=in:d=0.015,afade=t=out:st={max(0.0, d - 0.015):.3f}:d=0.015[a{k}]")  # fmt: skip
+        labels += f"[v{k}][a{k}]"
+    fc = ";".join(parts) + f";{labels}concat=n={len(keep)}:v=1:a=1[v][a]"
+    _ffmpeg("-i", str(src), "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", preset,
+            "-crf", crf, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", abr, "-movflags", "+faststart", str(out))  # fmt: skip
 
 
 def recover_interrupted() -> int:
