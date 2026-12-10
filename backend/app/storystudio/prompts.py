@@ -421,8 +421,10 @@ For each shot give:
   No writing anywhere in the picture: no signs, labels, names or numbers (a shop or bank front has a blank board).
 - "flashback": true when the shot shows the past (years earlier) rather than the story's present; then "picture"
   says how each person looked then (e.g. "Vikram at 20: slim, boyish, thin first moustache, worn cotton shirt")
+- "today": true when a period story's narrator steps out to show the present day (a modern room, a heater, a phone);
+  such a shot shows unnamed modern people only ("characters": []) in its own modern place, never the story's set
 - "hero": true for at most {max_heroes} shots of the whole scene where real movement matters most (an insult landing, a
   shock, a reveal, tears, a bow); otherwise false
 - "motion": for hero shots only: what visibly moves over 5 seconds, small and natural (a head turns, tears fall, a hand
   trembles, people step back), never anyone new appearing
-Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "flashback": false, "hero": false, "motion": ""}}]}}"""
+Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "flashback": false, "today": false, "hero": false, "motion": ""}}]}}"""

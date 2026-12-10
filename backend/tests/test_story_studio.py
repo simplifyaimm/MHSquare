@@ -299,7 +299,10 @@ def test_seeded_cast_has_distinct_voices(api):
     # one person in two looks (vikram / vikram_ceo) keeps one voice; everyone else sounds different
     people = {c["bible"].get("same_person_as", c["slug"]) if c["slug"].endswith("_ceo") else c["slug"]: c
               for c in chars}  # fmt: skip
-    for period in (False, True):  # the 1920s family never meets the modern cast: voices are distinct per group
+    for period in (
+        False,
+        True,
+    ):  # the 1920s family never meets the modern cast: voices are distinct per group
         speakers = [c["voice"]["speaker"] for c in people.values()
                     if ("history_life" in str(c["bible"].get("use", ""))) == period]  # fmt: skip
         assert len(set(speakers)) == len(speakers)
@@ -1138,7 +1141,44 @@ def test_illustrated_flashback_asks_for_the_younger_look_not_todays_clothes():
     p = IL.picture_prompt(shot, {"vikram": "Vikram"}, {"vikram": "navy suit"}, "a street", False)
     assert "FLASHBACK" in p and "navy suit" not in p and "age and clothes as described" in p
     shot["flashback"] = False
-    assert "FLASHBACK" not in IL.picture_prompt(shot, {"vikram": "Vikram"}, {"vikram": "navy suit"}, "", False)
+    assert "FLASHBACK" not in IL.picture_prompt(
+        shot, {"vikram": "Vikram"}, {"vikram": "navy suit"}, "", False
+    )
+
+
+def test_illustrated_today_shot_is_drawn_as_the_present_day():
+    from app.storystudio import illustrated as IL
+
+    shot = {
+        "characters": [],
+        "camera": "wide",
+        "today": True,
+        "picture": "A child asleep under a quilt by a heater.",
+    }
+    p = IL.picture_prompt(shot, {}, {}, "1920 courtyard", False)
+    assert "PRESENT-DAY" in p and "FLASHBACK" not in p and "1920 courtyard" not in p
+    assert "PRESENT-DAY" not in IL.picture_prompt({**shot, "today": False}, {}, {}, "", False)
+
+
+def test_a_picture_inside_a_blank_border_is_caught():
+    from PIL import Image, ImageDraw
+
+    from app.storystudio import illustrated as IL
+
+    def jpg(im):
+        buf = io.BytesIO()
+        im.save(buf, "JPEG")
+        return buf.getvalue()
+
+    scene = (
+        Image.effect_noise((48, 32), 80).convert("RGB").resize((1536, 1024), Image.NEAREST)
+    )  # coarse detail
+    framed = Image.new("RGB", (1536, 1024), "white")
+    framed.paste(scene.resize((1300, 700)), (118, 160))
+    lines = scene.copy()
+    ImageDraw.Draw(lines).rectangle((0, 0, 1536, 40), fill="navy")  # a flat sky on top only is not a border
+    assert IL.boxed(jpg(framed))
+    assert not IL.boxed(jpg(scene)) and not IL.boxed(jpg(lines))
 
 
 def test_new_stories_are_illustrated_and_still_use_painted_art():

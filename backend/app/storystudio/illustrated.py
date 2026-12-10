@@ -39,6 +39,8 @@ NO_TEXT = ("No text, letters, numbers, labels, logos or captions anywhere in the
            "signboards are blank coloured boards.")  # fmt: skip
 PAST = ("This is a FLASHBACK to years earlier: draw the named people as they looked then, as the description says "
         "(younger: slimmer, smoother face, simpler clothes), still recognisably the same person as the reference.")  # fmt: skip
+TODAY = ("This shot is PRESENT-DAY modern India, not the story's era: a modern home and modern things, ordinary "
+         "unnamed people of today.")  # fmt: skip
 TINT = (
     "colorbalance=rs=0.10:gs=0.03:bs=-0.10,eq=saturation=0.7,vignette=PI/4"  # flashbacks look like memories
 )
@@ -86,6 +88,29 @@ def with_looks(slugs: list[str], chars) -> list[str]:
     return list(dict.fromkeys(slugs + [c for c in chars if c.split("_")[0] in base]))
 
 
+FILL = " Fill the WHOLE frame edge to edge with the scene: no border, frame, mat or blank margin around it."
+
+
+def boxed(img: bytes) -> bool:
+    """True when the picture sits inside a flat border (top AND bottom, or left AND right edges are one flat colour)."""
+    im = Image.open(io.BytesIO(img)).convert("L").resize((160, 90))
+    px = im.load()
+
+    def flat(cells: list[int]) -> bool:
+        m = sum(cells) / len(cells)
+        return (sum((v - m) ** 2 for v in cells) / len(cells)) ** 0.5 < 6
+
+    def rows(ys: range) -> list[int]:
+        return [px[x, y] for x in range(160) for y in ys]
+
+    def cols(xs: range) -> list[int]:
+        return [px[x, y] for x in xs for y in range(90)]
+
+    return (flat(rows(range(3))) and flat(rows(range(87, 90)))) or (
+        flat(cols(range(3))) and flat(cols(range(157, 160)))
+    )
+
+
 def to_frame(img: bytes) -> bytes:
     """Centre-crop to 16:9 and scale to the video size."""
     im = Image.open(io.BytesIO(img)).convert("RGB")
@@ -118,7 +143,8 @@ def picture_prompt(
         f" The place is the last reference picture ({place}): keep its look and colours." if has_set else ""
     )
     people = (f" The named people: {who}. Each appears once." if n else " No named character in this picture.")  # fmt: skip
-    return (f"{STYLE} {shot['camera'].capitalize()} shot. {PAST + ' ' if past else ''}{shot['picture']}{people}"
+    era = PAST + " " if past else (TODAY + " " if shot.get("today") else "")
+    return (f"{STYLE} {shot['camera'].capitalize()} shot. {era}{shot['picture']}{people}"
             f"{setref} Only the reference "
             f"pictures' people are named characters; anyone else is an unnamed background person. Everyone dressed "
             f"modestly, bodies normal. {NO_TEXT}")  # fmt: skip
@@ -213,15 +239,24 @@ def render(db, st) -> str:
                         raise P.Paused(
                             f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue"
                         )
+                    if s.get(
+                        "today"
+                    ):  # the narrator's present-day aside: modern strangers, not the story's set
+                        s["characters"] = []
                     refs = [P._path(SP.art_of(chars[c])["sprites"]["stand"]["raw"]) for c in s["characters"]
                             if c in chars and SP.art_of(chars[c]).get("sprites", {}).get("stand")]  # fmt: skip
-                    if set_key:
+                    own_set = set_key and not s.get("today")
+                    if own_set:
                         refs.append(P._path(set_key))
                     names = {c: chars[c].name for c in s["characters"] if c in chars}
                     looks = {c: SP.appearance(chars[c]) for c in names}
                     s["characters"] = [c for c in s["characters"] if c in names]
-                    img, cost = X.picture(picture_prompt(s, names, looks, place, bool(set_key)), refs)
+                    prompt = picture_prompt(s, names, looks, place, bool(own_set))
+                    img, cost = X.picture(prompt, refs)
                     P._record(st, "illustrate", cost or X.PICTURE_USD)
+                    if boxed(img):  # drawn as a framed picture on a blank page: one more try, told to fill
+                        img, cost = X.picture(prompt + FILL, refs)
+                        P._record(st, "illustrate", cost or X.PICTURE_USD)
                     f = work / f"s{i}-{k}.jpg"
                     f.write_bytes(to_frame(img))
                     s["key"] = P._put(
