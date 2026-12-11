@@ -1,0 +1,107 @@
+/* look "notebook" — light lecture-notes paper (ref: sample/tech "Video Project 74"). Loaded LAST, over the brand kit,
+   the mode and the template stylesheet, so every existing class re-skins: cream graph paper with a red margin line,
+   navy ink, slab-serif sentence-case headlines, red-pen notes, paper cards with soft shadows. No glows, no neon.
+   `html body` outranks the mode/template rules (flow mode's black canvas uses `html … !important`). */
+:root{--paper:#f7f5ee;--rule:rgba(28,37,65,.075);--margin:#d9534f;--ink:#1c2541;--ink-2:#3a4560;--ink-3:#7a8299;
+  --pen:#c0392b;--sticky:#fbe9a0;--marker:#ffe58a;--card-shadow:0 8px 22px rgba(28,37,65,.13),0 1px 3px rgba(28,37,65,.10);
+  --t-grey:#8a93a6;--t-orange:#d9822b;--t-blue:#2f5bd3;--t-green:#2e9d57;--f-hand:'Caveat',var(--f-body)}
+html body #stage{color:var(--ink)}
+/* the page: graph paper + red margin line (every mode's background class) */
+html body .mh-bg,html body .fl-bg,html body .lx-bg,html body .sk-bg,html body #cam .fl-bg{background:
+  linear-gradient(90deg,transparent calc(var(--safe-x) * .62),var(--margin) calc(var(--safe-x) * .62),
+    var(--margin) calc(var(--safe-x) * .62 + 2px),transparent calc(var(--safe-x) * .62 + 2px)),
+  linear-gradient(var(--rule) 1px,transparent 1px) 0 0/36px 36px,
+  linear-gradient(90deg,var(--rule) 1px,transparent 1px) 0 0/36px 36px,var(--paper)!important}
+html body .mh-glow{display:none!important}
+/* type: slab-serif sentence case, red mono kicker */
+html body .mh-eyebrow,html body .tp-num{color:var(--pen);font-weight:500;letter-spacing:.2em}
+html body .mh-title,html body .lx-title,html body .tp-label,html body .tp-statlabel,html body .tp-persona b,
+html body .sc-persona b,html body .mh-node b{font-family:var(--f-head);font-weight:700;text-transform:none;letter-spacing:-.01em;color:var(--ink)}
+html body .mh-title .hl,html body .mh-sub .hl{color:var(--pen)}
+html body .mh-header .mh-title{font-size:58px}
+html body .mh-sub,html body .mh-meta,html body .tp-sub,html body .tp-msg small,html body .fl-label small,
+html body .fl-actor small,html body .lx-evidence,html body .sc-think,html body .mh-item small{color:var(--ink-3)}
+html body .mh-body,html body .tp-item,html body .tp-table td,html body .lx-list,html body .lx-table,
+html body .tp-msg,html body .tp-msg.response,html body .fl-label,html body .fl-actor b,html body .sk-label,
+html body .sk-files,html body .lx-chapter,html body .lx-math,html body .lx-vec,html body .sc-place b{color:var(--ink-2)}
+/* paper cards: white, soft shadow, thin ink-grey edge; focus = a red-pen ring, never a glow */
+html body .mh-card,html body .tp-card,html body .mh-node,html body .mh-item,html body .tp-item,html body .sc-place,
+html body .mh-chip,html body .fl-token,html body .sk-window{background:#ffffff;border:1px solid rgba(28,37,65,.12);
+  box-shadow:var(--card-shadow);color:var(--ink-2)}
+html body .mh-card.focus,html body .mh-node.focus,html body .mh-item.on,html body .tp-card > .hlr{border-color:var(--pen);
+  box-shadow:0 0 0 2px var(--pen),var(--card-shadow)}
+html body .mh-card.danger{border-color:var(--pen);box-shadow:var(--card-shadow)}
+html body .mh-item.on{color:var(--ink)}
+html body .tp-ic,html body .fl-actor .ic,html body .sc-persona .ring,html body .tp-persona .ring,html body .tp-vs,
+html body .tp-pt .dotc{background:#ffffff;box-shadow:var(--card-shadow)}
+html body .sc-persona .ring [data-icon],html body .tp-persona .ring [data-icon]{color:var(--ink)}
+html body .tp-vs{color:var(--ink)}
+html body .mh-pill,html body .sc-badge{background:#ffffff;color:var(--ink);box-shadow:var(--card-shadow)}
+html body .mh-led{box-shadow:none}html body .mh-led.off{background:#c9ccd6}
+html body .sc-say,html body .tp-say{background:#ffffff;color:var(--ink);box-shadow:var(--card-shadow)}
+html body .sc-say::after,html body .tp-say::after{background:#ffffff}
+html body .tp-callout{color:var(--ink)}
+html body .tp-big{text-shadow:none}html body .tp-big.old{color:var(--ink-3)}
+html body .tp-track,html body .mh-bar{background:#e3e1d8}html body .tp-fill{box-shadow:none}
+html body .tp-table th{border-bottom-color:rgba(28,37,65,.18)}html body .tp-table td{border-bottom-color:rgba(28,37,65,.10)}
+html body .mh-divider-v,html body .mh-divider-h{background:rgba(28,37,65,.18)}
+/* wires and strokes in ink; the active one in red pen, flat */
+html body svg.mh-wires path,html body svg.mh-wires line,html body svg.tp-svg .w{stroke:color-mix(in srgb,var(--ink) 55%,transparent)}
+html body svg.mh-wires .hot,html body svg.mh-wires .dash.hot{stroke:var(--pen);filter:none}
+html body svg.mh-wires .dot,html body svg.tp-svg .dot{fill:var(--pen);filter:none}
+html body svg.mh-wires .dash{stroke:var(--ink-3)}html body svg.mh-wires .arrow-head{fill:var(--ink-3)}
+html body svg.tp-svg .life,html body svg.tp-seq .lifed{stroke:rgba(28,37,65,.22)}
+html body .fl-lifeline{background:linear-gradient(rgba(28,37,65,.35) 50%,transparent 0) 0 0/2px 12px}
+html body .fl-step,html body .tp-stepno{color:#ffffff;box-shadow:0 0 0 5px var(--paper)}
+html body .fl-card{background:#ffffff;color:var(--ink);box-shadow:var(--card-shadow)}
+html body .fl-question{color:var(--pen);font-family:var(--f-hand);font-size:44px;font-weight:700;text-decoration:none}
+/* flow-mode devices on paper */
+html body .tp-actor .tp-label{color:var(--ink)}
+html body .tp-dev.win,html body .tp-dev.person,html body .tp-dev.tile{background:#ffffff;border-color:rgba(28,37,65,.25);box-shadow:var(--card-shadow)}
+html body .tp-dev.win .bar{border-bottom-color:rgba(28,37,65,.12)}html body .tp-dev.win .bar i{background:#d5d7de}
+html body .tp-dev.win s.short{background:#e3e1d8}html body .tp-dev [data-icon]{color:var(--ink)}
+html body .tp-dev.rack .u{box-shadow:none}
+/* lecture tables on paper */
+html body .lx-table td{background:#ffffff;border-color:rgba(28,37,65,.15)}
+html body .lx-table th{color:var(--ink-3)}html body .lx-table td.hl{background:color-mix(in srgb,var(--warn) 14%,#ffffff)}
+html body .lx-strip i{background:#e3e1d8}html body .lx-chapter{border-left-color:var(--pen)}html body .lx-chapter b{color:var(--pen)}
+/* sketch: ink strokes on paper, handwriting in red pen */
+html body svg.sk path,html body svg.sk line,html body svg.sk circle,html body svg.sk rect,html body svg.sk ellipse,
+html body svg.sk polyline{stroke:var(--ink)}
+html body svg.sk .accent{stroke:var(--pen)}html body svg.sk .fill-paper{fill:#ffffff;stroke:var(--ink)}
+html body .sk-note{color:var(--ink);font-weight:700}html body .sk-note.accent{color:var(--pen)}
+html body .sk-bubble{background:#e3e1d8}html body .sk-window b{color:var(--ink)}
+/* footer on paper */
+html body .mh-footer{color:rgba(28,37,65,.55);text-shadow:none}
+/* ---- notebook components ---- */
+.nb-hand{position:absolute;font:700 44px/1.1 var(--f-hand);color:var(--pen);white-space:nowrap}
+.nb-hand.sm{font-size:34px}.nb-hand.lg{font-size:60px}.nb-hand.ink{color:var(--ink)}
+.nb-mark{background:linear-gradient(transparent 55%,var(--marker) 55%,var(--marker) 92%,transparent 92%);padding:0 .12em}
+.nb-file{position:absolute;box-sizing:border-box;width:300px;min-height:170px;padding:30px 26px 22px;border-radius:6px;
+  background:#ffffff;box-shadow:var(--card-shadow);border-top:12px solid var(--tab,var(--t-grey))}
+.nb-file b{display:block;font:500 30px/1.1 var(--f-mono);color:var(--tab-ink,var(--ink))}
+.nb-file i{display:block;height:7px;margin-top:16px;border-radius:4px;background:#e6e4dc;width:88%}
+.nb-file i+i{margin-top:12px;width:70%}.nb-file i+i+i{width:80%}
+.nb-file .t{font:500 24px/1.4 var(--f-body);color:var(--ink-2);margin-top:12px}
+.nb-file.t-grey{--tab:var(--t-grey)}.nb-file.t-orange{--tab:var(--t-orange);--tab-ink:#9a5410}
+.nb-file.t-blue{--tab:var(--t-blue);--tab-ink:#23449e}.nb-file.t-green{--tab:var(--t-green);--tab-ink:#1f6e3c}
+.nb-sticky{position:absolute;box-sizing:border-box;width:320px;height:300px;padding:34px 30px;background:var(--sticky);
+  box-shadow:0 14px 26px rgba(28,37,65,.16),0 2px 4px rgba(28,37,65,.08);font:700 40px/1.15 var(--f-hand);color:var(--ink)}
+.nb-tape{position:absolute;width:120px;height:34px;background:rgba(232,190,170,.75);transform:rotate(-4deg)}
+.nb-sticky .nb-tape{left:50%;top:-16px;margin-left:-60px}
+.nb-folder{position:absolute;box-sizing:border-box;min-width:240px;padding:26px 28px 22px;border:3px solid var(--t-green);
+  border-radius:4px 10px 10px 10px;background:#ffffff;font:500 34px/1 var(--f-mono);color:var(--ink)}
+.nb-folder::before{content:"";position:absolute;left:-3px;top:-24px;width:96px;height:24px;border:3px solid var(--t-green);
+  border-bottom:0;border-radius:8px 8px 0 0;background:#ffffff}
+.nb-count{position:absolute;box-sizing:border-box;min-width:230px;padding:22px 28px;border-radius:10px;background:#ffffff;
+  box-shadow:var(--card-shadow)}
+.nb-count small{display:block;font:600 26px/1.1 var(--f-body);color:var(--ink-2)}
+.nb-count b{display:block;margin-top:6px;font:800 92px/1 var(--f-head);color:var(--ink);font-variant-numeric:tabular-nums}
+.nb-count.alert b{color:var(--pen)}
+.nb-type{position:absolute;box-sizing:border-box;padding:26px 30px;border-radius:6px;background:#ffffff;box-shadow:var(--card-shadow);
+  font:500 34px/1.6 var(--f-mono);color:var(--ink);white-space:pre}
+svg.nb{position:absolute;left:0;top:0;width:var(--stage-w);height:var(--stage-h);overflow:visible;pointer-events:none}
+svg.nb path,svg.nb line,svg.nb circle,svg.nb rect,svg.nb ellipse,svg.nb polyline{fill:none;stroke:var(--ink);stroke-width:4;
+  stroke-linecap:round;stroke-linejoin:round}
+svg.nb .pen{stroke:var(--pen)}svg.nb .thin{stroke-width:2.5}
+svg.nb .fill-white{fill:#ffffff}svg.nb .fill-sticky{fill:var(--sticky)}svg.nb .fill-sun{fill:#fbe39a}svg.nb .fill-pen{fill:var(--pen);stroke:none}

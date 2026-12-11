@@ -169,24 +169,45 @@ def canvas(profile: StyleProfile, project: Project) -> Canvas:
     return Canvas(w, h, w, h, 0, False, zones, footer, lay.get("facecam_circle", "composite"))
 
 
-def accent(profile: StyleProfile, project: Project) -> str:
-    pal = (profile.animation_style or {}).get("palette", {})
+def look(project: Project | None) -> str:
+    """The video's look from its creative direction: "brand" (dark navy, default) or "notebook" (light paper)."""
+    v = ((project.direction if project is not None else None) or {}).get("look")
+    return v if v in D.LOOKS else "brand"
+
+
+def look_style(profile: StyleProfile, project: Project | None, theme: str = "tech") -> tuple[dict, dict, bool]:
+    """(palette, fonts, is_notebook) for the shot: the notebook remaps the pillar colours to inks that read on
+    paper. The legacy cartoon "story" theme keeps its own look."""
+    a = profile.animation_style or {}
+    if theme != "story" and look(project) == "notebook":
+        return D.NOTEBOOK["palette"], D.NOTEBOOK["fonts"], True
+    return a.get("palette", {}), a.get("fonts", {}), False
+
+
+def accent(profile: StyleProfile, project: Project, theme: str | None = None) -> str:
+    """The pillar colour. With a theme: the colour scenes use in the video's look (covers and captions keep the
+    brand colour, so they pass no theme)."""
+    pal = look_style(profile, project, theme)[0] if theme else (profile.animation_style or {}).get("palette", {})
     return pal.get(project.pillar or "series", pal.get("series", "#48cae4"))
 
 
 # ---------------------------------------------------------------- CSS + footer rendered from the profile
 
 
-def theme_css(profile: StyleProfile, project: Project, theme: str, cv: Canvas) -> str:
+def theme_css(profile: StyleProfile, project: Project, theme: str, cv: Canvas, *, brand_only: bool = False) -> str:
+    """brand_only: the dark brand kit whatever the video's look (cover thumbnails keep their tested design)."""
     a = profile.animation_style or {}
-    bg, pal, fonts = a.get("background", {}), a.get("palette", {}), a.get("fonts", {})
+    bg = a.get("background", {})
+    pal, fonts, notebook = look_style(profile, None if brand_only else project, theme)
+    head_fallback = "'Noto Serif',serif" if notebook else "sans-serif"
     head = (
-        f":root{{--accent:{accent(profile, project)};--warn:{pal.get('warning', '#f4a261')};"
+        f":root{{--accent:{pal.get(project.pillar or 'series', pal.get('series', '#48cae4'))};"
+        f"--warn:{pal.get('warning', '#f4a261')};"
         f"--good:{pal.get('success', '#2dd4a7')};--growth:{pal.get('growth', '#e63946')};"
         f"--series:{pal.get('series', '#48cae4')};--tools:{pal.get('tools', '#9d4edd')};"
         f"--advice:{pal.get('advice', '#3a86ff')};--bg-from:{bg.get('from', '#0a1626')};--bg-to:{bg.get('to', '#060b14')};"
         f"--grid:{bg.get('grid_px', 54)}px;--grid-color:{bg.get('grid_color', 'rgba(72,202,228,.07)')};"
-        f"--f-head:'{fonts.get('headline', 'Oswald')}',sans-serif;--f-body:'{fonts.get('body', 'Poppins')}',sans-serif;"
+        f"--f-head:'{fonts.get('headline', 'Oswald')}',{head_fallback};--f-body:'{fonts.get('body', 'Poppins')}',sans-serif;"
         f"--f-mono:'{fonts.get('mono', 'JetBrains Mono')}',monospace;"
         f"--f-code:'{fonts.get('code', 'Consolas')}','JetBrains Mono',monospace;"
         f"--stage-w:{cv.stage_w}px;--stage-h:{cv.stage_h}px;--safe-x:{72 if cv.is_short else 120}px;"
@@ -197,7 +218,10 @@ def theme_css(profile: StyleProfile, project: Project, theme: str, cv: Canvas) -
     mode = THEMES_DIR / "modes" / f"{theme}.css"  # flow / lecture / sketch build on the brand kit
     if theme in EXPLAIN_MODES and mode.exists():
         css += "\n" + mode.read_text("utf-8")
-    return head + css + "\n" + (THEMES_DIR / "footer.css").read_text("utf-8")
+    css += "\n" + (THEMES_DIR / "footer.css").read_text("utf-8")
+    if notebook:  # last, so it re-skins the kit, the mode and the template stylesheet
+        css += "\n" + (THEMES_DIR / "looks" / "notebook.css").read_text("utf-8")
+    return head + css
 
 
 def footer_html(profile: StyleProfile, cv: Canvas) -> str:
@@ -252,7 +276,7 @@ def planner_brief(profile: StyleProfile, project: Project, has_facecam: bool) ->
 
 def animation_rules(profile: StyleProfile, project: Project, theme: str, cv: Canvas) -> str:
     a = profile.animation_style or {}
-    pal = a.get("palette", {})
+    pal, fonts, notebook = look_style(profile, project, theme)
     zones = (
         "; ".join(f"{z['name']}: x≥{z['x']}, y≥{z['y']} ({z['w']}×{z['h']})" for z in cv.safe_zones) or "none"
     )
@@ -262,13 +286,15 @@ def animation_rules(profile: StyleProfile, project: Project, theme: str, cv: Can
         f"- Stage: {cv.stage_w}×{cv.stage_h} px, fixed, absolute positioning. "
         + ("Vertical SHORTS canvas: stack content vertically, big type, full-canvas animation, no face." if cv.is_short
            else "Landscape long-form."),  # fmt: skip
-        f"- Accent colour for this video (pillar): {accent(profile, project)} (CSS var --accent). Warnings "
+        f"- Accent colour for this video (pillar): {accent(profile, project, theme)} (CSS var --accent). Warnings "
         f"{pal.get('warning')} (--warn), success {pal.get('success')} (--good). Other pillar colours: "
         f"series {pal.get('series')}, growth {pal.get('growth')}, tools {pal.get('tools')}, advice {pal.get('advice')}."
-        " Neutrals: white/greys/navy only. NO other colours.",
-        f"- Fonts: headlines {a.get('fonts', {}).get('headline')} (var(--f-head)), body {a.get('fonts', {}).get('body')}"
-        f" (var(--f-body)), meta labels {a.get('fonts', {}).get('mono')} (var(--f-mono)), code "
-        f"{a.get('fonts', {}).get('code')} (var(--f-code)). No other fonts.",
+        + (" Plus the notebook colours below." if notebook else " Neutrals: white/greys/navy only.")
+        + " NO other colours.",
+        f"- Fonts: headlines {fonts.get('headline')} (var(--f-head)), body {fonts.get('body')}"
+        f" (var(--f-body)), meta labels {fonts.get('mono')} (var(--f-mono)), code "
+        f"{fonts.get('code')} (var(--f-code))"
+        + (f", handwritten notes {fonts.get('handwriting')} (.nb-hand)" if notebook else "") + ". No other fonts.",
         f"- Entry: staggered over the first {entry[0]}–{entry[1]} s, each element landing on its spoken word, then HOLD"
         " the final frame.",
         *[f"- {r}" for r in a.get("rules", [])],
@@ -276,7 +302,36 @@ def animation_rules(profile: StyleProfile, project: Project, theme: str, cv: Can
         ("- A brand footer is added automatically along the bottom edge: keep the bottom 80 px free and never draw"
          " your own footer, handle or watermark." if cv.footer else "- No footer on this shot."),  # fmt: skip
         f"- Explanation mode: {theme}" + (" (flat cartoon kit)." if theme == "story" else " (built on the brand kit)."),
+        *([NOTEBOOK_RULES] if notebook else []),
     ])  # fmt: skip
+
+
+NOTEBOOK_RULES = """
+## LOOK: NOTEBOOK — light lecture-notes paper. This OVERRIDES the dark/navy/glow/Oswald-capitals wording anywhere above
+(including the mode notes): the classes are the same, the stylesheet re-skins them.
+- The page: the mode's background div (.mh-bg / .fl-bg / .lx-bg / .sk-bg) draws cream graph paper with a red margin
+  line — keep it first and never restyle it. No dark panels or full-screen fills, no glows, neon, blur-in or pulses.
+- Ink: headlines navy ink in var(--f-head) (Roboto Slab, bold, Sentence case — never all caps), e.g. "Written for
+  people." with ONE key word in red pen (<span class="hl">). Kicker above it: .mh-eyebrow (small red mono caps).
+  Body var(--ink-2), muted var(--ink-3). Red pen var(--pen) only for the one thing to notice.
+- Paper components (loaded): .mh-card / .mh-node / .mh-item = white paper cards with a soft shadow ·
+  <div class="nb-file t-orange"><b>CLAUDE.md</b><i></i><i></i><i></i></div> file card with a coloured top tab
+  (.t-grey .t-orange .t-blue .t-green; replace the <i> lines with <div class="t">…</div> to show content) ·
+  <div class="nb-sticky"><span class="nb-tape"></span>Rules</div> sticky note (Caveat) · .nb-tape (masking tape) ·
+  <div class="nb-folder">.skills/</div> · <div class="nb-count"><small>It remembers</small><b>2</b></div> counter card
+  (.alert = red; roll it with mhCount) · <div class="nb-type"># My notes\\n- one</div> typed note (TextPlugin, mono) ·
+  <div class="nb-hand">"What is this project?"</div> red handwritten aside (.sm .lg .ink) · <span class="nb-mark">word</span>
+  yellow highlighter behind words.
+- Doodles: one full-stage <svg class="nb"></svg>; simple line art in navy ink, 4 px round strokes, flat pale fills
+  (.fill-white .fill-sticky .fill-sun) — a person, a laptop, a thought bubble, a sun, a desk, arrows, circles,
+  underlines. Draw them on with DrawSVG (tl.from(el,{drawSVG:0})) and use mhSketchPath / mhArrowHead for hand-drawn
+  arrows (class "pen" = red). Friendly and clean, never childish; the icon library still works (ink colour).
+- Motion: calm and tactile, synced to the words — cards drop in with a slight rotation (±2°) and settle, text types
+  itself, red-pen notes write in letter by letter (SplitText chars, stagger .03), strokes draw on, an underline or
+  circle is drawn around the key word, a note gets wiped off. Entrances fade + y 20–30 px (no blur).
+- Code: keep the VS Code .vsc window (a dark window on the paper is fine).
+Notebook colours (with the pillar vars above): ink #1c2541 #3a4560 #7a8299 · paper #f7f5ee #ffffff · margin #d9534f ·
+red pen #c0392b · tabs #8a93a6 #d9822b #2f5bd3 #2e9d57 · sticky #fbe9a0 · highlighter #ffe58a · pale #e3e1d8 #dbe8ff."""
 
 
 def watermark_text(profile: StyleProfile) -> str:

@@ -167,16 +167,19 @@ def _profile_for(p: Project) -> StyleProfile:
         return prof
 
 
-def _lint(sc: S.Scene, profile: StyleProfile, theme: str) -> list[str]:
+def _lint(sc: S.Scene, profile: StyleProfile, theme: str, p: Project | None = None) -> list[str]:
     a = profile.animation_style or {}
     b = profile.brand or {}
     from app.services.generation.icons import icons
     from app.services.generation.lint import lint_icons
 
+    pal, fonts, notebook = style.look_style(profile, p, theme)
+    extra_colors = style.D.NOTEBOOK["colors"] + list(pal.values()) if notebook else []
+    extra_fonts = list(fonts.values()) if notebook else []
     return lint_icons(sc, set(icons())) + lint_scene(
         sc,
-        palette=list((a.get("palette") or {}).values()) + list(a.get("neutrals") or []),
-        allowed_fonts=a.get("allowed_fonts") or ["Oswald", "Poppins", "JetBrains Mono", "Consolas"],
+        palette=list((a.get("palette") or {}).values()) + list(a.get("neutrals") or []) + extra_colors,
+        allowed_fonts=(a.get("allowed_fonts") or ["Oswald", "Poppins", "JetBrains Mono", "Consolas"]) + extra_fonts,
         theme=theme,
         story_palette=a.get("story_palette") or [],
         handle=(a.get("footer") or {}).get("right") or b.get("handle", ""),
@@ -239,7 +242,7 @@ def write_and_render(db: Session, p: Project, shot: Shot, take: Take, model: str
         try:
             sc = S.parse(text)
             S.check(sc)  # security: always enforced
-            lint_issues = _lint(sc, profile, shot.theme)
+            lint_issues = _lint(sc, profile, shot.theme, p)
             if lint_issues and not tech_fix_used:
                 raise S.SceneError("style lint: " + " | ".join(lint_issues))
             # before the technical fix is used, layout problems abort cheaply (no frames rendered)
@@ -269,7 +272,7 @@ def write_and_render(db: Session, p: Project, shot: Shot, take: Take, model: str
         if not qa_fix_used and (reviewable or measured):
             verdict: dict = {"ok": True, "issues": [], "skipped": "frame review off"}
             if reviewable:
-                verdict, qcost = vision_qa(model, fallbacks, shot, ents, profile, result.qa_frames)
+                verdict, qcost = vision_qa(model, fallbacks, shot, ents, profile, result.qa_frames, style.look(p))
                 cost += qcost
                 take.cost_usd = round(cost, 5)
             if measured:  # facts measured on the final frame outrank any model's opinion (or its absence)
@@ -573,7 +576,9 @@ def run_take(take_id: str) -> None:
         reuse = source_scene(db, p, shot, take) if route.generator in ("html_animation", "template") else None
         if reuse:
             feedback += f"|reuse:{reuse[3].id}:{reuse[2]}"  # its own cache entry: same code, different timing
-        key = cache_key(visual_type=shot.visual_type, model=route.model, prompt=shot.prompt + "|" + shot.theme,
+        look = style.look(p)  # a notebook take is its own cache entry (brand keys stay as they were)
+        key = cache_key(visual_type=shot.visual_type, model=route.model,
+                        prompt=shot.prompt + "|" + shot.theme + ("" if look == "brand" else "|" + look),
                         style_version=int((p.style_guide or {}).get("version", 0)), refs_hash="",
                         seed=take.seed, duration_ms=shot.duration_ms, resolution=p.resolution,
                         extra=f"{route.generator}|{feedback}|{shot.start_ms}|{p.content_type}|sp{p.style_profile_version}"
@@ -700,10 +705,13 @@ _BLIND = re.compile(  # explicit "I can't see it" phrasings only — never a gen
 
 
 def vision_qa(model: str, fallbacks: list[str], shot: Shot, entities: list[dict], profile: StyleProfile,
-              frames: list[Path]) -> tuple[dict, float]:  # fmt: skip
+              frames: list[Path], look: str = "brand") -> tuple[dict, float]:  # fmt: skip
     """The code LLM looks at frames of its own render and judges them against a checklist."""
+    look_note = ("Look: NOTEBOOK — light cream graph paper with a red margin line, navy ink, slab-serif headlines, "
+                 "red-pen notes is CORRECT for this video (not the navy brand background).\n"
+                 if look == "notebook" else "")  # fmt: skip
     parts: list[dict] = [{"type": "text", "text": (
-        f"Narration: “{shot.transcript_text}”\nBrief: {shot.prompt[:3000]}\nMode: {shot.theme}\n"
+        f"Narration: “{shot.transcript_text}”\nBrief: {shot.prompt[:3000]}\nMode: {shot.theme}\n{look_note}"
         + (GP.vocabulary_block(entities, None) if entities else ""))}]  # fmt: skip
     for f in frames:
         b64 = base64.b64encode(f.read_bytes()).decode()

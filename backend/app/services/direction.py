@@ -17,6 +17,7 @@ from app.models.style import StyleProfile
 from app.services import routing, style
 from app.services.generation import templates as T
 from app.services.planner import extract_json
+from app.services.style import defaults as D
 
 
 class DirectionError(ValueError):
@@ -33,6 +34,7 @@ class Direction(BaseModel):
     hook: str = Field("", max_length=240)  # the opening visual idea (first 15 s)
     pacing: Literal["calm", "medium", "fast"] = "medium"
     density: Literal["sparse", "balanced", "rich"] = "balanced"
+    look: Literal["brand", "notebook"] = "brand"  # the whole video's skin (style.LOOKS)
     reasons: list[str] = Field(default_factory=list)
     avoid: list[str] = Field(default_factory=list)
 
@@ -43,12 +45,14 @@ class Direction(BaseModel):
         s = " ".join(str(v or "").split())
         return s if len(s) <= limit else s[: limit - 1].rstrip(" ,;") + "…"
 
-    @field_validator("pacing", "density", mode="before")
+    @field_validator("pacing", "density", "look", mode="before")
     @classmethod
     def _choice(cls, v: object, info) -> str:
-        allowed = {"pacing": ("calm", "medium", "fast"), "density": ("sparse", "balanced", "rich")}[
-            info.field_name
-        ]
+        allowed = {
+            "pacing": ("calm", "medium", "fast"),
+            "density": ("sparse", "balanced", "rich"),
+            "look": ("notebook", "brand"),
+        }[info.field_name]
         s = str(v or "").strip().lower()
         return s if s in allowed else allowed[1]
 
@@ -73,11 +77,15 @@ Explanation modes (the only ones allowed):
 Scene templates (prefer the ones that fit the content; order by how much they should be used):
 {templates}
 
+Looks (the skin of the WHOLE video; every mode is drawn in it):
+{looks}
+Pick "brand" unless the script is a calm beginner explainer that the notebook look clearly suits better.
+
 Reply with ONLY JSON:
 {{"primary_mode": "tech", "modes": ["tech", "scenario"], "templates": ["compare", "steps", "scenario"],
  "persona": "Robin, a Java developer (carried example) — or empty if the script has none",
  "hook": "the opening visual in one sentence (what is on screen in the first 15 seconds)",
- "pacing": "calm|medium|fast", "density": "sparse|balanced|rich",
+ "pacing": "calm|medium|fast", "density": "sparse|balanced|rich", "look": "brand|notebook",
  "reasons": ["why this approach fits THIS script (2–4 short bullets)"],
  "avoid": ["visual approaches that would confuse or bore this audience"]}}"""
 
@@ -87,7 +95,10 @@ def _system(profile: StyleProfile) -> str:
     desc = a.get("explain_modes") or {}
     modes = "\n".join(f"- {m}: {desc.get(m, '')}" for m in style.enabled_modes(profile))
     tpls = "\n".join(f"- {t.name}: {t.use}" for t in T.TEMPLATES.values())
-    return SYSTEM.format(max_modes=int(a.get("max_modes_per_video", 3)), modes=modes, templates=tpls)
+    looks = "\n".join(f"- {k}: {v}" for k, v in D.LOOKS.items())
+    return SYSTEM.format(
+        max_modes=int(a.get("max_modes_per_video", 3)), modes=modes, templates=tpls, looks=looks
+    )
 
 
 def _user(p: Project, profile: StyleProfile, script: str) -> str:
@@ -165,6 +176,11 @@ def brief(direction: dict | None) -> str:
     lines.append(
         f"- Pacing: {direction.get('pacing', 'medium')}; visual density: {direction.get('density', 'balanced')}."
     )
+    if direction.get("look") == "notebook":
+        lines.append(
+            "- Look: NOTEBOOK (light lecture-notes paper) — plan paper-friendly visuals: file cards, sticky notes, "
+            "typed notes, counters, red-pen handwritten asides and simple line doodles."
+        )
     if direction.get("avoid"):
         lines.append(f"- Avoid: {'; '.join(direction['avoid'])}.")
     return "\n".join(lines)

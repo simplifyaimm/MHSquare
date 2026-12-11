@@ -251,7 +251,7 @@ def render_cover(project: Project, profile, o: dict, fmt: str, person_b64: str |
     from app.services.generation import prompts as GP
 
     return renderer.render_still(html=html, css=css, js=GP.RUNTIME_JS + I.runtime_js() + FIT_JS,
-                                 theme_css=style.theme_css(profile, project, "tech", cv), width=w, height=hgt,
+                                 theme_css=style.theme_css(profile, project, "tech", cv, brand_only=True), width=w, height=hgt,
                                  scale=1.0)  # fmt: skip
 
 

@@ -404,6 +404,7 @@ class DirectionEdit(BaseModel):
     hook: str | None = Field(None, max_length=240)
     pacing: Literal["calm", "medium", "fast"] | None = None
     density: Literal["sparse", "balanced", "rich"] | None = None
+    look: Literal["brand", "notebook"] | None = None
 
 
 @router.post("/projects/{project_id}/direction")

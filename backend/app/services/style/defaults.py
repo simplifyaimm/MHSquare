@@ -101,6 +101,25 @@ EXPLAIN_MODES = {
 }
 ENABLED_MODES = ["tech", "flow", "lecture", "sketch", "scenario"]
 
+# A video's LOOK re-skins every explanation mode (chosen per video in the creative direction). "brand" is the dark
+# navy kit above; "notebook" is light lecture-notes paper (ref: sample/tech "Video Project 74").
+LOOKS = {
+    "brand": "Dark navy brand kit: blueprint grid, glowing pills and LEDs, Oswald capitals. The channel default.",
+    "notebook": "Light lecture-notes paper: cream graph paper with a red margin line, navy ink, slab-serif "
+    "sentence-case headlines, red-pen handwritten notes, file cards, sticky notes and line doodles that draw "
+    'themselves. Calm and friendly — best for beginner "what is X / X vs Y" explainers, file formats, concepts.',
+}
+NOTEBOOK = {
+    # pillar colours remapped to inks that read on paper (the brand's cyan/neon would wash out)
+    "palette": {"series": "#2f5bd3", "growth": "#c0392b", "tools": "#7b3fbf", "advice": "#2f5bd3",
+                "warning": "#d9822b", "success": "#2e9d57"},  # fmt: skip
+    "colors": ["#1c2541", "#3a4560", "#7a8299", "#f7f5ee", "#d9534f", "#c0392b", "#d9822b", "#2f5bd3", "#2e9d57",
+               "#8a93a6", "#fbe9a0", "#ffe58a", "#fbe39a", "#e3e1d8", "#e6e4dc", "#dbe8ff", "#9a5410", "#23449e",
+               "#1f6e3c", "#7b3fbf", "#ffffff"],  # fmt: skip
+    "fonts": {"headline": "Roboto Slab", "body": "Poppins", "mono": "JetBrains Mono", "code": "Consolas",
+              "handwriting": "Caveat"},  # fmt: skip
+}
+
 ANIMATION_STYLE = {
     "background": {"from": "#0a1626", "to": "#060b14", "grid_px": 54, "grid_color": "rgba(72,202,228,0.07)"},
     "palette": {

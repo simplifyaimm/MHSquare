@@ -1,7 +1,7 @@
 import { Compass, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
-import { TEMPLATES, useEditDirection, useRecommendDirection, type Direction } from "@/lib/direction";
+import { LOOKS, TEMPLATES, useEditDirection, useRecommendDirection, type Direction } from "@/lib/direction";
 import type { Project } from "@/lib/projects";
 import { MODES } from "@/lib/shots";
 import { cn } from "@/lib/utils";
@@ -186,6 +186,27 @@ export function CreativeDirection({ p, compact = false }: { p: Project; compact?
                       {v}
                     </button>
                   ))}
+                </dd>
+                <dt className="text-muted">Look</dt>
+                <dd className="flex flex-wrap items-center gap-2">
+                  {LOOKS.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      disabled={busy}
+                      title={l.hint}
+                      onClick={() => edit.mutate({ look: l.id })}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-xs",
+                        (d.look ?? "brand") === l.id ? "border-accent text-text" : "border-border text-muted",
+                      )}
+                    >
+                      {l.label}
+                    </button>
+                  ))}
+                  <span className="text-xs text-muted">
+                    {LOOKS.find((l) => l.id === (d.look ?? "brand"))?.hint} · applies to shots generated after the change
+                  </span>
                 </dd>
                 {d.reasons.length > 0 && (
                   <>

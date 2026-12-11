@@ -9,6 +9,8 @@ export type Direction = {
   hook: string;
   pacing: "calm" | "medium" | "fast";
   density: "sparse" | "balanced" | "rich";
+  /** the whole video's skin; older directions have none (= brand) */
+  look?: "brand" | "notebook";
   reasons: string[];
   avoid: string[];
   source: "ai" | "edited";
@@ -19,8 +21,14 @@ export type Direction = {
 };
 
 export type DirectionEdit = Partial<
-  Pick<Direction, "primary_mode" | "modes" | "templates" | "persona" | "hook" | "pacing" | "density">
+  Pick<Direction, "primary_mode" | "modes" | "templates" | "persona" | "hook" | "pacing" | "density" | "look">
 >;
+
+/** Video looks (backend: style/defaults.py LOOKS). */
+export const LOOKS: { id: "brand" | "notebook"; label: string; hint: string }[] = [
+  { id: "brand", label: "Brand (dark)", hint: "navy blueprint, glowing pills and LEDs" },
+  { id: "notebook", label: "Notebook (light)", hint: "graph paper, ink, red-pen notes, file cards" },
+];
 
 /** Scene templates the planner can use (backend: app/services/generation/templates.py). */
 export const TEMPLATES: { id: string; label: string; hint: string }[] = [

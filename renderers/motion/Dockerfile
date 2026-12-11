@@ -13,11 +13,13 @@ RUN pip install playwright==1.65.2 \
  && playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
 
-# Brand fonts (Style Profile v2.1): Oswald headlines, Poppins body; JetBrains Mono from Debian.
+# Brand fonts (Style Profile v2.1): Oswald headlines, Poppins body; JetBrains Mono from Debian. Caveat handwriting;
+# Roboto Slab headlines for the "notebook" look.
 # Consolas is proprietary — the code font stack falls back to JetBrains Mono.
 RUN mkdir -p /usr/share/fonts/brand && cd /usr/share/fonts/brand \
  && curl -fsSL -o Oswald.ttf "https://github.com/google/fonts/raw/main/ofl/oswald/Oswald%5Bwght%5D.ttf" \
  && curl -fsSL -o Caveat.ttf "https://github.com/google/fonts/raw/main/ofl/caveat/Caveat%5Bwght%5D.ttf" \
+ && curl -fsSL -o RobotoSlab.ttf "https://github.com/google/fonts/raw/main/apache/robotoslab/RobotoSlab%5Bwght%5D.ttf" \
  && for w in Regular Medium SemiBold Bold; do \
       curl -fsSL -o "Poppins-$w.ttf" "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-$w.ttf"; \
     done \

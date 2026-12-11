@@ -742,7 +742,7 @@ def chrome_png(p: Project, profile, clip: ShortClip) -> Path:
             f'{f"<div class=sh-badge><i class=mh-led></i>{h.escape(badge)}</div>" if badge else ""}</div>'
             f'<div class="sh-hook">{hook}</div></div>')  # fmt: skip
     return renderer.render_still(html=html, css=CHROME_CSS, js=GP.RUNTIME_JS + icon_runtime() + FIT_JS,
-                                 theme_css=style.theme_css(profile, p, "tech", cv), width=W, height=H)  # fmt: skip
+                                 theme_css=style.theme_css(profile, p, "tech", cv, brand_only=True), width=W, height=H)  # fmt: skip
 
 
 END_S = 3.0  # the end card's length, over the last seconds of the panel (face and narration continue)
@@ -807,7 +807,7 @@ def end_card_video(p: Project, profile, clip: ShortClip, next_clip: ShortClip | 
     if out.exists():
         return out
     r = renderer.render(html=html, css=END_CSS, js=GP.RUNTIME_JS + "\n" + icon_runtime() + "\n" + js,
-                        theme_css=style.theme_css(profile, p, "tech", _stage_canvas(ah)),
+                        theme_css=style.theme_css(profile, p, "tech", _stage_canvas(ah), brand_only=True),
                         width=AUTHOR_W, height=ah, fps=p.fps, duration_ms=int(END_S * 1000),
                         scale=AUTHOR_SCALE)  # fmt: skip
     part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:6]}.part")
