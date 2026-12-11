@@ -71,7 +71,28 @@ export function KidsHomePage() {
       </div>
       <BibleReadiness series={series} />
       <EpisodeList series={series} />
+      {list.data?.slice(1).map((s) => (
+        <OtherSeries key={s.id} id={s.id} name={s.name} />
+      ))}
     </div>
+  );
+}
+
+/** Episodes of a one-off series (the studio works on the first one): open, review and download only. */
+function OtherSeries({ id, name }: { id: string; name: string }) {
+  const { data } = useEpisodes(id);
+  if (!data?.length) return null;
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="text-lg font-semibold">
+        {name} <span className="text-sm font-normal text-muted">· other series</span>
+      </h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {data.map((ep) => (
+          <EpisodeCard key={ep.id} ep={ep} />
+        ))}
+      </div>
+    </section>
   );
 }
 
