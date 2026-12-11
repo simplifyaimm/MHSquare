@@ -50,10 +50,23 @@ def url(key: str | None, download: str | None = None) -> str | None:
     return u + (f"&dl={quote(download)}" if download else "")
 
 
+SAFE_NAME = r'^[^\\/:*?"<>|\x00-\x1f\x7f]+$'  # any language, but nothing a file system or a header rejects
+
+
+def disposition(dl: str | None) -> str:
+    """Headers are Latin-1: a Hindi title goes in filename* (RFC 6266), with an ASCII fallback for old clients."""
+    if not dl:
+        return "inline"
+    m = re.search(r"(\.[a-z]{2})?\.[A-Za-z0-9]+$", dl)  # ".mp4", ".hi.srt"
+    ext = m.group(0) if m else ""
+    stem = re.sub(r"[^A-Za-z0-9 .()&_-]", "", dl[: len(dl) - len(ext)]).strip(" .") or "story"
+    return f"attachment; filename=\"{stem}{ext}\"; filename*=UTF-8''{quote(dl, safe='')}"
+
+
 @media_router.get("/media")
 def get_media(request: Request, k: str = Query(..., max_length=300), exp: int = Query(...),
               sig: str = Query(..., max_length=64),
-              dl: str | None = Query(None, max_length=120, pattern=r"^[\w .()&-]+$")):  # fmt: skip
+              dl: str | None = Query(None, max_length=200, pattern=SAFE_NAME)):  # fmt: skip
     if (
         not k.startswith(PREFIX)
         or ".." in k
@@ -67,7 +80,7 @@ def get_media(request: Request, k: str = Query(..., max_length=300), exp: int = 
     size = storage.size(k)
     mime = mimetypes.guess_type(k)[0] or "application/octet-stream"
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
-               "Content-Disposition": f'attachment; filename="{dl}"' if dl else "inline"}  # fmt: skip
+               "Content-Disposition": disposition(dl)}  # fmt: skip
     try:
         rng = parse_range(request.headers.get("range"), size)
     except ValueError:
@@ -355,7 +368,7 @@ def _publish_out(st: Story) -> dict | None:
 
 
 def _safe(title: str) -> str:
-    return re.sub(r"[^\w .()&-]", "", title or "story")[:80].strip() or "story"
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "", title or "story")[:80].strip(" .") or "story"
 
 
 @router.get("/stories")

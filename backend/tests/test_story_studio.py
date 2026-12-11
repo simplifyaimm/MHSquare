@@ -314,6 +314,24 @@ def test_engine_bundle_is_served(api):
     assert r.status_code == 200 and "E2D" in r.text
 
 
+def test_a_hindi_title_downloads_with_its_name(api, tmp_path):
+    from urllib.parse import unquote
+
+    from app.storystudio import api as SA
+
+    title = "100 साल पहले न रजाई थी, न हीटर?"
+    src = tmp_path / "final.mp4"
+    src.write_bytes(b"video-bytes")
+    key = P._put("storystudio/test/final.mp4", src)
+    name = SA._safe(title) + ".mp4"
+    assert "रजाई" in name and "?" not in name  # vowel signs kept; only file-system-unsafe marks dropped
+    r = api.get(SA.url(key, download=name))
+    assert r.status_code == 200 and r.content == b"video-bytes"
+    cd = r.headers["content-disposition"]
+    assert 'filename="100.mp4"' in cd  # the ASCII fallback keeps the extension
+    assert unquote(cd.split("filename*=UTF-8''")[1]) == name
+
+
 def test_speaker_is_always_on_screen():
     lines = _lines(
         ("dadi", 2400, "sad", "stand"), ("raju", 1200, "shocked", "shocked"), ("dadi", 1500, "smug", "point")
