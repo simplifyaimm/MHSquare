@@ -32,7 +32,7 @@ RUN mkdir -p /opt/runner/vendor && cd /opt/runner/vendor \
       curl -fsSL "https://cdn.jsdelivr.net/npm/gsap@${GSAP}/dist/${f}.min.js" -o "${f}.min.js"; \
     done
 
-COPY runner.py /opt/runner/runner.py
+COPY runner.py capture.py /opt/runner/
 RUN useradd --uid 1001 --create-home render && mkdir -p /out && chown render /out && chmod 777 /out
 USER render
 WORKDIR /tmp

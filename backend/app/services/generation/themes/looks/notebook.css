@@ -105,3 +105,9 @@ svg.nb path,svg.nb line,svg.nb circle,svg.nb rect,svg.nb ellipse,svg.nb polyline
   stroke-linecap:round;stroke-linejoin:round}
 svg.nb .pen{stroke:var(--pen)}svg.nb .thin{stroke-width:2.5}
 svg.nb .fill-white{fill:#ffffff}svg.nb .fill-sticky{fill:var(--sticky)}svg.nb .fill-sun{fill:#fbe39a}svg.nb .fill-pen{fill:var(--pen);stroke:none}
+/* a real page pinned to the notebook: paper shadow and masking tape instead of the dark glow */
+html body .mh-print{border-color:rgba(28,37,65,.16);box-shadow:var(--card-shadow);overflow:visible}
+html body .mh-print-bar{border-radius:12px 12px 0 0}html body .mh-print-vp{border-radius:0 0 12px 12px}
+html body .mh-print::before{content:"";position:absolute;left:50%;top:-18px;width:150px;height:38px;margin-left:-75px;
+  background:rgba(232,190,170,.75);transform:rotate(-3deg);z-index:2}
+html body svg.mh-print-ink .pen{stroke:var(--pen)}

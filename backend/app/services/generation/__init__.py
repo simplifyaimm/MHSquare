@@ -28,9 +28,9 @@ from app.llm import client as llm
 from app.llm.errors import ErrorKind, LLMError
 from app.models import Asset, AssetKind, Project, Shot, ShotState, Take, Transcript
 from app.models.style import StyleProfile
-from app.services import routing, style
+from app.services import routing, screens, style
+from app.services.generation import kits, renderer
 from app.services.generation import prompts as GP
-from app.services.generation import renderer
 from app.services.generation import scene as S
 from app.services.generation import templates as T
 from app.services.generation.icons import runtime_js as icon_runtime
@@ -145,13 +145,15 @@ def _shot_character_ids(p: Project, shot: Shot) -> list[str]:
 def _render_scene(p: Project, sc: S.Scene, theme: str, svgs: dict[str, str], duration_ms: int,
                   extra_html: str = "", extra_css: str = "", probe: str | None = "fail",
                   profile: StyleProfile | None = None, qa_frames: list[float] | None = None,
-                  time_scale: float = 1.0) -> renderer.RenderResult:  # fmt: skip
-    """Render on the content type's canvas with the brand theme + injected footer (Style Profile)."""
+                  time_scale: float = 1.0, shot_prompt: str = "") -> renderer.RenderResult:  # fmt: skip
+    """Render on the content type's canvas with the brand theme + injected footer (Style Profile). The real screens
+    the shot names (SCREEN[slug] in its prompt) are embedded for the mhScreen helpers."""
     profile = profile or _profile_for(p)
     cv = style.canvas(profile, p)
     scale = 2.0 if (not cv.is_short and p.resolution == "3840x2160") else 1.0
+    screen_html = screens.embed_for(p, shot_prompt)[0]
     return renderer.render(
-        html=S.character_templates(svgs) + extra_html + sc.html + style.footer_html(profile, cv),
+        html=S.character_templates(svgs) + screen_html + extra_html + sc.html + style.footer_html(profile, cv),
         css=extra_css + sc.css,
         js=GP.RUNTIME_JS + "\n" + icon_runtime() + "\n" + sc.js,
         theme_css=style.theme_css(profile, p, theme, cv),
@@ -167,6 +169,19 @@ def _profile_for(p: Project) -> StyleProfile:
         return prof
 
 
+def _screens_doc(p: Project, prompt: str) -> str:
+    """Scene-writer instructions for the real screens this shot names (empty when it names none)."""
+    used = screens.embed_for(p, prompt)[1]
+    if not used:
+        return ""
+    rows = "; ".join(
+        f"'{u['slug']}' = {u['title'].split(' - ')[0]} ({u['url']}), texts: "
+        + (", ".join(f'"{t}"' for t in u["found"]) or "none (just show and scroll the page)")
+        for u in used
+    )
+    return "\n\n" + GP.SCREENS_DOC.format(screens=rows)
+
+
 def _lint(sc: S.Scene, profile: StyleProfile, theme: str, p: Project | None = None) -> list[str]:
     a = profile.animation_style or {}
     b = profile.brand or {}
@@ -179,7 +194,8 @@ def _lint(sc: S.Scene, profile: StyleProfile, theme: str, p: Project | None = No
     return lint_icons(sc, set(icons())) + lint_scene(
         sc,
         palette=list((a.get("palette") or {}).values()) + list(a.get("neutrals") or []) + extra_colors,
-        allowed_fonts=(a.get("allowed_fonts") or ["Oswald", "Poppins", "JetBrains Mono", "Consolas"]) + extra_fonts,
+        allowed_fonts=(a.get("allowed_fonts") or ["Oswald", "Poppins", "JetBrains Mono", "Consolas"])
+        + extra_fonts,
         theme=theme,
         story_palette=a.get("story_palette") or [],
         handle=(a.get("footer") or {}).get("right") or b.get("handle", ""),
@@ -217,6 +233,8 @@ def write_and_render(db: Session, p: Project, shot: Shot, take: Take, model: str
         GP.scene_system(shot.theme, cv.stage_w, cv.stage_h)
         + "\n\n"
         + style.animation_rules(profile, p, shot.theme, cv)
+        + _screens_doc(p, shot.prompt)
+        + (kits.scene_doc(p) if shot.theme != "story" else "")
     )
     take.prompt_used = user
     take.meta = {
@@ -248,7 +266,8 @@ def write_and_render(db: Session, p: Project, shot: Shot, take: Take, model: str
             # before the technical fix is used, layout problems abort cheaply (no frames rendered)
             result = _render_scene(p, sc, shot.theme, svgs, shot.duration_ms, extra_html, extra_css,
                                    probe="warn" if tech_fix_used else "fail", profile=profile,
-                                   qa_frames=qa_times if qa_on and not qa_fix_used else None)  # fmt: skip
+                                   qa_frames=qa_times if qa_on and not qa_fix_used else None,
+                                   shot_prompt=shot.prompt)  # fmt: skip
         except (S.SceneError, renderer.RenderError) as e:
             elogs = getattr(e, "logs", [])
             logs += [f"{e}", *elogs]
@@ -272,7 +291,9 @@ def write_and_render(db: Session, p: Project, shot: Shot, take: Take, model: str
         if not qa_fix_used and (reviewable or measured):
             verdict: dict = {"ok": True, "issues": [], "skipped": "frame review off"}
             if reviewable:
-                verdict, qcost = vision_qa(model, fallbacks, shot, ents, profile, result.qa_frames, style.look(p))
+                verdict, qcost = vision_qa(
+                    model, fallbacks, shot, ents, profile, result.qa_frames, style.look(p)
+                )
                 cost += qcost
                 take.cost_usd = round(cost, 5)
             if measured:  # facts measured on the final frame outrank any model's opinion (or its absence)
@@ -601,7 +622,16 @@ def run_take(take_id: str) -> None:
                     take.model = "reuse:" + (src_take.model or "")
                     take.code = json.dumps(sc.as_dict())
                     svgs = (p.style_guide or {}).get("character_svgs") or {}
-                    r = _render_scene(p, sc, theme, svgs, shot.duration_ms, probe="warn", time_scale=k)
+                    r = _render_scene(
+                        p,
+                        sc,
+                        theme,
+                        svgs,
+                        shot.duration_ms,
+                        probe="warn",
+                        time_scale=k,
+                        shot_prompt=shot.prompt,
+                    )
                     take.meta = {**(take.meta or {}), "reused_take": str(src_take.id), "time_scale": k,
                                  "render_s": r.info.get("render_s")}  # fmt: skip
                     video, thumb = r.video, r.thumb
@@ -688,7 +718,8 @@ def standalone_html(db: Session, take: Take) -> str:
     cv = style.canvas(profile, p)
     svgs = (p.style_guide or {}).get("character_svgs", {}) if shot.theme == "story" else {}
     return renderer.standalone(
-        html=S.character_templates(svgs) + sc.html + style.footer_html(profile, cv), css=sc.css,
+        html=S.character_templates(svgs) + screens.embed_for(p, shot.prompt)[0] + sc.html
+        + style.footer_html(profile, cv), css=sc.css,
         js=GP.RUNTIME_JS + "\n" + icon_runtime() + "\n" + sc.js, theme_css=style.theme_css(profile, p, shot.theme, cv),
         width=cv.stage_w, height=cv.stage_h, title=f"{p.name} — shot {shot.index + 1}",
     )  # fmt: skip

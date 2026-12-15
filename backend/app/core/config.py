@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     llm_defaults_path: str = "/mh/litellm/llm-defaults.env"
     renderer_url: str = "http://manim-renderer:8000"
     motion_renderer_url: str = "http://motion-renderer:8000"
+    page_capture_url: str = "http://page-capture:8010"  # real doc screenshots (services/screens.py)
     render_out_dir: str = "/render-out"  # shared volume with the motion renderer
     storage_root: str = "/data/storage"
     routing_path: str = "/config/routing.yaml"

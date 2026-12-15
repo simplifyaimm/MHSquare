@@ -89,7 +89,12 @@ def candidates(db: Session, p: Project, redo: bool = False) -> list[Shot]:
         return [s for s in shots if s.visual_type == "code_animation" and _is_template(s)
                 and s.state not in REDO_SKIP]  # fmt: skip
     return [
-        s for s in shots if s.visual_type == "code_animation" and s.state not in KEEP and not _is_template(s)
+        s
+        for s in shots
+        if s.visual_type == "code_animation"
+        and s.state not in KEEP
+        and not _is_template(s)
+        and "SCREEN[" not in (s.prompt or "")  # a real documentation page is never swapped for a template
     ]
 
 

@@ -154,6 +154,29 @@ services:
     networks: [sandbox]   # internal network: no internet egress; the page itself also blocks all requests
     restart: unless-stopped
 
+  # Real documentation screenshots for explainer scenes. Same image as the motion renderer, but a fixed capture
+  # script only (no scene code), on the core network so it can reach the allow-listed doc hosts (CAPTURE_HOSTS).
+  page-capture:
+    build: ./renderers/motion
+    command: ["python", "/opt/runner/capture.py"]
+    environment:
+      CAPTURE_HOSTS: docs.aws.amazon.com,aws.amazon.com,awsstatic.com,amazonaws.com
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8010/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    networks: [core]
+    restart: unless-stopped
+
   manim-renderer:
     build: ./renderers/manim
     read_only: true

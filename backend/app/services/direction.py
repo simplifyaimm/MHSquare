@@ -35,6 +35,7 @@ class Direction(BaseModel):
     pacing: Literal["calm", "medium", "fast"] = "medium"
     density: Literal["sparse", "balanced", "rich"] = "balanced"
     look: Literal["brand", "notebook"] = "brand"  # the whole video's skin (style.LOOKS)
+    kit: str = ""  # the series' subject kit (generation/kits.py), set by the creator; "" = none
     reasons: list[str] = Field(default_factory=list)
     avoid: list[str] = Field(default_factory=list)
 
@@ -124,7 +125,10 @@ def normalise(data: dict, profile: StyleProfile) -> Direction:
     primary = d.primary_mode if d.primary_mode in enabled else (modes[0] if modes else enabled[0])
     modes = [primary, *[m for m in modes if m != primary]][:cap]
     tpls = [t for t in dict.fromkeys(d.templates) if t in T.TEMPLATES][:6]
-    return d.model_copy(update={"primary_mode": primary, "modes": modes, "templates": tpls})
+    from app.services.generation.kits import KITS
+
+    kit = d.kit if d.kit in KITS else ""
+    return d.model_copy(update={"primary_mode": primary, "modes": modes, "templates": tpls, "kit": kit})
 
 
 def recommend(p: Project, profile: StyleProfile, script: str) -> dict:

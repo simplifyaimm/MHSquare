@@ -59,7 +59,124 @@ window.mhCount = function (tl, el, from, to, at, dur, fmt) {
   const o = { v: from }; el.textContent = fmt ? fmt(from) : Math.round(from);
   tl.to(o, { v: to, duration: dur, ease: 'power2.inOut', onUpdate: () => { el.textContent = fmt ? fmt(o.v) : Math.round(o.v); } }, at);
 };
+// ---- payloads and packets (subject kits) ----
+// a JSON / code payload revealed line by line with syntax colours; returns the line elements (to highlight later)
+window.mhJson = function (el, text, tl, at, perLine) {
+  el = typeof el === 'string' ? document.querySelector(el) : el;
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const lines = String(text).replace(/^\n+|\s+$/g, '').split('\n').map(raw => {
+    const span = document.createElement('span'); span.className = 'ln';
+    span.innerHTML = esc(raw).replace(/("[^"]*")(\s*:)/g, '<span class="k">$1</span>$2')
+      .replace(/:\s*("[^"]*")/g, (m, s) => m.replace(s, '<span class="s">' + s + '</span>'))
+      .replace(/([:\[,]\s*)(-?\d[\d.]*)/g, '$1<span class="n">$2</span>') || ' ';
+    el.appendChild(span); return span;
+  });
+  if (tl) tl.from(lines, { opacity: 0, x: -8, duration: 0.25, stagger: perLine == null ? 0.09 : perLine }, at || 0);
+  return lines;
+};
+// a labelled packet travelling along a path (mhWire result); cls 'res' for a response
+window.mhPacket = function (tl, path, label, at, dur, cls, parent) {
+  const d = document.createElement('div'); d.className = 'bk-packet' + (cls ? ' ' + cls : ''); d.textContent = label;
+  document.querySelector(parent || '#stage').appendChild(d);
+  gsap.set(d, { opacity: 0, xPercent: -50, yPercent: -50 });
+  tl.set(d, { opacity: 1 }, at);
+  tl.to(d, { motionPath: { path: path, align: path, alignOrigin: [0.5, 0.5] }, duration: dur || 1.2, ease: 'power1.inOut' }, at);
+  tl.to(d, { opacity: 0, duration: 0.25 }, at + (dur || 1.2));
+  return d;
+};
+// ---- real documentation screens (services/screens.py): a page printout you can scroll, zoom and mark ----
+window.mhScreen = function (id, o) {
+  o = Object.assign({ x: 160, y: 200, w: 980, h: 640, parent: '#stage' }, o || {});
+  const tpl = document.getElementById('mh-screen-' + id);
+  if (!tpl) throw new Error('unknown screen ' + id + ' (only the screens listed in the brief are available)');
+  const m = JSON.parse(tpl.dataset.meta);
+  const el = document.createElement('div');
+  el.className = 'mh-print';
+  el.style.cssText = 'left:' + o.x + 'px;top:' + o.y + 'px;width:' + o.w + 'px;height:' + o.h + 'px';
+  const bar = document.createElement('div'); bar.className = 'mh-print-bar';
+  const t = document.createElement('b'); t.textContent = (m.title || '').split(' - ')[0];
+  const u = document.createElement('span'); u.textContent = m.url.replace(/^https:\/\//, '');
+  bar.appendChild(t); bar.appendChild(u);
+  const vp = document.createElement('div'); vp.className = 'mh-print-vp';
+  const cam = document.createElement('div'); cam.className = 'mh-print-cam';
+  const page = document.createElement('div'); page.className = 'mh-print-page';
+  const k = o.w / m.w;
+  page.style.cssText = 'width:' + m.w + 'px;height:' + m.h + 'px;transform:scale(' + k + ')';
+  page.innerHTML = tpl.innerHTML;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + m.w + ' ' + m.h); svg.setAttribute('class', 'mh-print-ink');
+  page.appendChild(svg); cam.appendChild(page); vp.appendChild(cam); el.appendChild(bar); el.appendChild(vp);
+  document.querySelector(o.parent).appendChild(el);
+  el._m = m; el._k = k; el._svg = svg; el._cam = cam; el._s = { x: 0, y: 0, z: 1 };
+  el._vp = { w: o.w, h: o.h - bar.offsetHeight };
+  gsap.set(cam, { x: 0, y: 0, scale: 1, transformOrigin: '0 0' });
+  return el;
+};
+window.mhScreenFind = function (el, text) {
+  const t = String(text).toLowerCase();
+  let best = null;
+  for (const b of el._m.blocks) if (b.t.toLowerCase().includes(t) && (!best || b.w * b.h < best.w * best.h)) best = b;
+  if (!best) console.warn('screen text not found: ' + text);
+  return best;
+};
+window.__mhScreenTo = function (tl, el, s, at, dur) {
+  const z = s.z, span = el._k * z, vp = el._vp;
+  s.x = Math.min(0, Math.max(vp.w - el._m.w * span, s.x)); s.y = Math.min(0, Math.max(vp.h - el._m.h * span, s.y));
+  el._s = s;
+  tl.to(el._cam, { x: s.x, y: s.y, scale: z, duration: dur, ease: 'power2.inOut' }, at);
+};
+// scroll the page (zoom back to 1) so the text sits ~30% from the top of the window
+window.mhScreenScroll = function (tl, el, text, at, dur) {
+  const b = mhScreenFind(el, text); if (!b) return;
+  __mhScreenTo(tl, el, { x: 0, y: el._vp.h * 0.3 - b.y * el._k, z: 1 }, at, dur == null ? 1.2 : dur);
+};
+// zoom in so the text is centred and large
+window.mhScreenZoom = function (tl, el, text, zoom, at, dur) {
+  const b = mhScreenFind(el, text); if (!b) return;
+  const z = zoom || 1.8, span = el._k * z;
+  __mhScreenTo(tl, el, { x: el._vp.w / 2 - (b.x + b.w / 2) * span, y: el._vp.h / 2 - (b.y + b.h / 2) * span, z: z },
+    at, dur == null ? 1 : dur);
+};
+// red-pen mark drawn ON the page (it scrolls and zooms with it): 'circle' | 'underline' | 'box' | 'highlight'
+window.mhScreenMark = function (tl, el, text, kind, at, dur) {
+  const b = mhScreenFind(el, text); if (!b) return null;
+  kind = kind || 'circle'; const pad = 8, sw = 4 / el._k;
+  let p;
+  if (kind === 'highlight') {
+    p = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    p.setAttribute('x', b.x - 4); p.setAttribute('y', b.y - 2); p.setAttribute('width', b.w + 8);
+    p.setAttribute('height', b.h + 4); p.setAttribute('class', 'hl');
+    el._svg.insertBefore(p, el._svg.firstChild);
+    tl.from(p, { scaleX: 0, transformOrigin: '0 50%', duration: dur || 0.5, ease: 'power2.out' }, at);
+    return p;
+  }
+  p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  const x1 = b.x - pad, y1 = b.y - pad, x2 = b.x + b.w + pad, y2 = b.y + b.h + pad;
+  if (kind === 'underline') p.setAttribute('d', `M${x1},${y2} C${(x1 + x2) / 2},${y2 + 6} ${(x1 + x2) / 2},${y2 - 2} ${x2},${y2 + 3}`);
+  else if (kind === 'box') p.setAttribute('d', `M${x1},${y1} L${x2},${y1} L${x2},${y2} L${x1},${y2} Z`);
+  else {
+    const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, rx = (x2 - x1) / 2 + 10, ry = (y2 - y1) / 2 + 8;
+    p.setAttribute('d', `M${cx - rx * 0.2},${cy - ry} C${cx + rx * 1.05},${cy - ry * 1.08} ${cx + rx * 1.1},${cy + ry * 1.05} ${cx},${cy + ry}` +
+      ` C${cx - rx * 1.1},${cy + ry * 0.98} ${cx - rx * 1.05},${cy - ry * 1.02} ${cx + rx * 0.12},${cy - ry * 1.1}`);
+  }
+  p.setAttribute('class', 'pen'); p.style.strokeWidth = sw;
+  el._svg.appendChild(p);
+  tl.from(p, { drawSVG: 0, duration: dur || 0.7, ease: 'power1.inOut' }, at);
+  return p;
+};
 """
+
+SCREENS_DOC = """## REAL SCREENS in this shot — the official page, captured; show it, don't redraw it
+Available (only these): {screens}
+- mhScreen(slug, {{x, y, w, h}}) → a page printout: header strip with the page title + URL, then the page inside a
+  window w×h (px on the stage). Make it big: w 900–1250, h 560–760 on 1920×1080. It is a normal element: animate
+  its entrance (y + opacity, or a slight rotation settling to 0).
+- mhScreenScroll(tl, el, "text", at, dur) scrolls so that text is near the top of the window (a real browser scroll).
+- mhScreenZoom(tl, el, "text", 1.6–2.2, at, dur) zooms in on the text; mhScreenScroll zooms back out.
+- mhScreenMark(tl, el, "text", 'circle'|'underline'|'box'|'highlight', at) draws a red-pen mark on the page itself.
+- Pass the EXACT texts listed (they are found in the page's text). Time each scroll/zoom/mark on its spoken word.
+- Pair the page with ONE short label or handwritten note beside it that says what to notice — never re-type the page.
+- The page stays readable: one screen per shot is best, two only side by side for a comparison."""
 
 COMMON_RULES = """You write ONE animated scene for a YouTube explainer, as HTML + CSS + JavaScript (GSAP 3).
 A headless browser renders it frame by frame into video, in sync with the narrator's voice.

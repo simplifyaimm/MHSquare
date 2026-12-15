@@ -175,7 +175,9 @@ def look(project: Project | None) -> str:
     return v if v in D.LOOKS else "brand"
 
 
-def look_style(profile: StyleProfile, project: Project | None, theme: str = "tech") -> tuple[dict, dict, bool]:
+def look_style(
+    profile: StyleProfile, project: Project | None, theme: str = "tech"
+) -> tuple[dict, dict, bool]:
     """(palette, fonts, is_notebook) for the shot: the notebook remaps the pillar colours to inks that read on
     paper. The legacy cartoon "story" theme keeps its own look."""
     a = profile.animation_style or {}
@@ -187,14 +189,20 @@ def look_style(profile: StyleProfile, project: Project | None, theme: str = "tec
 def accent(profile: StyleProfile, project: Project, theme: str | None = None) -> str:
     """The pillar colour. With a theme: the colour scenes use in the video's look (covers and captions keep the
     brand colour, so they pass no theme)."""
-    pal = look_style(profile, project, theme)[0] if theme else (profile.animation_style or {}).get("palette", {})
+    pal = (
+        look_style(profile, project, theme)[0]
+        if theme
+        else (profile.animation_style or {}).get("palette", {})
+    )
     return pal.get(project.pillar or "series", pal.get("series", "#48cae4"))
 
 
 # ---------------------------------------------------------------- CSS + footer rendered from the profile
 
 
-def theme_css(profile: StyleProfile, project: Project, theme: str, cv: Canvas, *, brand_only: bool = False) -> str:
+def theme_css(
+    profile: StyleProfile, project: Project, theme: str, cv: Canvas, *, brand_only: bool = False
+) -> str:
     """brand_only: the dark brand kit whatever the video's look (cover thumbnails keep their tested design)."""
     a = profile.animation_style or {}
     bg = a.get("background", {})
@@ -221,6 +229,10 @@ def theme_css(profile: StyleProfile, project: Project, theme: str, cv: Canvas, *
     css += "\n" + (THEMES_DIR / "footer.css").read_text("utf-8")
     if notebook:  # last, so it re-skins the kit, the mode and the template stylesheet
         css += "\n" + (THEMES_DIR / "looks" / "notebook.css").read_text("utf-8")
+    if not brand_only and theme != "story":  # the series' subject kit (direction.kit)
+        from app.services.generation import kits
+
+        css += "\n" + kits.css(project)
     return head + css
 
 

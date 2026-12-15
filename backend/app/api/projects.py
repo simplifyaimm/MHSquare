@@ -405,6 +405,7 @@ class DirectionEdit(BaseModel):
     pacing: Literal["calm", "medium", "fast"] | None = None
     density: Literal["sparse", "balanced", "rich"] | None = None
     look: Literal["brand", "notebook"] | None = None
+    kit: Literal["", "bedrock"] | None = None
 
 
 @router.post("/projects/{project_id}/direction")
@@ -441,6 +442,58 @@ def edit_direction(project_id: uuid.UUID, body: DirectionEdit, db: Session = Dep
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
     db.commit()
     return p.direction
+
+
+# ---------------------------------------------------------------- real documentation screens
+
+
+def _screen_out(a: Asset) -> dict:
+    m = a.meta or {}
+    return {"id": str(a.id), "slug": m.get("slug"), "url": m.get("url"), "title": m.get("title"),
+            "height": m.get("h"), "cut": bool(m.get("cut")), "texts": len(m.get("blocks") or []),
+            "image": signed_media_url(a.id)}  # fmt: skip
+
+
+class ScreenCapture(BaseModel):
+    url: str | None = Field(None, max_length=500)  # none: every documentation link in the script
+
+
+@router.get("/projects/{project_id}/screens")
+def list_screens(project_id: uuid.UUID, db: Session = Depends(get_db)):
+    from app.services import screens as SCR
+
+    return [_screen_out(a) for a in SCR.screens_of(db, _get_project(db, project_id))]
+
+
+@router.post("/projects/{project_id}/screens")
+def capture_screens(project_id: uuid.UUID, body: ScreenCapture, db: Session = Depends(get_db)):
+    """Capture documentation pages (allow-listed hosts) so the planner can put the real page on screen."""
+    from app.services import screens as SCR
+
+    p = _get_project(db, project_id)
+    if p.source_project_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A language version uses its English project's screens")
+    if body.url:
+        if not SCR.urls_in(body.url):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                f"Only documentation links on {', '.join(SCR.HOSTS)} can be captured")  # fmt: skip
+        try:
+            got, errors = [SCR.capture(db, p, SCR.urls_in(body.url)[0])], []
+        except SCR.ScreenError as e:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
+    else:
+        got, errors = SCR.capture_script_links(db, p, versions.script_text(db, p))
+    return {"screens": [_screen_out(a) for a in got], "errors": errors}
+
+
+@router.delete("/projects/{project_id}/screens/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_screen(project_id: uuid.UUID, asset_id: uuid.UUID, db: Session = Depends(get_db)):
+    a = db.get(Asset, asset_id)
+    if a is None or a.project_id != project_id or a.kind != "screen":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Screen not found")
+    get_storage().delete(a.storage_key)
+    db.delete(a)
+    db.commit()
 
 
 class PublishEdit(BaseModel):

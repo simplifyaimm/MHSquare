@@ -339,6 +339,12 @@ def _plan(db: Session, p: Project) -> None:
             log.warning("creative direction skipped: %s", ex)
     anim = profile.animation_style or {}
     modes, max_modes = anim.get("enabled_modes"), int(anim.get("max_modes_per_video", 3))
+    from app.services import screens as SCR  # lazy: keeps the planner importable without the capture service
+    from app.services.generation import kits
+
+    brief += kits.planner_doc(p)
+    if screen_brief := SCR.planner_block(db, p):
+        brief += "\n\n" + screen_brief
     if p.direction:
         brief += "\n\n" + DIR.brief(p.direction)
         modes = p.direction.get("modes") or modes  # the approved direction narrows the brand's enabled modes

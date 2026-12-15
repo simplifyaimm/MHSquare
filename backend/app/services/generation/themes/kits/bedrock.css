@@ -1,0 +1,51 @@
+/* kit "bedrock" — Amazon Bedrock mechanics drawn in our own style (no AWS artwork): the account wall, services,
+   real request/response payloads, a token meter, model chips, document chunks, vectors and the guardrail.
+   Works on both looks; colours come from the look's variables. */
+.bk-account{position:absolute;box-sizing:border-box;border:3px solid var(--ink,#c5d0e0);border-radius:22px;
+  background:color-mix(in srgb,var(--paper,#0a1626) 60%,transparent)}
+.bk-account>.tab{position:absolute;left:28px;top:-22px;display:flex;align-items:center;gap:12px;padding:8px 18px;
+  border-radius:10px;background:var(--ink,#1b2a40);color:#ffffff;font:600 22px/1 var(--f-mono);white-space:nowrap}
+.bk-account>.tab [data-icon]{font-size:24px;color:#ffffff}
+.bk-account.locked{border-color:var(--t-green,#2dd4a7)}.bk-account.locked>.tab{background:var(--t-green,#2dd4a7)}
+.bk-svc{position:absolute;box-sizing:border-box;display:flex;align-items:center;gap:18px;min-width:300px;padding:18px 24px;
+  border-radius:14px;background:#ffffff;border:1px solid rgba(28,37,65,.14);border-left:8px solid var(--accent);
+  box-shadow:var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-svc [data-icon]{font-size:46px;color:var(--accent);flex:none}
+.bk-svc small{display:block;font:500 20px/1.1 var(--f-mono);color:var(--ink-3,#5b6b85);letter-spacing:.04em}
+.bk-svc b{display:block;margin-top:4px;font:700 30px/1.1 var(--f-head);color:var(--ink,#1c2541)}
+.bk-svc.on{box-shadow:0 0 0 3px var(--accent),var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-req{position:absolute;box-sizing:border-box;width:max-content;min-width:520px;max-width:1150px;border-radius:12px;overflow:hidden;background:#ffffff;
+  border:1px solid rgba(28,37,65,.16);box-shadow:var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-req>.hd{display:flex;align-items:center;gap:14px;padding:12px 20px;background:#eef1f5;border-bottom:1px solid #d6dbe2;
+  font:600 21px/1 var(--f-mono);color:#1c2541;white-space:nowrap}
+.bk-req>.hd i{font-style:normal;padding:5px 10px;border-radius:6px;background:var(--accent);color:#ffffff;font-size:20px}
+.bk-req>.hd.res i{background:var(--good)}.bk-req>.hd.err i{background:var(--growth)}
+.bk-json{padding:16px 22px;font:500 23px/1.55 var(--f-mono);color:#1c2541;white-space:pre}
+.bk-json .k{color:#23449e}.bk-json .s{color:#1f6e3c}.bk-json .n{color:#9a5410}.bk-json .p{color:#7a8299}
+.bk-json .ln{display:block}.bk-json .ln.hl{background:color-mix(in srgb,var(--marker,#ffe58a) 70%,transparent)}
+.bk-meter{position:absolute;box-sizing:border-box;width:420px;padding:20px 26px;border-radius:14px;background:#ffffff;
+  border:1px solid rgba(28,37,65,.14);box-shadow:var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-meter small{display:block;font:500 20px/1 var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3,#5b6b85)}
+.bk-meter .row{display:flex;align-items:baseline;justify-content:space-between;margin-top:14px;font:600 26px/1 var(--f-body);color:var(--ink-2,#3a4560)}
+.bk-meter .row b{font:800 46px/1 var(--f-head);color:var(--ink,#1c2541);font-variant-numeric:tabular-nums}
+.bk-meter .cost{margin-top:16px;padding-top:14px;border-top:2px solid #e3e1d8;font:700 30px/1 var(--f-mono);color:var(--pen,#e63946)}
+.bk-model{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;min-width:230px;padding:16px 20px;
+  border-radius:12px;background:#ffffff;border:2px solid rgba(28,37,65,.2);box-shadow:var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-model b{font:700 28px/1 var(--f-head);color:var(--ink,#1c2541)}
+.bk-model small{font:500 20px/1.15 var(--f-mono);color:var(--ink-3,#5b6b85);word-break:break-all}
+.bk-model.on{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent),var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-chunk{position:absolute;box-sizing:border-box;width:280px;padding:14px 18px;border-radius:8px;background:#ffffff;
+  border:1px solid rgba(28,37,65,.16);border-top:6px solid var(--t-blue,#3a86ff);font:500 21px/1.35 var(--f-body);
+  color:var(--ink-2,#3a4560);box-shadow:var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-chunk small{display:block;margin-bottom:6px;font:500 20px/1 var(--f-mono);color:var(--ink-3,#5b6b85)}
+.bk-chunk.hit{border-top-color:var(--pen,#e63946);box-shadow:0 0 0 3px var(--pen,#e63946),var(--card-shadow,0 18px 50px rgba(0,0,0,.4))}
+.bk-vec{position:absolute;display:inline-flex;gap:8px;padding:10px 16px;border-radius:999px;background:#ffffff;
+  border:1.5px solid var(--t-blue,#3a86ff);font:500 21px/1 var(--f-mono);color:#23449e;white-space:nowrap}
+.bk-shield{position:absolute;display:flex;flex-direction:column;align-items:center;gap:10px}
+.bk-shield [data-icon]{font-size:110px;color:var(--t-green,#2dd4a7)}
+.bk-shield.block [data-icon]{color:var(--pen,#e63946)}
+.bk-shield b{font:700 22px/1 var(--f-mono);padding:8px 14px;border-radius:8px;background:#ffffff;color:var(--ink,#1c2541);
+  border:2px solid currentColor}
+.bk-packet{position:absolute;left:0;top:0;display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:10px;
+  background:var(--accent);color:#ffffff;font:600 20px/1 var(--f-mono);white-space:nowrap;z-index:5}
+.bk-packet.res{background:var(--good)}
