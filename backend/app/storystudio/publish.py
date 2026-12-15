@@ -149,8 +149,10 @@ def art_prompt(t: dict, who: str) -> str:
         f"detail), keeping each one's identity from the references: {who}. Picture: {t.get('art', '')}. "
         "Composition: max two characters, BIG, faces large, sharp and lit, with strong readable emotions; they fill "
         "the lower 70% of the frame; the top 28% is simpler, darker background (a title banner goes there). "
+        "Every character's FACE is fully visible, front or three-quarter view, lit and detailed — never a "
+        "silhouette, never a dark or shadowed featureless figure, never seen from behind. "
         "Lighting: warm golden glow, bokeh lights, strong rim light separating the characters from the background, "
-        "high contrast, saturated colours. Indian setting. Every body normal and intact. "
+        "high contrast, saturated colours. Indian setting. Every body normal and intact: each person has exactly two arms and two hands. "
         "Each character keeps EXACTLY their reference look: clean-shaven stays clean-shaven (never add a beard), "
         "a moustache stays a moustache only, glasses stay, same outfit type and colours, same age. "
         "No physical aggression: nobody pushes, hits, grabs or lunges at anyone, especially not the elderly — "
@@ -166,6 +168,11 @@ def _jagged(rng: random.Random, n: int = 26, depth: float = 2.2) -> str:
     return "polygon(" + ",".join(top + bot) + ")"
 
 
+HEAD_SHIFT = (
+    120  # px the art slides down, so the title banner never covers a forehead (the gap is under the banner)
+)
+
+
 def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: str, seed: int = 1) -> str:
     rng = random.Random(seed)  # noqa: S311 — torn-paper edges, not security
     words = html.escape(headline.strip())
@@ -177,8 +184,10 @@ def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: 
     size = 118 if n <= 11 else 104 if n <= 15 else 90 if n <= 20 else 76
     side = "right" if sub_side == "right" else "left"
     return f"""<style>
-.bg{{position:absolute;inset:0;background:url(data:image/jpeg;base64,{art_b64}) center/cover;
+.bg,.back{{position:absolute;inset:0;background:url(data:image/jpeg;base64,{art_b64}) center/cover;
   filter:contrast(1.08) saturate(1.18)}}
+.bg{{top:{HEAD_SHIFT}px;bottom:-{HEAD_SHIFT}px;-webkit-mask-image:linear-gradient(transparent,#000 40px)}}
+.back{{filter:blur(24px) brightness(.6);transform:scale(1.1)}}
 .vig{{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 60%,transparent 55%,rgba(0,0,0,.55));}}
 .top{{position:absolute;left:0;right:0;top:0;height:230px;background:linear-gradient(rgba(0,0,0,.45),transparent)}}
 .banner{{position:absolute;left:26px;right:26px;top:16px;padding:18px 30px 26px;transform:rotate(-1deg);
@@ -198,7 +207,7 @@ def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: 
 .burst{{position:absolute;bottom:150px;{side}:{40 + 20}px;width:84px;height:84px;transform:scaleX({1 if side == "left" else -1})}}
 .burst line{{stroke:#ffd400;stroke-width:9;stroke-linecap:round}}
 </style>
-<div class="bg"></div><div class="vig"></div><div class="top"></div>
+<div class="back"></div><div class="bg"></div><div class="vig"></div><div class="top"></div>
 <div class="banner-under"></div>
 <div class="banner"><div class="words">{words}</div></div>
 <div class="sub">{html.escape(sub.strip())}<svg viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M5 14 Q150 2 295 12"/></svg></div>

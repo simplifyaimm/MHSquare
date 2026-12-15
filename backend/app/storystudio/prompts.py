@@ -56,6 +56,39 @@ EVERY episode must differ on these axes (state them in the JSON):
 - ending_type: forgiveness, a lesson taught, the wife standing by him, he walks away, etc.
 Titles: one long, curiosity-driven Hindi line that tells the twist, like "भिखारी समझकर जिस बुढ़िया को खिलाया खाना,
 वही निकली करोड़पति की मालकिन!" or "जिसे निकम्मा कहकर घर से निकाला, वही निकला अरबों की कंपनी का मालिक!".""",
+    "family_justice": """SERIES FORMAT — emotional injustice and family betrayal, ending in justice. NOT a secret-owner story:
+nobody turns out to be a hidden crorepati, chairman or owner (that is a different format) — the power of the ending
+comes from love, loyalty, conscience and the truth coming out.
+Pick ONE sub_type per episode and rotate them:
+- injustice_witnessed: a vulnerable person (a poor mother, an elderly father, an orphan child, a maid, a farmer) is
+  insulted in public — at a wedding, a hotel, a hospital, a society function; someone close to the people in power
+  (the groom, the bride, the son, the owner's child) sees it and stands up; the truth of who she/he is TO THEM comes
+  out (the poor woman is the groom's own mother who raised him alone; the old man is the one who paid for the
+  bride's education...); the guilty are shamed in front of everyone.
+- family_betrayal: sons/daughters-in-law/relatives grab the property or throw out the old parent; a will, an old
+  letter, a witness or the parent's quiet planning turns it around; the betrayers lose what they grabbed, the one who
+  stayed loyal is honoured.
+- falsely_accused: a servant / maid / poor relative is called a thief or liar; the real truth (CCTV, a child's
+  honest words, the lost thing found, the real culprit's slip) clears them, and the accusers apologise in public.
+- kindness_returned: someone everyone ignores is helped by one kind person; years later that help comes back in an
+  honest, believable way (the child grown into a doctor/officer by his own effort, a debt of gratitude) — earned,
+  not a hidden fortune.
+Build the first 2 minutes so the viewer is ANGRY on the victim's behalf (a vivid, specific insult in front of many
+people), keep tension high through 2–3 escalations, then a big emotional turn by someone with moral authority, and a
+satisfying, fair payoff: public apology, the wrongdoers lose face or what they grabbed, the victim honoured — never
+cruel revenge, never violence. Physical abuse is never shown: people are blocked, ordered out, pointed at, mocked.
+EVERY episode must differ on these axes (state them in the JSON):
+- sub_type (above);
+- victim: who is wronged (poor widowed mother, elderly father, orphan boy, old maid, farmer, grandmother...);
+- wrongdoers: who leads the injustice (the rich in-laws, the sons and their wives, the hotel manager and guests,
+  the society secretary, greedy relatives...);
+- setting: where the public insult happens (wedding entrance, engagement party, hotel lobby, hospital reception,
+  housing-society function, the family's own courtyard...);
+- turning_point: who/what turns it (the groom, the bride, the grandson, a will, a letter, a CCTV clip, a guest who
+  recognises her...);
+- ending_type: public apology, property returned, wrongdoers walk out in shame, family reunited, etc.
+Titles: one long Hindi line that states the injustice AND promises the turn, like "शादी में गरीब माँ को सबके सामने
+बेइज़्ज़त करके निकाला, फिर दूल्हे ने जो किया पूरा परिवार हैरान रह गया!".""",
     "history_life": """SERIES FORMAT — "purana zamana": how ordinary Indians really lived about 100 years ago (one era, one
 subject per episode: surviving a winter without a quilt, summer without electricity, a wedding, the monsoon,
 cooking, light at night, travel, a doctor-less village...), told as an immersive story of ONE village family over
@@ -95,6 +128,7 @@ someone to arrive, serve or announce."""
 AXES = {  # each format's own fields in a premise / screenplay reply
     "hidden_identity": '"sub_type": "", "true_identity": "", "bullies": "", "setting": "", "reveal_device": "", ',
     "history_life": '"era": "", "subject": "", ',
+    "family_justice": '"sub_type": "", "victim": "", "wrongdoers": "", "setting": "", "turning_point": "", ',
 }
 
 
@@ -302,17 +336,21 @@ Rules:
 
 
 # ------------------------------------------------------------------ publish pack (titles, description, thumbnails, Shorts)
-CTR_RULES = """What makes a Hindi power-reveal drama get clicked (YouTube, India, mobile first):
+CTR_RULES = """What makes a Hindi drama get clicked (YouTube, India, mobile first) — power reveals, emotional injustice, family
+betrayal alike:
 - Title: ONE long Hindi curiosity line (60–95 characters, Devanagari; a few English words people really use are fine)
-  that states the humiliation AND hints at the reveal, with the strongest words in the first ~45 characters (mobile
-  cuts the rest): "जिसे भिखारन समझकर भगाया, वही निकली ... की मालकिन!". Emotional contrast (insult ↔ power), a
-  concrete status symbol (होटल, कंपनी, करोड़ों), an exclamation at the end. Never a lie about the story, no ALL CAPS
-  English, no emoji spam, no "Part 1" unless it is one.
-- Thumbnail: 2–4 huge Hindi words (the payoff, e.g. "भिखारन निकली मालकिन!") with ONE highlighted word, a small
-  2–3-word sub-hook in a yellow box ("पूरा होटल उसका!"), max two characters with big readable faces and opposite
-  emotions (arrogant ↔ calm, shocked ↔ dignified), one status symbol in the background (hotel entrance, office
-  tower, car), warm glowing light, high contrast. The thumbnail and title must not say the same words — they
-  complete each other.
+  that states the injustice/humiliation AND hints at the turn, with the strongest words in the first ~45 characters
+  (mobile cuts the rest): "जिसे भिखारन समझकर भगाया, वही निकली ... की मालकिन!", "शादी में गरीब माँ को सबके सामने
+  बेइज़्ज़त किया, फिर दूल्हे ने जो किया...". Emotional contrast (insult ↔ power, cruelty ↔ love), a concrete place or
+  symbol (होटल, शादी, कंपनी, वसीयत), an exclamation at the end. Never a lie about the story, no ALL CAPS English, no
+  emoji spam, no "Part 1" unless it is one.
+- Thumbnail: 2–4 huge Hindi words with ONE highlighted word, a small 2–3-word sub-hook in a yellow box, max two
+  characters with big readable faces and opposite emotions (arrogant ↔ calm, cruel ↔ hurt, shocked ↔ dignified), one
+  place/status symbol in the background (wedding gate, hotel entrance, office tower, car), warm glowing light, high
+  contrast. EVERY character's face is fully visible, lit and expressive — never a silhouette, never a dark or
+  featureless figure, never seen from behind: the face is what gets the click. The thumbnail words and the title must
+  not repeat each other — the thumbnail is the emotional payoff in 2–4 words, the title tells the setup; together
+  they complete the story.
 - Description: the first two lines (≤ 150 characters) repeat the hook in other words; then a 3–5 line teaser that
   does NOT give away the twist; chapters; a short call to like/comment/subscribe; 3–5 hashtags.
 - Shorts: 30–58 seconds, starts on a line that hooks with no context needed (a taunt, a shock), builds, ends on the
@@ -390,8 +428,30 @@ Candidates (id [scene, length; on screen] text):
 Reply: {{"moments": [{{"line": "<id>", "prompt": "...", "big": false}}, ...]}}"""
 
 
-def illustrated_shots(title: str, place: str, cast: str, lines: str, max_heroes: int) -> str:
+def story_outfits(title: str, cast: str, scenes: str) -> str:
+    """Who wears special clothes in which scenes: painted once as references, so they never change shot to shot."""
+    return f"""Episode: {title}
+The cast and their usual clothes:
+{cast}
+The story, scene by scene:
+{scenes}
+
+You are the costume designer of a Hindi animated drama. Each character is always drawn in their usual clothes unless you
+list an outfit here. List an outfit ONLY where the story clearly needs other clothes: a bride and a groom at their
+wedding, a uniform, a changed status, mourning white. Most characters keep their usual clothes; an empty list is fine.
+Rules:
+- "char": a slug from the list; "scenes": every scene number where they wear it in the story's present (a ceremony that
+  runs over several scenes keeps the same outfit in ALL of them); never for flashbacks
+- "look": the full outfit in English, exact garments, colours and jewellery, one fixed choice ("a cream sherwani with gold
+  embroidery, cream churidar and a maroon stole with a gold border"), modest, no words like "or"
+Reply: {{"outfits": [{{"char": "...", "scenes": [0, 1], "look": "..."}}]}}"""
+
+
+def illustrated_shots(
+    title: str, place: str, cast: str, lines: str, max_heroes: int, pace: dict | None = None
+) -> str:
     """Shot list for an illustrated scene: one painted picture per beat, each showing exactly what its lines say."""
+    pace = pace or {"lines": "1-3", "max_s": 10}
     return f"""Episode: {title}
 Place of this scene: {place}
 Characters you may show (slug: name — look):
@@ -400,8 +460,8 @@ The scene's voice lines in order (id [speaker, seconds] text):
 {lines}
 
 You are the storyboard artist of a Hindi animated drama told by a narrator. Break the scene into shots; each shot is
-ONE painted picture on screen while its lines play. Every line belongs to exactly one shot, in order; a shot covers 1-3
-consecutive lines and lasts at most about 10 seconds unless it is a single long line.
+ONE painted picture on screen while its lines play. Every line belongs to exactly one shot, in order; a shot covers {pace["lines"]}
+consecutive lines and lasts at most about {pace["max_s"]} seconds unless it is a single long line.
 SHOW WHAT IS SAID — the most important rule: each picture shows exactly the moment its lines describe — the action, the
 people, the objects and the place. "He told the whole queue" → the queue of customers is there, turning to look. "A
 voice answered from inside" → we see the inside, who answers. A flashback shows the past (younger, poorer, the old
@@ -413,6 +473,8 @@ For each shot give:
   facing whom they speak to). One person may have two slugs for two looks (e.g. vikram in his plain clothes and
   vikram_ceo in a suit): use the slug whose look matches what the story says he wears AT THIS MOMENT, not the slug
   that speaks the line ("in the same old shirt" → the plain-clothes slug, even after the reveal)
+- write clothes in "picture" only as the list gives them for this scene; an object that comes back (a gift, a shawl, a
+  letter) keeps one colour and pattern in every shot
 - unnamed people who come back (the manager, the guard, the teller) keep one look all scene: describe them the same
   way every time (e.g. "the bald branch manager in a white shirt and dark tie")
 - "camera": wide | medium | close — vary it: two shots in a row never have the same framing and pose

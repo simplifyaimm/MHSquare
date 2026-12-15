@@ -1236,3 +1236,95 @@ def test_purana_zamana_prompts_ask_for_era_and_subject_and_judge_curiosity_not_t
     p = P.PR.premise(4, 600, "", "- bhola_baba", "", "", "history_life")
     assert '"era"' in p and '"subject"' in p and "purana zamana" in p and "Rotate genres" not in p
     assert "CURIOSITY" in P.PR.judge({}, 600, "history_life") and "CURIOSITY" not in P.PR.judge({}, 600)
+
+
+def test_family_justice_format_rotates_its_own_axes_and_is_not_a_secret_owner_story():
+    from app.storystudio import originality
+
+    f = originality.FORMATS["family_justice"]
+    assert f["allows"] == []  # the disguised-rich formula stays rare here
+    p = P.PR.premise(4, 600, "", "- vikram", "", "", "family_justice")
+    for axis in ("sub_type", "victim", "wrongdoers", "setting", "turning_point"):
+        assert f'"{axis}"' in p
+    assert "NOT a secret-owner story" in p and "Rotate genres" not in p
+    past = [{"format": "family_justice", "victim": "poor widowed mother", "title": "x"}]
+    r = originality.check({"victim": "poor widowed mother"}, past, fmt="family_justice")
+    assert not r["ok"] and any("victim" in x for x in r["reasons"])
+
+
+def test_thumbnail_rules_forbid_faceless_silhouettes():
+    from app.storystudio import publish as PUB
+
+    assert "never a silhouette" in P.PR.CTR_RULES
+    assert "never a" in PUB.art_prompt({"art": "x"}, "a") and "silhouette" in PUB.art_prompt(
+        {"art": "x"}, "a"
+    )
+
+
+def test_varied_pacing_keeps_hook_and_climax_fast_and_lets_the_middle_hold_longer():
+    from app.storystudio import illustrated as IL
+
+    total = 960_000
+    assert IL.pace_of(300_000, total, None) == "fast"  # default: unchanged behaviour
+    assert IL.pace_of(60_000, total, "varied") == "fast"  # the hook
+    assert IL.pace_of(400_000, total, "varied") == "slow"  # the middle
+    assert IL.pace_of(800_000, total, "varied") == "fast"  # the climax
+    assert IL.pace_of(920_000, total, "varied") == "slow"  # the closing minute (moral/epilogue)
+    shots = {"shots": [{"lines": ["a", "b"], "characters": [], "picture": "p", "camera": "wide"}]}
+    ms = {"a": 7000, "b": 7000}
+    assert IL.check_shots(shots, ["a", "b"], set(), ms) != []  # 14 s is too long at the fast pace
+    assert IL.check_shots(shots, ["a", "b"], set(), ms, "slow") == []
+    p = P.PR.illustrated_shots("t", "x", "-", "a [narrator, 7s] ...", 1, IL.PACES["slow"])
+    assert "1-4" in p and "about 15 seconds" in p
+
+
+def test_hero_moments_are_kept_for_the_climax():
+    from app.storystudio import illustrated as IL
+
+    total = 900_000
+    assert IL.hero_room(30_000, total, 6, 0) == 2  # the hook may use two
+    assert IL.hero_room(300_000, total, 4, 2) == 0  # the middle: early share used up
+    assert IL.hero_room(700_000, total, 4, 2) == 4  # the climax gets the rest
+
+
+def test_a_wedding_outfit_replaces_the_usual_clothes_in_its_scenes_only(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.storystudio import illustrated as IL
+    from app.storystudio import pipeline as PL
+
+    outfits = [{"char": "vikram", "scenes": [6, 7], "look": "a cream sherwani", "key": "out.png"}]
+    art = {"sprites": {"stand": {"raw": "stand.png"}}}
+    chars = {s: SimpleNamespace(name=s.title()) for s in ("vikram", "vikram_ceo", "amma")}
+    monkeypatch.setattr(IL.SP, "art_of", lambda c: art)
+    monkeypatch.setattr(
+        IL.SP, "appearance", lambda c: f"{c.name}: a man, wearing a grey shirt. Personality (x): calm"
+    )
+    monkeypatch.setattr(PL, "_path", lambda k: k)
+    shot = {"characters": ["vikram_ceo", "vikram", "amma"]}
+    refs, _, looks = IL.shot_people(shot, 6, chars, outfits)
+    assert shot["characters"] == ["vikram", "amma"]  # one person, one look: no business suit at the wedding
+    assert refs == ["out.png", "stand.png"]
+    assert "cream sherwani" in looks["vikram"] and "grey shirt" not in looks["vikram"]
+    assert "Personality" in looks["vikram"] and "grey shirt" in looks["amma"]
+    assert IL.shot_people({"characters": ["vikram"]}, 3, chars, outfits)[0] == ["stand.png"]  # another scene
+    back = {"characters": ["vikram"], "flashback": True}
+    assert IL.shot_people(back, 6, chars, outfits)[0] == ["stand.png"]  # years earlier
+
+
+def test_outfit_plan_is_checked():
+    from app.storystudio import illustrated as IL
+
+    ok = {"outfits": [{"char": "ananya", "scenes": [1, 2], "look": "a red bridal lehenga"}]}
+    assert IL.check_outfits(ok, {"ananya"}, 3) == [] and IL.check_outfits({"outfits": []}, set(), 3) == []
+    assert IL.check_outfits(ok, {"vikram"}, 3) and IL.check_outfits(ok, {"ananya"}, 2)
+    assert IL.check_outfits({"outfits": ok["outfits"] * 2}, {"ananya"}, 3)  # two outfits in one scene
+    assert "bride" in P.PR.story_outfits("t", "- a", "Scene 0: x")
+
+
+def test_thumbnail_art_sits_below_the_banner():
+    from app.storystudio import publish as PUB
+
+    page = PUB.thumb_html("QQ==", "ये मेरी माँ हैं!", "माँ", "घमंड टूटा", "left")
+    assert f"top:{PUB.HEAD_SHIFT}px" in page and 'class="back"' in page
+    assert "exactly two arms" in PUB.art_prompt({"art": "x"}, "a")

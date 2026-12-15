@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -22,6 +23,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from app.kidsniche import providers as X
+from app.llm.errors import LLMError
 from app.storystudio import backdrops
 from app.storystudio import prompts as PR
 from app.storystudio import sprites as SP
@@ -31,7 +33,32 @@ log = logging.getLogger(__name__)
 W, H, FPS = 1920, 1080, 30
 MAX_HEROES_PER_SCENE = 2
 MAX_HEROES = 6  # per episode
+EARLY_HEROES = 2  # at most this many before the climax: the payoff gets the rest (decision #184)
 CAMERAS = ("wide", "medium", "close")
+# picture pace (decision #184): "fast" everywhere by default; a story with meta.pacing="varied" holds pictures longer
+# in its middle (the narration carries it) and in the closing minute (moral/epilogue), and keeps the hook (first 2 min)
+# and the climax (from ~72% to the last minute) fast
+PACES = {"fast": {"lines": "1-3", "max_s": 10, "limit_ms": 12000},
+         "slow": {"lines": "1-4", "max_s": 15, "limit_ms": 17000}}  # fmt: skip
+HOOK_MS, CLIMAX_FROM, OUTRO_MS = 120_000, 0.72, 60_000
+
+
+def pace_of(start_ms: int, total_ms: int, pacing: str | None) -> str:
+    """The picture pace of a scene starting at `start_ms` in a story `total_ms` long."""
+    if pacing != "varied" or total_ms <= 0:
+        return "fast"
+    if start_ms >= total_ms - OUTRO_MS:
+        return "slow"
+    return "fast" if start_ms < HOOK_MS or start_ms >= CLIMAX_FROM * total_ms else "slow"
+
+
+def hero_room(start_ms: int, total_ms: int, left: int, early_used: int) -> int:
+    """Animated hero moments a scene may still use: scenes before the climax share only EARLY_HEROES."""
+    if total_ms > 0 and start_ms < CLIMAX_FROM * total_ms:
+        return max(0, min(left, EARLY_HEROES - early_used))
+    return max(0, left)
+
+
 STYLE = ("A frame of a 2D animated Hindi drama, in EXACTLY the art style of the reference pictures: hand-drawn "
          "digital illustration, soft dark outlines, cel shading with soft shadows, warm natural colours, a painted "
          "background. Cinematic 16:9 composition, the people full-bodied and natural in proportion to the room.")  # fmt: skip
@@ -47,7 +74,9 @@ TINT = (
 ENC = ("-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-r", str(FPS))
 
 
-def check_shots(d: dict, ids: list[str], slugs: set[str], ms: dict[str, int]) -> list[str]:
+def check_shots(
+    d: dict, ids: list[str], slugs: set[str], ms: dict[str, int], pace: str = "fast"
+) -> list[str]:
     shots = d.get("shots") if isinstance(d, dict) else None
     if not isinstance(shots, list) or not shots:
         return ['return {"shots": [...]}']
@@ -66,8 +95,9 @@ def check_shots(d: dict, ids: list[str], slugs: set[str], ms: dict[str, int]) ->
             errs.append(f"shots/{k}: needs a picture")
         if s.get("camera") not in CAMERAS:
             errs.append(f"shots/{k}: camera must be wide, medium or close")
-        if len(s["lines"]) > 1 and sum(ms.get(i, 0) for i in s["lines"]) > 12000:
-            errs.append(f"shots/{k}: too long (over 12 s) — split it")
+        limit = PACES[pace]["limit_ms"]
+        if len(s["lines"]) > 1 and sum(ms.get(i, 0) for i in s["lines"]) > limit:
+            errs.append(f"shots/{k}: too long (over {limit // 1000} s) — split it")
     if order != ids:
         errs.append("every line must be in exactly one shot, in the given order: " + ", ".join(ids))
     if sum(1 for s in shots if isinstance(s, dict) and s.get("hero")) > MAX_HEROES_PER_SCENE:
@@ -86,6 +116,132 @@ def with_looks(slugs: list[str], chars) -> list[str]:
     the look the story says, whichever slug speaks."""
     base = {s.split("_")[0] for s in slugs}
     return list(dict.fromkeys(slugs + [c for c in chars if c.split("_")[0] in base]))
+
+
+def outfit_of(slug: str, scene: int, outfits: list[dict]) -> dict | None:
+    """The special clothes (wedding, uniform, ...) this person wears in this scene, or None for their usual look."""
+    return next((o for o in outfits if o["char"] == slug.split("_")[0] and scene in o["scenes"]), None)
+
+
+def look_in(char, slug: str, scene: int, outfits: list[dict]) -> str:
+    """The character in words, with the usual clothes replaced by the scene's outfit when there is one."""
+    base, o = SP.appearance(char), outfit_of(slug, scene, outfits)
+    if not o:
+        return base
+    worn = f"wearing {o['look']}"
+    new, n = re.subn(r"wearing .*?(?=\. Personality|$)", lambda _: worn, base, count=1, flags=re.S)
+    return new if n else f"{base}; in this scene {worn}, not the usual clothes"
+
+
+def one_look(slugs: list[str], scene: int, outfits: list[dict]) -> list[str]:
+    """In an outfit scene a person has ONE look: drop their other slugs (vikram_ceo's suit at his own wedding)."""
+    out, seen = [], set()
+    for s in slugs:
+        if outfit_of(s, scene, outfits):
+            s = s.split("_")[0]
+            if s in seen:
+                continue
+            seen.add(s)
+        out.append(s)
+    return out
+
+
+def check_outfits(d: dict, chars: set[str], n: int) -> list[str]:
+    rows = d.get("outfits") if isinstance(d, dict) else None
+    if not isinstance(rows, list):
+        return ['return {"outfits": [...]} (an empty list when everyone keeps their usual clothes)']
+    errs, seen = [], set()
+    for k, o in enumerate(rows):
+        if not isinstance(o, dict) or o.get("char") not in chars or not str(o.get("look", "")).strip():
+            errs.append(f"outfits/{k}: needs a char from the list and a look")
+            continue
+        sc = o.get("scenes")
+        if not isinstance(sc, list) or not sc or any(not isinstance(x, int) or not 0 <= x < n for x in sc):
+            errs.append(f"outfits/{k}: scenes must be scene numbers 0-{n - 1}")
+            continue
+        for x in sc:
+            if (o["char"], x) in seen:
+                errs.append(f"outfits/{k}: {o['char']} already has an outfit in scene {x}")
+            seen.add((o["char"], x))
+    return errs
+
+
+def paint_outfits(db, st, chars) -> list[dict]:
+    """Paint the missing outfit references (the character's own art, in the new clothes); returns the outfits."""
+    from app.storystudio import pipeline as P
+
+    outfits = [dict(o) for o in (st.meta or {}).get("outfits") or []]
+    for o in outfits:
+        if o.get("key"):
+            continue
+        if (st.cost_usd or 0) + X.PICTURE_USD > st.budget_usd:
+            raise P.Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
+        c = chars[o["char"]]
+        img, cost = X.picture(
+            f"{STYLE} Character reference: ONE person, full body, standing, facing the viewer, on a plain flat light "
+            f"grey background. The same person as the reference picture — keep exactly that face, hair, skin, age and "
+            f"build — but now wearing {o['look']}. Nothing else in the picture. {NO_TEXT}",
+            [P._path(SP.art_of(c)["sprites"]["stand"]["raw"])],
+        )
+        P._record(st, "illustrate", cost or X.PICTURE_USD)
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "o.png"
+            f.write_bytes(img)
+            o["key"] = P._put(P._key(st, "outfits", f"{o['char']}-{X.new_id()}.png"), f)
+        _save(st, outfits=[dict(x) for x in outfits])
+        db.commit()
+    return outfits
+
+
+def plan_outfits(db, st, chars, scenes: list[dict]) -> list[dict]:
+    """Once per story, before any picture: who wears special clothes in which scenes (a bride, a groom, a uniform).
+    Without it every shot copies the everyday clothes of the cast art (decision #184)."""
+    from app.storystudio import pipeline as P
+
+    meta = st.meta or {}
+    if "outfits" not in meta and not meta.get("illustrated"):
+        base = {c for c in chars if "_" not in c and SP.art_of(chars[c]).get("sprites", {}).get("stand")}
+        used = {ln["speaker"].split("_")[0] for sc in scenes for ln in sc["lines"]}
+        used |= {c.split("_")[0] for sc in scenes for c in sc["cast"]}
+        who = sorted(base & used)
+        cast = "\n".join(f"- {c}: {SP.appearance(chars[c])}" for c in who)
+        text = "\n".join(
+            f"Scene {i}: " + " ".join(f"[{ln['speaker']}] {ln['text']}" for ln in sc["lines"])
+            for i, sc in enumerate(scenes)
+        )
+        d = P._llm(db, st, "illustrate", PR.story_outfits(st.title, cast, text), max_tokens=3000, temperature=0.3,
+                   validate=lambda d: check_outfits(d, set(who), len(scenes)))  # fmt: skip
+        _save(
+            st, outfits=[{"char": o["char"], "scenes": o["scenes"], "look": o["look"]} for o in d["outfits"]]
+        )
+        db.commit()
+    return paint_outfits(db, st, chars)
+
+
+def shot_people(s: dict, scene: int, chars, outfits: list[dict]) -> tuple[list[Path], dict, dict]:
+    """Reference pictures, names and looks of a shot's characters, in the order of s["characters"]. A flashback keeps
+    the usual art: its own words say what they wore then."""
+    from app.storystudio import pipeline as P
+
+    worn = [] if s.get("flashback") else outfits
+    s["characters"] = [c for c in one_look(s["characters"], scene, worn) if c in chars]
+    refs = []
+    for c in s["characters"]:
+        o = outfit_of(c, scene, worn)
+        stand = SP.art_of(chars[c]).get("sprites", {}).get("stand")
+        if o and o.get("key"):
+            refs.append(P._path(o["key"]))
+        elif stand:
+            refs.append(P._path(stand["raw"]))
+    return (refs, {c: chars[c].name for c in s["characters"]},
+            {c: look_in(chars[c], c, scene, worn) for c in s["characters"]})  # fmt: skip
+
+
+GENTLE = " A calm, warm, family-friendly everyday scene; everyone fully dressed, safe and comfortable."
+
+
+def _filtered(e: Exception) -> bool:
+    return isinstance(e, LLMError) and "filtered" in str(e)
 
 
 FILL = " Fill the WHOLE frame edge to edge with the scene: no border, frame, mat or blank margin around it."
@@ -193,6 +349,15 @@ def render(db, st) -> str:
     cache = dict((st.meta or {}).get("illustrated") or {})
     heroes_left = MAX_HEROES - sum(1 for sc in cache.values() for s in sc.get("shots", []) if s.get("hero"))
     out_keys = []
+    at = P.scene_starts(st, [r.scene_json for r in rows]) if rows else []
+    total = (at[-1] + rows[-1].scene_json["duration_ms"]) if rows else 0
+    pacing = (st.meta or {}).get("pacing")
+    early_used = sum(1 for k, sc in cache.items() for s in sc.get("shots", []) if s.get("hero")
+                     and int(k) < len(at) and at[int(k)] < CLIMAX_FROM * total)  # fmt: skip
+    outfits = plan_outfits(db, st, chars, [
+        {"cast": [c["char"] for c in r.scene_json.get("cast", [])],
+         "lines": [{"speaker": lines[e["line"]].speaker, "text": lines[e["line"]].text}
+                   for e in r.scene_json["timeline"] if e.get("line") in lines]} for r in rows])  # fmt: skip
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
         for row in rows:
@@ -206,24 +371,31 @@ def render(db, st) -> str:
             place = backdrops.describe(loc) if loc else str((sc.get("location") or {}).get("asset", ""))
             in_scene = list(dict.fromkeys([c["char"] for c in sc.get("cast", [])] +
                                           [lines[k].speaker for k in ids if lines[k].speaker in chars]))  # fmt: skip
-            in_scene = with_looks(in_scene, chars)
+            in_scene = one_look(with_looks(in_scene, chars), i, outfits)
             entry = dict(cache.get(sid) or {})
+            pace = pace_of(at[i] if i < len(at) else 0, total, pacing)
+            room = hero_room(at[i] if i < len(at) else 0, total, heroes_left, early_used)
             if entry.get("ids") != ids:
                 cast_txt = "\n".join(
-                    f"- {s}: {chars[s].name} — {SP.appearance(chars[s])}" for s in in_scene if s in chars
+                    f"- {s}: {chars[s].name} — {look_in(chars[s], s, i, outfits)}"
+                    for s in in_scene
+                    if s in chars
                 )
                 text = "\n".join(
                     f"{k} [{lines[k].speaker}, {ms[k] / 1000:.1f}s] {lines[k].text}" for k in ids
                 )
                 d = P._llm(db, st, "illustrate",
-                           PR.illustrated_shots(st.title, place, cast_txt, text, min(MAX_HEROES_PER_SCENE, heroes_left)),
+                           PR.illustrated_shots(st.title, place, cast_txt, text, min(MAX_HEROES_PER_SCENE, room),
+                                                PACES[pace]),
                            max_tokens=6000, temperature=0.5,
-                           validate=lambda d, ids=ids, ms=ms, sl=set(in_scene): check_shots(d, ids, sl, ms))  # fmt: skip
+                           validate=lambda d, ids=ids, ms=ms, sl=set(in_scene), pc=pace: check_shots(d, ids, sl, ms, pc))  # fmt: skip
                 shots = d["shots"]
                 for s in shots:
-                    if s.get("hero") and heroes_left <= 0:
+                    if s.get("hero") and room <= 0:
                         s["hero"] = False
-                    heroes_left -= 1 if s.get("hero") else 0
+                    if s.get("hero"):
+                        room, heroes_left = room - 1, heroes_left - 1
+                        early_used += 1 if total > 0 and at[i] < CLIMAX_FROM * total else 0
                 entry = {"ids": ids, "shots": shots}
                 cache[sid] = entry
                 _save(st, illustrated=dict(cache))
@@ -243,25 +415,53 @@ def render(db, st) -> str:
                         "today"
                     ):  # the narrator's present-day aside: modern strangers, not the story's set
                         s["characters"] = []
-                    refs = [P._path(SP.art_of(chars[c])["sprites"]["stand"]["raw"]) for c in s["characters"]
-                            if c in chars and SP.art_of(chars[c]).get("sprites", {}).get("stand")]  # fmt: skip
+                    refs, names, looks = shot_people(s, i, chars, outfits)
                     own_set = set_key and not s.get("today")
                     if own_set:
                         refs.append(P._path(set_key))
-                    names = {c: chars[c].name for c in s["characters"] if c in chars}
-                    looks = {c: SP.appearance(chars[c]) for c in names}
-                    s["characters"] = [c for c in s["characters"] if c in names]
                     prompt = picture_prompt(s, names, looks, place, bool(own_set))
-                    img, cost = X.picture(prompt, refs)
-                    P._record(st, "illustrate", cost or X.PICTURE_USD)
-                    if boxed(img):  # drawn as a framed picture on a blank page: one more try, told to fill
-                        img, cost = X.picture(prompt + FILL, refs)
+                    img = None
+                    try:
+                        img, cost = X.picture(prompt, refs)
+                    except LLMError as e:
+                        # the image filter sometimes refuses a harmless picture (seen on "draw her as she was
+                        # then" flashbacks): one gentler try without the flashback rule, then the shot before
+                        if not _filtered(e):
+                            raise
+                        log.warning(
+                            "story %s scene %s shot %s: picture refused, retrying gently", st.id, i, k
+                        )
+                        try:
+                            img, cost = X.picture(
+                                picture_prompt({**s, "flashback": False}, names, looks, place, bool(own_set))
+                                + GENTLE,
+                                refs,
+                            )
+                        except LLMError as e2:
+                            if not _filtered(e2):
+                                raise
+                            prev = next((x["key"] for x in reversed(shots[:k]) if x.get("key")), None)
+                            if prev is None:
+                                raise
+                            log.warning(
+                                "story %s scene %s shot %s: refused twice, holding the shot before",
+                                st.id,
+                                i,
+                                k,
+                            )
+                            s["key"], s["reused"] = prev, True
+                    if img is not None:
                         P._record(st, "illustrate", cost or X.PICTURE_USD)
-                    f = work / f"s{i}-{k}.jpg"
-                    f.write_bytes(to_frame(img))
-                    s["key"] = P._put(
-                        P._key(st, f"scene{i + 1:02d}", "shots", f"{k:02d}-{X.new_id()}.jpg"), f
-                    )
+                        if boxed(
+                            img
+                        ):  # drawn as a framed picture on a blank page: one more try, told to fill
+                            img, cost = X.picture(prompt + FILL, refs)
+                            P._record(st, "illustrate", cost or X.PICTURE_USD)
+                        f = work / f"s{i}-{k}.jpg"
+                        f.write_bytes(to_frame(img))
+                        s["key"] = P._put(
+                            P._key(st, f"scene{i + 1:02d}", "shots", f"{k:02d}-{X.new_id()}.jpg"), f
+                        )
                     _save(st, illustrated=dict(cache))
                     db.commit()
                 if s.get("hero") and not s.get("clip"):

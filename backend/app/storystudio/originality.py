@@ -45,6 +45,15 @@ FORMATS = {
         "common": {"village", "family", "winter", "summer", "years", "ago", "old", "times", "people", "life",
                    "lived", "how", "without", "100", "1920", "zamana"},
     },
+    "family_justice": {
+        "label": "Emotional injustice & family betrayal (wronged mother/father/orphan/maid, justice at the end)",
+        "allows": [],  # NOT a secret-owner reveal: that is hidden_identity's job
+        "rotation": {"sub_type": 2, "victim": 3, "wrongdoers": 2, "setting": 2, "turning_point": 4, "ending_type": 3},
+        "skip_rotation": ["premise_type", "twist_type"],
+        "fields": ("sub_type", "victim", "wrongdoers", "setting", "turning_point"),
+        "common": {"mother", "father", "son", "daughter", "family", "poor", "old", "insult", "insulted", "humiliated",
+                   "humiliate", "betray", "betrayed", "justice", "house", "home", "truth", "everyone", "shocked"},
+    },
 }  # fmt: skip
 DEFAULT_FORMAT = "hidden_identity"
 
