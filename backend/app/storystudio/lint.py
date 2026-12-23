@@ -3,6 +3,7 @@ picture is paid for. Times are estimated from the word count (measured on delive
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import unicodedata
@@ -31,7 +32,62 @@ DEFAULTS: dict = {
         "किसी को नहीं पता था", "किसी को पता नहीं था", "पूरी दुनिया हिलने वाली", "असली कहानी तो अब शुरू",
         "पैरों तले ज़मीन खिसक", "सबके होश उड़",
     ],
+    # ---- channel strategy (decision #189), editable in Story settings
+    "story.format_mix": {"first_person_mystery": 65, "devotional_katha": 25, "dialogue_drama": 10, "case_study": 0},
+    "story.default_format": "first_person_mystery",
+    "story.mix_window": 20,  # the last N episodes the mix is measured on
+    "story.lengths": {"devotional_katha": [720, 1080, 1500]},
+    "story.default_length": {"devotional_katha": 1080},
+    "story.picture_pace_reference_s": 840,  # longer episodes space their new pictures out, to stay in the $10 budget
+    "story.festivals": [],  # [{"name": "दिवाली", "date": "2027-10-29"}]
+    "story.festival_lead_days": [14, 21],  # a devotional episode goes out 2-3 weeks before the festival
+    "story.competitor_titles": [],  # premise research: titles of other channels' videos, never to be copied
+    "story.competitor_threshold": 0.6,
+    "story.made_for_kids": {"first_person_mystery": False},  # the publish kit's audience setting, per format
+    # ---- village mystery: the ending must turn fear into grief, guilt or kindness; no gore, possession, harm to children
+    "story.lint.ending_share": 0.15,
+    "story.lint.fear_words": [
+        "डर", "भूत", "चुड़ैल", "साया", "साये", "चीख", "सिहर", "काँप", "कांप", "ख़ौफ़", "दहशत", "भयानक", "भय",
+        "रोंगटे", "परछाई", "सन्नाटा", "आहट", "प्रेत", "आत्मा",
+    ],
+    "story.lint.feeling_words": [
+        "रोया", "रोई", "रोए", "रोने", "रोते", "रो पड़", "आँसू", "आंसू", "यादें", "याद आ", "याद कर", "याद में", "दुख", "दुःख", "ग़म", "शोक", "बिछड़",
+        "अकेल", "माफ़", "क्षमा", "शर्मिंद", "शर्म आ", "शर्म से", "पछता", "ग़लती", "गलती", "अफ़सोस", "प्यार", "ममता", "गले लगा", "सहारा",
+        "मदद", "दया", "करुणा", "आशीर्वाद", "सुकून", "चैन", "शांति मिल", "श्रद्धांजलि", "मुस्कुरा", "मुस्कान", "धन्यवाद",
+        "शुक्रिया", "अपनापन",
+    ],
+    "story.lint.blocked": [
+        "ख़ून से लथपथ", "खून की धार", "ख़ून बह", "ख़ून टपक", "लहूलुहान", "कटा हुआ सिर", "कटा सिर", "सिर धड़ से",
+        "आँखें निकाल", "अंतड़ि", "लाश के टुकड़े", "भूत सवार", "आत्मा सवार", "प्रेत सवार", "चुड़ैल सवार",
+        "शरीर में घुस", "बदन में घुस", "आत्मा घुस", "भूत उतार", "बच्चे को मार", "बच्ची को मार", "बच्चे को पीट",
+        "बच्ची को पीट", "बच्चे का गला", "बच्ची का गला", "बच्चे को जला", "बच्ची को जला", "बच्चे को डुबो",
+        "बच्ची को डुबो", "बच्चे को फेंक", "बच्ची को फेंक",
+    ],
+    "story.picture.blocked": [
+        "blood", "bloody", "bleeding", "gore", "gory", "corpse", "dead body", "severed", "wound", "injured",
+        "possessed", "possession by", "demon", "exorcis", "noose", "hanged", "skeleton", "skull", "strangl",
+        "beaten", "slapping", "stabb",
+    ],
+    # ---- devotional katha: real saints only as folk tradition told as legend; never compare faiths or sects
+    "story.katha.saints": [
+        "kabir", "tulsidas", "surdas", "mirabai", "meerabai", "meera bai", "raidas", "ravidas", "tukaram", "namdev", "dnyaneshwar",
+        "gyaneshwar", "chaitanya", "narsinh mehta", "narsi mehta", "eknath", "ramananda", "vallabhacharya",
+        "shankaracharya", "ramakrishna", "vivekananda", "sai baba", "guru nanak", "bulleh shah", "nizamuddin",
+        "samarth ramdas", "jalaram", "कबीर", "तुलसीदास", "सूरदास", "मीराबाई", "मीरा बाई", "रैदास", "रविदास", "तुकाराम", "नामदेव",
+        "ज्ञानेश्वर", "चैतन्य", "नरसी मेहता", "नरसिंह मेहता", "एकनाथ", "रामानंद", "वल्लभाचार्य", "शंकराचार्य",
+        "रामकृष्ण", "विवेकानंद", "साईं बाबा", "गुरु नानक", "बुल्ले शाह", "निज़ामुद्दीन", "समर्थ रामदास", "जलाराम",
+    ],
+    "story.katha.legend_marks": ["कहते हैं", "मान्यता है", "लोककथा", "लोक कथा", "किंवदंती", "बताते हैं", "सुनते हैं",
+                                 "लोग कहते", "कथा है"],
+    "story.katha.compare": [
+        "दूसरे धर्म", "दूसरा धर्म", "दूसरी जाति", "दूसरे पंथ", "दूसरे संप्रदाय", "असली भगवान", "झूठा भगवान",
+        "झूठे भगवान", "सच्चा धर्म", "झूठा धर्म", "से बड़ा भगवान", "से बड़े भगवान", "से बड़ी देवी", "से बड़ा देवता",
+        "से बड़ा धर्म", "से ऊँचा धर्म", "उनके भगवान", "उनका भगवान", "हमारा धर्म बड़ा",
+    ],
 }  # fmt: skip
+EDITABLE = ("story.format_mix", "story.default_format", "story.mix_window", "story.lengths", "story.default_length",
+            "story.festivals", "story.festival_lead_days", "story.competitor_titles", "story.competitor_threshold",
+            "story.made_for_kids", "story.picture_pace_reference_s")  # fmt: skip
 
 
 def settings(channel: str = "story") -> dict:
@@ -40,6 +96,24 @@ def settings(channel: str = "story") -> dict:
         with st.open(key) as f:
             return {**DEFAULTS, **json.load(f)}
     return dict(DEFAULTS)
+
+
+def save_settings(changes: dict, channel: str = "story") -> dict:
+    """Store new values for editable settings (each must keep its default's type) → all settings."""
+    bad = [k for k in changes if k not in EDITABLE]
+    if bad:
+        raise ValueError(f"not an editable setting: {', '.join(bad)}")
+    for k, v in changes.items():
+        want = type(DEFAULTS[k])
+        if not (isinstance(v, want) or (want is float and isinstance(v, int) and not isinstance(v, bool))):
+            raise ValueError(f"{k} must be {want.__name__}")
+    st, key = get_storage(), SETTINGS_KEY.format(channel=channel)
+    old = {}
+    if st.exists(key):
+        with st.open(key) as f:
+            old = json.load(f)
+    st.put_stream(key, io.BytesIO(json.dumps({**old, **changes}, ensure_ascii=False, indent=1).encode()))
+    return settings(channel)
 
 
 def norm(text: str) -> str:
@@ -132,6 +206,73 @@ def _beats(ls: list[dict], beats: list[dict], cfg: dict) -> list[dict]:
     return out
 
 
+def hits(text: str, words: list[str]) -> int:
+    """How many words of the text start with one of the stems (a stem with a space is matched as a phrase)."""
+    t = norm(text)
+    toks, stems = t.split(), [norm(w) for w in words if norm(w)]
+    return sum(1 for w in toks if any(" " not in s and w.startswith(s) for s in stems)) + sum(
+        t.count(s) for s in stems if " " in s
+    )
+
+
+def phrases(ls: list[dict], words: list[str]) -> list[tuple[dict, str]]:
+    """Lines containing one of the phrases, with the phrase."""
+    out = []
+    for x in ls:
+        t = f" {norm(x['text'])} "
+        p = next((w for w in words if norm(w) and f" {norm(w)}" in t), None)
+        if p:
+            out.append((x, p))
+    return out
+
+
+def _blocked(ls: list[dict], words: list[str], check_: str, why: str) -> list[dict]:
+    found = phrases(ls, words)
+    if not found:
+        return []
+    return [_issue("fail", check_, f"{why}: " + "; ".join(f"“{p}” in “{x['text'][:50]}”" for x, p in found[:4]),
+                   [x["key"] for x, _ in found], [x["scene"] for x, _ in found])]  # fmt: skip
+
+
+def ending_feeling(ls: list[dict], cfg: dict) -> tuple[int, int, list[dict]]:
+    """Fear and feeling words in the last part of the script (by time) → (fear, feeling, those lines)."""
+    total = ls[-1]["end"]
+    tail = [x for x in ls if x["end"] >= total * (1 - cfg["story.lint.ending_share"])] or ls[-1:]
+    text = " ".join(x["text"] for x in tail)
+    return hits(text, cfg["story.lint.fear_words"]), hits(text, cfg["story.lint.feeling_words"]), tail
+
+
+def _mystery_safety(ls: list[dict], cfg: dict) -> list[dict]:
+    out = _blocked(ls, cfg["story.lint.blocked"], "not_allowed", "gore, possession or harm to a child")
+    fear, feeling, tail = ending_feeling(ls, cfg)
+    if feeling == 0 or fear > feeling:
+        out.append(_issue("fail", "ending_horror",
+                          f"the ending stays fearful ({fear} fear words, {feeling} of grief, guilt or kindness in the "
+                          "last part): turn the fear into grief, guilt or kindness",
+                          [x["key"] for x in tail][-3:], [tail[-1]["scene"]]))  # fmt: skip
+    return out
+
+
+def _katha(ls: list[dict], sp: dict, plot: dict, cfg: dict) -> list[dict]:
+    out = _blocked(ls, cfg["story.katha.compare"], "compares_faiths", "never compare faiths, sects or gods")
+    words = [norm(w) for w in plot.get("opening_words") or [] if norm(w)]
+    first = norm(" ".join(x["text"] for x in ls if x["scene"] == 0))
+    last = norm(" ".join(x["text"] for x in ls if x["scene"] == ls[-1]["scene"]))
+    if words and not any(w in first for w in words):
+        out.append(_issue("fail", "opening", "the opening never says its contradiction (" + ", ".join(words) + ")",
+                          [ls[0]["key"]], [0]))  # fmt: skip
+    if words and not any(w in last for w in words):
+        out.append(_issue("fail", "ending", "the payoff never answers the opening (" + ", ".join(words) + ")",
+                          (), [ls[-1]["scene"]]))  # fmt: skip
+    src = plot.get("source") or {}
+    if src.get("type") == "folk_tradition" or plot.get("historical_figure"):
+        early = [x for x in ls if x["scene"] <= 1]
+        if not phrases(early, cfg["story.katha.legend_marks"]):
+            out.append(_issue("fail", "legend", "a folk tradition (or a real saint's story) must be told as a legend "
+                              "near the start: “कहते हैं…”, “मान्यता है…”", (), [0]))  # fmt: skip
+    return out
+
+
 def check(sp: dict, outline: dict, fmt: str, voices: dict[str, str], cfg: dict) -> list[dict]:
     """All deterministic checks → issues, worst first. `voices`: character slug → speaker."""
     ls = rows(sp)
@@ -185,4 +326,7 @@ def check(sp: dict, outline: dict, fmt: str, voices: dict[str, str], cfg: dict) 
         lo, hi = cfg["story.lint.turn"]
         if hit and not lo - 0.03 <= hit["t"] / total <= hi + 0.03:
             out.append(_issue("fail", "turn", f"the turn comes at {hit['t'] / total:.0%} (should be {lo:.0%}–{hi:.0%})", [hit["key"]]))  # fmt: skip
+        out += _mystery_safety(ls, cfg)
+    if fmt == "devotional_katha":
+        out += _katha(ls, sp, plot, cfg)
     return sorted(out, key=lambda x: x["level"] != "fail")

@@ -102,7 +102,12 @@ export function PublishBody({ st }: { st: Story }) {
               <CopyButton
                 text={
                   dirty
-                    ? [d, pub.chapters_text && `⏱️ Chapters\n${pub.chapters_text}`, pub.hashtags.join(" ")]
+                    ? [
+                        d,
+                        pub.source,
+                        pub.chapters_text && `⏱️ Chapters\n${pub.chapters_text}`,
+                        pub.hashtags.join(" "),
+                      ]
                         .filter(Boolean)
                         .join("\n\n")
                     : pub.full_description
@@ -118,6 +123,13 @@ export function PublishBody({ st }: { st: Story }) {
             className={area}
             aria-label="Description"
           />
+          {pub.source && <p className="rounded-lg bg-surface-2 p-3 text-xs text-muted">{pub.source}</p>}
+          {pub.made_for_kids != null && (
+            <p className="text-sm">
+              Audience in YouTube Studio:{" "}
+              <b>{pub.made_for_kids ? "Yes, it's made for kids" : "No, it's not made for kids"}</b>
+            </p>
+          )}
           {pub.chapters_text && (
             <pre className="whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-xs text-muted">
               ⏱️ Chapters{"\n"}
@@ -126,7 +138,10 @@ export function PublishBody({ st }: { st: Story }) {
               {pub.hashtags.join(" ")}
             </pre>
           )}
-          <p className="text-xs text-muted">Chapters and hashtags are added under your text when you copy.</p>
+          <p className="text-xs text-muted">
+            {pub.source ? "The source, chapters" : "Chapters"} and hashtags are added under your text when you
+            copy.
+          </p>
           <div className="flex items-center gap-2">
             <h3 className="font-medium">Tags</h3>
             <span className="font-mono text-xs text-muted">{tg.length}/500</span>

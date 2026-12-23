@@ -397,7 +397,7 @@ def test_narrator_voice_and_story_format_api(api, fake):
     lib = api.get("/api/story/library").json()
     assert (
         lib["narrator"]["speaker"] == "shubh_hi_stories_dramatic"
-        and lib["default_format"] == "dialogue_drama"
+        and lib["default_format"] == "first_person_mystery"  # the channel mix (decision #189)
     )
     r = api.put("/api/story/narrator", json={"voice": {"model": "bulbul:v3", "speaker": "aditya"}})
     assert r.status_code == 200
@@ -412,7 +412,7 @@ def test_narrator_voice_and_story_format_api(api, fake):
     bad = {"slug": "narrator", "name": "N", "traits": dict(library.STARTER_CAST[0][2])}
     assert api.put("/api/story/characters", json=bad).status_code == 422
     st = api.post("/api/story/stories", json={"target_s": 30}).json()
-    assert st["format"] == "dialogue_drama"
+    assert st["format"] == "first_person_mystery"
     assert api.post("/api/story/stories", json={"target_s": 30, "format": "soap"}).status_code == 422
     r = api.patch(f"/api/story/stories/{st['id']}", json={"target_s": 30, "format": "family"})
     assert r.json()["format"] == "family"

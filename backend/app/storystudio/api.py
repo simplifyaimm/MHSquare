@@ -10,6 +10,7 @@ import mimetypes
 import re
 import time
 import uuid
+from datetime import date
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -24,7 +25,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_user
 from app.llm.tts import TtsError, VoiceRef, sarvam
 from app.services.storage import get_storage
-from app.storystudio import casting, library, originality, plot, scene_check
+from app.storystudio import casting, library, lint, originality, plot, scene_check, strategy
 from app.storystudio import pipeline as P
 from app.storystudio.models import STAGES, Story, StoryCharacter, StoryLine, StoryLocation, StoryScene
 
@@ -112,6 +113,9 @@ def _loc_out(loc: StoryLocation) -> dict:
 @router.get("/library")
 def library_view(db: Session = Depends(get_db)):
     sch = scene_check.schema("scene")
+    cfg = lint.settings("story")
+    plan = strategy.mix_status(db, "story", cfg, originality.FORMATS)
+    picker = [k for k in plan["mix"] if k in originality.FORMATS] or list(originality.FORMATS)
     return {
         "characters": [_char_out(c) for c in P.cast_of(db, "story")],
         "locations": [_loc_out(loc) for loc in P.locations_of(db, "story")],
@@ -121,9 +125,65 @@ def library_view(db: Session = Depends(get_db)):
         "templates": sch.get("x-location-templates", []),
         "character_schema": scene_check.schema("character"),
         "narrator": casting.narrator_voice("story"),
-        "formats": {k: f["label"] for k, f in originality.FORMATS.items()},
-        "default_format": originality.DEFAULT_FORMAT,
+        "formats": {
+            k: originality.FORMATS[k]["label"] for k in picker
+        },  # the channel's format mix (decision #189)
+        "default_format": plan["default"],
+        "format_plan": plan,
+        "lengths": {k: cfg["story.lengths"].get(k) for k in picker if cfg["story.lengths"].get(k)},
+        "default_length": {k: v for k, v in cfg["story.default_length"].items() if k in picker},
     }
+
+
+# ------------------------------------------------------------------ channel settings (decision #189)
+
+
+def _settings_out() -> dict:
+    cfg = lint.settings("story")
+    return {"values": {k: cfg[k] for k in lint.EDITABLE},
+            "labels": {**{k: f["label"] for k, f in originality.FORMATS.items()}, **strategy.LABELS}}  # fmt: skip
+
+
+class SettingsBody(BaseModel):
+    values: dict
+
+
+@router.get("/settings")
+def get_story_settings():
+    return _settings_out()
+
+
+@router.put("/settings")
+def put_story_settings(body: SettingsBody):
+    v = body.values
+    mix = v.get("story.format_mix")
+    if mix is not None:
+        known = set(originality.FORMATS) | set(strategy.LABELS)
+        if not isinstance(mix, dict) or any(
+            k not in known or not isinstance(n, int | float) or n < 0 for k, n in mix.items()
+        ):
+            raise HTTPException(422, "format mix: known formats with a share of 0 or more")
+        if not sum(n for k, n in mix.items() if k in originality.FORMATS):
+            raise HTTPException(422, "format mix: at least one format needs a share above 0")
+    if "story.default_format" in v and v["story.default_format"] not in originality.FORMATS:
+        raise HTTPException(422, "unknown default format")
+    for f in v.get("story.festivals") or []:
+        try:
+            ok = bool(str(f["name"]).strip()) and bool(date.fromisoformat(str(f["date"])))
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise HTTPException(422, "each festival needs a name and a date (YYYY-MM-DD)")
+    titles = v.get("story.competitor_titles")
+    if titles is not None:
+        if not isinstance(titles, list) or len(titles) > 2000:
+            raise HTTPException(422, "competitor titles: a list of at most 2000 titles")
+        v["story.competitor_titles"] = [str(t).strip()[:300] for t in titles if str(t).strip()]
+    try:
+        lint.save_settings(v, "story")
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return _settings_out()
 
 
 @router.get("/engine2d.js")
@@ -304,7 +364,7 @@ class StoryBody(BaseModel):
     target_s: int = Field(720, ge=20, le=3600)
     brief: str = Field("", max_length=2000)
     budget_usd: float = Field(4.0, gt=0, le=50)
-    format: str | None = None  # originality.FORMATS; new stories default to originality.DEFAULT_FORMAT
+    format: str | None = None  # originality.FORMATS; new stories default to the setting story.default_format
 
 
 def _format(v: str | None) -> str | None:
@@ -356,6 +416,7 @@ def _publish_out(st: Story) -> dict | None:
         return None
     name = _safe(st.title)
     return {k: pub.get(k) for k in ("titles", "title", "description", "chapters_text", "tags", "hashtags", "thumb",
+                                    "made_for_kids", "source",
                                     "check")} | {  # fmt: skip
         "full_description": PB.full_description(pub),
         "thumbs": [{**{k: t.get(k) for k in ("idea", "headline", "sub", "source", "layout")}, "url": url(t["key"]),
@@ -381,7 +442,8 @@ def list_stories(db: Session = Depends(get_db)):
 def create_story(body: StoryBody, db: Session = Depends(get_db)):
     st = Story(channel="story", title=body.title, target_s=body.target_s, brief=body.brief,
                budget_usd=body.budget_usd, stages=P.initial_stages(),
-               meta={"format": _format(body.format) or originality.DEFAULT_FORMAT, "art_style": P.ART_STYLE})  # fmt: skip
+               meta={"format": _format(body.format) or lint.settings("story")["story.default_format"],
+                     "art_style": P.ART_STYLE})  # fmt: skip
     db.add(st)
     db.commit()
     return _story_out(db, st)

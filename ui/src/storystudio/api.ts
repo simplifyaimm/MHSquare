@@ -55,6 +55,54 @@ export type StoryCharacter = {
 export type StoryLocation = { id: string; slug: string; name: string; template: string; params: object };
 
 type SchemaProp = { enum?: string[]; properties?: Record<string, SchemaProp>; items?: SchemaProp };
+
+/** The channel's format mix and festival calendar (decision #189). */
+export type FestivalAlert = {
+  name: string;
+  date: string;
+  from: string;
+  to: string;
+  status: "soon" | "due" | "late" | "later";
+  planned: boolean;
+};
+export type FormatPlan = {
+  mix: Record<string, number>;
+  counts: Record<string, number>;
+  window: number;
+  suggested: string;
+  why: string;
+  default: string;
+  warnings: Record<string, string>;
+  festivals: FestivalAlert[];
+};
+export type StorySettings = {
+  values: {
+    "story.format_mix": Record<string, number>;
+    "story.default_format": string;
+    "story.festivals": { name: string; date: string }[];
+    "story.festival_lead_days": number[];
+    "story.competitor_titles": string[];
+    [k: string]: unknown;
+  };
+  labels: Record<string, string>;
+};
+
+export function useStorySettings() {
+  return useQuery({ queryKey: ["story", "settings"], queryFn: () => api<StorySettings>("/story/settings") });
+}
+
+export function useSaveStorySettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (values: Partial<StorySettings["values"]>) =>
+      api<StorySettings>("/story/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ values }),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["story"] }),
+  });
+}
 export type Library = {
   characters: StoryCharacter[];
   locations: StoryLocation[];
@@ -65,6 +113,9 @@ export type Library = {
   narrator?: Voice;
   formats?: Record<string, string>;
   default_format?: string;
+  format_plan?: FormatPlan;
+  lengths?: Record<string, number[]>;
+  default_length?: Record<string, number>;
   character_schema: {
     properties: Record<string, SchemaProp>;
     "x-palette": {
@@ -161,6 +212,8 @@ export type Publish = {
   thumb: number | null;
   check: PublishCheck | null;
   full_description: string;
+  made_for_kids?: boolean | null; // YouTube audience, set per format (a village mystery: not made for kids)
+  source?: string | null; // a devotional katha's source, already in the full description
   thumbs: { idea: string; headline: string; sub: string; source: string; url: string; download: string }[];
   shorts: {
     n: number;

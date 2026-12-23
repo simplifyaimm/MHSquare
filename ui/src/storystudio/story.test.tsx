@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -102,4 +102,59 @@ it("the publish pack shows scored titles, the mobile cut, thumbnails and Shorts;
       ),
     ).toBe(true),
   );
+});
+
+it("suggests the next format from the channel mix, warns against it and flags festivals (decision #189)", async () => {
+  const plan = {
+    mix: { first_person_mystery: 65, devotional_katha: 25, dialogue_drama: 10 },
+    counts: { first_person_mystery: 6 },
+    window: 6,
+    suggested: "devotional_katha",
+    why: "the most behind its share of the mix",
+    default: "first_person_mystery",
+    warnings: { first_person_mystery: "would make 7 of the last 7 episodes (100%); the mix says 65%" },
+    festivals: [
+      {
+        name: "दिवाली",
+        date: "2027-10-29",
+        from: "2027-10-08",
+        to: "2027-10-15",
+        status: "due",
+        planned: false,
+      },
+      {
+        name: "होली",
+        date: "2028-03-11",
+        from: "2028-02-19",
+        to: "2028-02-26",
+        status: "later",
+        planned: false,
+      },
+    ],
+  };
+  mockApi({
+    "/story/library": {
+      ...emptyLib,
+      formats: {
+        first_person_mystery: "Village mystery (a man remembers)",
+        devotional_katha: "Devotional katha (a devotee tested)",
+        dialogue_drama: "Dialogue drama (a wrong)",
+      },
+      default_format: "first_person_mystery",
+      format_plan: plan,
+      lengths: { devotional_katha: [720, 1080, 1500] },
+      default_length: { devotional_katha: 1080 },
+    },
+    "/story/stories": [],
+  });
+  renderAt("/stories", "/stories", <StoriesHomePage />);
+  expect(await screen.findByText(/Suggested next:/)).toBeInTheDocument();
+  expect(screen.getByText(/would make 7 of the last 7/)).toBeInTheDocument();
+  expect(screen.getByText(/दिवाली on 2027-10-29/)).toBeInTheDocument();
+  expect(screen.queryByText(/होली/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /use it/i }));
+  expect(screen.getByLabelText("Format")).toHaveValue("devotional_katha");
+  expect(screen.getByLabelText("Length")).toHaveValue("1080");
+  expect(screen.getByRole("option", { name: "25 min episode" })).toBeInTheDocument();
+  expect(screen.queryByText(/would make 7/)).not.toBeInTheDocument();
 });

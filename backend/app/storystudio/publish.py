@@ -110,6 +110,8 @@ def chapters_text(chapters: list[dict], tl: list[dict]) -> str:
 
 def full_description(pub: dict) -> str:
     parts = [pub.get("description", "").strip()]
+    if pub.get("source"):  # the devotional katha's source (decision #189)
+        parts.append(pub["source"])
     if pub.get("chapters_text"):
         parts.append("⏱️ Chapters\n" + pub["chapters_text"])
     if pub.get("hashtags"):
@@ -147,29 +149,36 @@ ART_LAYOUT = {
                 "{words} 45% of the frame is plain dark background, because words go there. ",
     "before_after": "COMPOSITION (overrides the rest): a SPLIT picture of the SAME person: the left half humiliated and "
                     "alone in cold light, the right half standing tall and respected in warm light. ",
+    "fear_object": "COMPOSITION (overrides the rest): ONE child's frightened face, big and lit, on the {face} side, "
+                   "eyes wide, looking at the story's central object, which is large and clearly drawn beside the face "
+                   "in lamplight; the {words} 45% of the frame is plain dark background, because words go there. ",
 }  # fmt: skip
 
 
-def art_prompt(t: dict, who: str) -> str:
+def art_prompt(t: dict, who: str, guard: str = "") -> str:
     words = "right" if t.get("sub_side") == "right" else "left"
     layout = ART_LAYOUT.get(t.get("layout", ""), "").format(
         words=words, face="left" if words == "right" else "right"
     )
-    return layout + (
-        "YouTube thumbnail ART for a Hindi drama channel, 16:9, high click-through. Redraw these cartoon "
-        "characters as a polished cinematic illustration (premium animated-film poster look, semi-realistic, rich "
-        f"detail), keeping each one's identity from the references: {who}. Picture: {t.get('art', '')}. "
-        "Composition: max two characters, BIG, faces large, sharp and lit, with strong readable emotions; they fill "
-        "the lower 70% of the frame; the top 28% is simpler, darker background (a title banner goes there). "
-        "Every character's FACE is fully visible, front or three-quarter view, lit and detailed — never a "
-        "silhouette, never a dark or shadowed featureless figure, never seen from behind. "
-        "Lighting: warm golden glow, bokeh lights, strong rim light separating the characters from the background, "
-        "high contrast, saturated colours. Indian setting. Every body normal and intact: each person has exactly two arms and two hands. "
-        "Each character keeps EXACTLY their reference look: clean-shaven stays clean-shaven (never add a beard), "
-        "a moustache stays a moustache only, glasses stay, same outfit type and colours, same age. "
-        "No physical aggression: nobody pushes, hits, grabs or lunges at anyone, especially not the elderly — "
-        "insults show through faces and pointing only. "
-        "No text, no letters, no logos, no watermark."
+    return (
+        layout
+        + (
+            "YouTube thumbnail ART for a Hindi drama channel, 16:9, high click-through. Redraw these cartoon "
+            "characters as a polished cinematic illustration (premium animated-film poster look, semi-realistic, rich "
+            f"detail), keeping each one's identity from the references: {who}. Picture: {t.get('art', '')}. "
+            "Composition: max two characters, BIG, faces large, sharp and lit, with strong readable emotions; they fill "
+            "the lower 70% of the frame; the top 28% is simpler, darker background (a title banner goes there). "
+            "Every character's FACE is fully visible, front or three-quarter view, lit and detailed — never a "
+            "silhouette, never a dark or shadowed featureless figure, never seen from behind. "
+            "Lighting: warm golden glow, bokeh lights, strong rim light separating the characters from the background, "
+            "high contrast, saturated colours. Indian setting. Every body normal and intact: each person has exactly two arms and two hands. "
+            "Each character keeps EXACTLY their reference look: clean-shaven stays clean-shaven (never add a beard), "
+            "a moustache stays a moustache only, glasses stay, same outfit type and colours, same age. "
+            "No physical aggression: nobody pushes, hits, grabs or lunges at anyone, especially not the elderly — "
+            "insults show through faces and pointing only. "
+            "No text, no letters, no logos, no watermark."
+        )
+        + (f" {guard}" if guard else "")
     )
 
 
@@ -214,7 +223,7 @@ def evidence_html(art_b64: str, headline: str, highlight: str, sub: str, side: s
 
 def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: str, seed: int = 1,
                layout: str = "") -> str:  # fmt: skip
-    if layout == "evidence":
+    if layout in ("evidence", "fear_object"):  # a face on one side, the words on the other
         return evidence_html(art_b64, headline, highlight, sub, sub_side)
     rng = random.Random(seed)  # noqa: S311 — torn-paper edges, not security
     words = html.escape(headline.strip())

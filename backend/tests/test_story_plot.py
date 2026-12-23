@@ -93,7 +93,8 @@ def test_mystery_keeps_its_object_and_turns_in_the_middle():
 
     def scenes(turn_at):
         return {"scenes": [{"location": "x", "time": "night", "cast": ["golu"], "lines": [
-            say("narrator", f"संदूक {filler(30 + i)}", **({"beat": 0} if i == 0 else {"beat": 1} if i == turn_at else
+            say("narrator", f"संदूक {filler(30 + i)}" + (" हमने माफ़ी माँगी, आँसू बहे" if i == 9 else ""),  # grief (#189)
+                **({"beat": 0} if i == 0 else {"beat": 1} if i == turn_at else
                                                          {"beat": 2} if i == 9 else {}))]} for i in range(10)]}  # fmt: skip
 
     v = {"narrator": "n"}

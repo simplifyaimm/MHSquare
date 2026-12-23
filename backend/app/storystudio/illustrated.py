@@ -307,7 +307,7 @@ def to_frame(img: bytes) -> bytes:
 
 
 def picture_prompt(
-    shot: dict, names: dict[str, str], looks: dict[str, str], place: str, has_set: bool
+    shot: dict, names: dict[str, str], looks: dict[str, str], place: str, has_set: bool, guard: str = ""
 ) -> str:
     past = bool(shot.get("flashback"))
     keep = "keep that face, hair and skin; age and clothes as described" if past else (
@@ -327,7 +327,7 @@ def picture_prompt(
     return (f"{STYLE} {shot['camera'].capitalize()} shot. {era}{shot['picture']}{people}"
             f"{setref} Only the reference "
             f"pictures' people are named characters; anyone else is an unnamed background person. Everyone dressed "
-            f"modestly, bodies normal. {NO_TEXT}")  # fmt: skip
+            f"modestly, bodies normal. {NO_TEXT}" + (f" {guard}" if guard else ""))  # fmt: skip
 
 
 def _ffmpeg(*args: str) -> None:
@@ -363,7 +363,7 @@ def clip_track(clip: Path, ms: int, out: Path, past: bool = False) -> None:
 def render(db, st) -> str:
     """Storyboard, paint and animate every scene, then join them with the existing dissolves; returns the video key.
     Spends only within the story's budget; stops (keeping what's made) when it runs out."""
-    from app.storystudio import lint, plot
+    from app.storystudio import lint, plot, strategy
     from app.storystudio import pipeline as P
     from app.storystudio.models import StoryScene
 
@@ -380,8 +380,11 @@ def render(db, st) -> str:
     early_used = sum(1 for k, sc in cache.items() for s in sc.get("shots", []) if s.get("hero")
                      and int(k) < len(at) and at[int(k)] < CLIMAX_FROM * total)  # fmt: skip
     reuse = None  # talk-driven stories cut back to earlier paintings instead of painting every shot
-    if P.fmt_of(st) in plot.FORMATS:
-        reuse = lint.settings(st.channel)["story.new_picture_every_s"]
+    fmt, cfg = P.fmt_of(st), lint.settings(st.channel)
+    if fmt in plot.FORMATS:  # a longer episode spaces its new pictures out, to stay in the budget (#189)
+        reuse = cfg["story.new_picture_every_s"] * max(
+            1.0, total / 1000 / cfg["story.picture_pace_reference_s"]
+        )
     outfits = plan_outfits(db, st, chars, [
         {"cast": [c["char"] for c in r.scene_json.get("cast", [])],
          "lines": [{"speaker": lines[e["line"]].speaker, "text": lines[e["line"]].text}
@@ -418,7 +421,7 @@ def render(db, st) -> str:
                                                 PACES[pace], new),
                            max_tokens=6000, temperature=0.5,
                            validate=lambda d, ids=ids, ms=ms, sl=set(in_scene), pc=pace, nw=new:
-                           check_shots(d, ids, sl, ms, pc, nw))  # fmt: skip
+                           check_shots(d, ids, sl, ms, pc, nw) + strategy.picture_errors(fmt, d.get("shots") or [], cfg))  # fmt: skip
                 shots = d["shots"]
                 if reuse:
                     cut_back(shots)
@@ -454,7 +457,9 @@ def render(db, st) -> str:
                     own_set = set_key and not s.get("today")
                     if own_set:
                         refs.append(P._path(set_key))
-                    prompt = picture_prompt(s, names, looks, place, bool(own_set))
+                    prompt = picture_prompt(
+                        s, names, looks, place, bool(own_set), strategy.picture_guard(fmt)
+                    )
                     img = None
                     try:
                         img, cost = X.picture(prompt, refs)
@@ -468,7 +473,14 @@ def render(db, st) -> str:
                         )
                         try:
                             img, cost = X.picture(
-                                picture_prompt({**s, "flashback": False}, names, looks, place, bool(own_set))
+                                picture_prompt(
+                                    {**s, "flashback": False},
+                                    names,
+                                    looks,
+                                    place,
+                                    bool(own_set),
+                                    strategy.picture_guard(fmt),
+                                )
                                 + GENTLE,
                                 refs,
                             )

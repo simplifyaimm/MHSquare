@@ -21,6 +21,11 @@ import {
   type Traits,
   type Voice,
 } from "./api";
+import { FestivalAlerts, FormatAdvice, StorySettingsCard } from "./strategy";
+
+const LENGTHS = [30, 60, 180, 720, 900, 960, 1200];
+const lengthLabel = (s: number) =>
+  s < 60 ? `${s} s sample` : s < 600 ? `${s / 60} min` : `${Math.round(s / 60)} min episode`;
 
 export const usd = (v: number) => `$${v.toFixed(v < 1 ? 3 : 2)}`;
 export const select = "h-9 rounded-lg border border-border bg-surface-2 px-2 text-sm";
@@ -97,9 +102,16 @@ export function StoriesHomePage() {
   if (lib.error) return <p className="text-danger">{lib.error.message}</p>;
   const L = lib.data!;
   const noVoice = L.characters.filter((c) => !("speaker" in c.voice));
+  const fmt = format ?? L.default_format ?? "";
+  const presets = L.lengths?.[fmt];
+  const pickFormat = (k: string) => {
+    setFormat(k);
+    const d = L.default_length?.[k];
+    if (d) setSeconds(d);
+    else if (!LENGTHS.includes(seconds)) setSeconds(900);
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const fmt = format ?? L.default_format;
     m.create.mutate(
       { brief, target_s: seconds, budget_usd: budget, format: fmt },
       { onSuccess: () => setBrief("") },
@@ -170,8 +182,8 @@ export function StoriesHomePage() {
                   <select
                     aria-label="Format"
                     className={select}
-                    value={format ?? L.default_format}
-                    onChange={(e) => setFormat(e.target.value)}
+                    value={fmt}
+                    onChange={(e) => pickFormat(e.target.value)}
                   >
                     {Object.entries(L.formats).map(([k, label]) => (
                       <option key={k} value={k}>
@@ -189,13 +201,11 @@ export function StoriesHomePage() {
                   value={seconds}
                   onChange={(e) => setSeconds(+e.target.value)}
                 >
-                  <option value={30}>30 s sample</option>
-                  <option value={60}>1 min</option>
-                  <option value={180}>3 min</option>
-                  <option value={720}>12 min episode</option>
-                  <option value={900}>15 min episode</option>
-                  <option value={960}>16 min episode</option>
-                  <option value={1200}>20 min episode</option>
+                  {(presets ? [30, ...presets] : LENGTHS).map((s) => (
+                    <option key={s} value={s}>
+                      {lengthLabel(s)}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-sm">
@@ -214,10 +224,13 @@ export function StoriesHomePage() {
                 <Plus size={16} /> Create
               </Button>
             </div>
+            <FormatAdvice plan={L.format_plan} format={fmt} labels={L.formats ?? {}} onUse={pickFormat} />
             {m.create.error && <p className="text-sm text-danger">{m.create.error.message}</p>}
           </form>
         </CardContent>
       </Card>
+
+      <FestivalAlerts plan={L.format_plan} />
 
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">Episodes</h2>
@@ -228,6 +241,8 @@ export function StoriesHomePage() {
           ))}
         </div>
       </section>
+
+      <StorySettingsCard />
     </div>
   );
 }

@@ -1,4 +1,5 @@
-"""Prompts for the plot-driven story formats: `dialogue_drama` and `first_person_mystery` (decision #185)."""
+"""Prompts for the plot-driven story formats: `dialogue_drama`, `first_person_mystery` (decision #185) and
+`devotional_katha` (decision #189)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,18 @@ ARCHETYPES = {
     "kindness_repaid": "a stranger's kindness repaid",
     "second_chance": "a second chance refused, then earned",
 }
+KATHA_ARCHETYPES = {  # the devotional katha's own shapes (decision #189)
+    "small_offering": "a poor devotee's small offering outweighs a rich one",
+    "vow_kept": "a vow kept at a heavy cost",
+    "pride_humbled": "a proud devotee humbled, a humble one raised",
+    "faith_tested": "faith tested by loss, then answered",
+    "service_seen": "quiet service to others seen by the divine",
+}
+
+
+def archetypes(fmt: str) -> dict[str, str]:
+    return KATHA_ARCHETYPES if fmt == "devotional_katha" else ARCHETYPES
+
 
 SPOKEN = """All text is natural SPOKEN Hindi in Devanagari: everyday words, short sentences, the way people really talk at
 home, in an office, in a village (English loanwords people use are fine). Never bookish or shuddh Hindi, no slogans, no
@@ -47,6 +60,24 @@ winter, monsoon or festival of his childhood, with its year and place.
 - In the middle (40–60%) the fear turns into grief, guilt or kindness: the mystery is a neglected person, a lost relative
   or an old debt. Never a real ghost, no possession, no gore, no child hurt on screen.
 - The ending repairs the wrong with one small, exact gesture tied to the object, and answers the opening count.
+- The last scenes turn the fear into grief, guilt or kindness: the story never ends on fright. Fear lives in faces,
+  sounds, shadows and lamplight only: no blood, no corpse, no possession, no demon, no child struck or in danger.
+- Something new at least every 90 seconds. Narration carries it, with short lines spoken by the people in it.
+{SPOKEN}""",
+    "devotional_katha": f"""FORMAT — a DEVOTIONAL KATHA for an animated Hindi YouTube channel, told by a warm kathavachak: a devotee is
+tested, keeps faith at a real cost, and the payoff answers the opening.
+- The very first sentence is a contradiction the viewer can picture ("दो पैसे ने वो किया जो सोना नहीं कर सका"). No
+  scene-setting before it. The last scene answers it in the same words.
+- It comes from a NAMED source: a Purana (with the book), the Durga Saptashati, another scripture, or a known folk
+  tradition. A folk tradition is told as one ("कहते हैं…", "मान्यता है…"); never invent scripture.
+- A real historical saint (Kabir, Meera, Tulsidas, Tukaram…) appears only in a folk tradition about them, told as a
+  legend near the start; never present a miracle by a real saint as fact.
+- Never compare faiths, sects, castes or gods, never mock a belief, no one's path is "truer" than another's.
+- The test escalates two or three times; each time keeping faith costs more (money, pride, comfort, a loved thing).
+- One turn where faith is kept when giving up would be easy; the divine answer is gentle and exact, never a show of
+  power for its own sake, and arrives through people and small things as much as through wonders.
+- Reverent but alive: real people with their own speech, humour and doubts; short lines; no sermons. The moral is
+  shown, never preached; at most one line of it at the very end.
 - Something new at least every 90 seconds. Narration carries it, with short lines spoken by the people in it.
 {SPOKEN}""",
 }  # fmt: skip
@@ -60,13 +91,51 @@ PLOT_JSON = {
     "first_person_mystery": """"plot": {"contradiction": "the countable first sentence, in Hindi", "year_place": "...",
  "object": "the one object", "object_words": ["Hindi words the script uses for it, 1-4"], "warning": "the elder's warning",
  "attempts": ["each test and what it reveals"], "turn": "what it is really about", "truth": "who / why",
- "repair": "the small gesture that mends it",
+ "repair": "the small gesture that mends it", "ending_feeling": "grief|guilt|kindness (what the fear becomes)",
+ "payoffs": [{"who": "slug", "kind": "consequence|reward", "what": "..."}]}""",
+    "devotional_katha": """"plot": {"contradiction": "the first sentence, in Hindi",
+ "opening_words": ["the Hindi words of the contradiction the ending repeats, 1-3 (e.g. दो पैसे)"],
+ "devotee": "slug", "deity": "...", "source": {"name": "e.g. Skanda Purana / Durga Saptashati / Braj folk tradition",
+ "type": "scripture|folk_tradition", "reference": "the book, chapter or region"},
+ "historical_figure": "a real saint in the story, or empty", "tests": ["each test, costlier than the last"],
+ "cost": "what keeping faith costs", "faith_kept": "the moment faith is kept", "payoff": "the gentle, exact answer",
  "payoffs": [{"who": "slug", "kind": "consequence|reward", "what": "..."}]}""",
 }  # fmt: skip
 
 KINDS = {
     "dialogue_drama": ("fact", "decision", "setback", "payoff"),
     "first_person_mystery": ("fact", "attempt", "setback", "turn", "payoff"),
+    "devotional_katha": ("fact", "test", "setback", "faith", "payoff"),
+}
+BEAT_KINDS = {"first_person_mystery": '"turn", "attempt" or ', "devotional_katha": '"test", "faith" or '}
+BEAT_RULE = {
+    "first_person_mystery": 'Exactly one beat is the "turn"; it starts between 42% and 58% of the running time.',
+    "devotional_katha": 'Beat 0 opens on the contradiction; exactly one beat is "faith" (faith kept at its highest '
+    'cost), after 50% of the running time; the last beat is the "payoff".',
+}
+DEFAULT_BEAT_RULE = (
+    "Beat 0 opens on the injustice; beat 1 tells the viewer the secret (it must be told by second 80)."
+)
+NARRATOR = {
+    "first_person_mystery": "The narrator is the grown man remembering: first person, warm, quiet.",
+    "devotional_katha": "The narrator is the kathavachak: warm, reverent, unhurried, third person, like a grandparent "
+    "telling it at night.",
+}
+DEFAULT_NARRATOR = "The narrator speaks rarely: only a jump in time or place, one short sentence."
+JUDGE_OWN = {
+    "first_person_mystery": "contradiction (first sentence is a countable contradiction), tests (each attempt reveals "
+    "more), turn, repair, ending (the last scenes turn the fear into grief, guilt or kindness)",
+    "devotional_katha": "contradiction (the first sentence), tests (each costs more), faith (kept at a real cost), "
+    "payoff (gentle, exact, answers the opening), respect (reverent; no faith, sect or god "
+    "compared or mocked; a folk tradition told as legend)",
+}
+DEFAULT_JUDGE_OWN = (
+    "opening (starts at the height of the conflict), scheme (scheme, deadline and plan drive the "
+    "scenes), proof (comes out in public, piece by piece), voices (each person talks differently)"
+)
+JUDGE_EXTRA = {
+    "first_person_mystery": ', "ending_feeling": "grief|guilt|kindness|horror (what the last scenes leave the viewer '
+    'with)"',
 }
 ROLES = ("victim", "wrongdoer", "helper", "other")
 
@@ -103,13 +172,13 @@ Already told on this channel — new names, and a different setting, scheme and 
 - "sets": at most {max_sets} places in the whole story, reused often. Take existing ones where they fit: {sets}.
   Describe each new one ("desc", English): the empty place with its furniture, no people, no readable writing.
 - "beats": {beats[0]}-{beats[1]} beats of 45-90 seconds, each a new thing the viewer learns ("fact"), someone's
-  "decision", a "setback" or a {'"turn", "attempt" or ' if fmt == "first_person_mystery" else ""}"payoff". The last beats deliver every payoff.
-  {'Exactly one beat is the "turn"; it starts between 42% and 58% of the running time.' if fmt == "first_person_mystery" else "Beat 0 opens on the injustice; beat 1 tells the viewer the secret (it must be told by second 80)."}
+  "decision", a "setback" or a {BEAT_KINDS.get(fmt, "")}"payoff". The last beats deliver every payoff.
+  {BEAT_RULE.get(fmt, DEFAULT_BEAT_RULE)}
 - Be brief: a "summary" is 1-2 sentences (at most 40 words), a "look" at most 45 words, every other text at most 25 words.
   Settle on one good plot and write it down; do not weigh many alternatives.
 
 FORMAT: {{"title": "Hindi title: the situation and the action, stopping before the result", "title_en": "...",
-"archetype": "{"|".join(ARCHETYPES)}",
+"archetype": "{"|".join(archetypes(fmt))}",
 {PLOT_JSON[fmt]},
 "cast": [{{"slug": "...", "name": "Latin", "name_hi": "Devanagari", "role": "{"|".join(ROLES)}", "gender": "male|female",
  "age": "child|teen|adult|elder", "look": "...", "personality": "...", "speech": "how they talk", "problem": "their own problem",
@@ -122,11 +191,7 @@ FORMAT: {{"title": "Hindi title: the situation and the action, stopping before t
 
 
 def _lines(emotions: str, actions: str, fmt: str) -> str:
-    first = (
-        "The narrator is the grown man remembering: first person, warm, quiet."
-        if fmt == "first_person_mystery"
-        else "The narrator speaks rarely: only a jump in time or place, one short sentence."
-    )
+    first = NARRATOR.get(fmt, DEFAULT_NARRATOR)
     return f"""Each line: {{"speaker": "slug or narrator", "text": "what is SAID, Devanagari, at most ~22 words", "emotion": "...",
 "action": "...", "beat": n}}
 - {first} A narrator line adds "focus": the slug the picture shows.
@@ -159,12 +224,7 @@ FORMAT: {{"scenes": [{{"location": "set slug", "time": "morning|noon|evening|nig
 
 
 def judge(fmt: str, outline_: dict, script: str, past: str) -> str:
-    own = (
-        "contradiction (first sentence is a countable contradiction), tests (each attempt reveals more), turn, repair"
-        if fmt == "first_person_mystery"
-        else "opening (starts at the height of the conflict), scheme (scheme, deadline and plan drive the scenes), proof "
-        "(comes out in public, piece by piece), voices (each person talks differently)"
-    )
+    own = JUDGE_OWN.get(fmt, DEFAULT_JUDGE_OWN)
     return f"""You are a strict script editor for a Hindi animated YouTube channel. Be honest: most first drafts are a 6.
 {BRIEF[fmt]}
 {RULES}
@@ -178,7 +238,7 @@ Score 1-10: {own}, escalation (each discovery worse than the last), payoffs (eve
 shown), dialogue (natural spoken Hindi, short, no speeches), emotion, pacing (no padding), logic (no holes, nobody knows
 what they can't know), originality (unlike the earlier stories), content_rules.
 FORMAT: {{"scores": {{"name": 0}}, "undelivered_payoffs": ["..."],
-"weak_scenes": [{{"index": 0, "why": "the exact problem and how to fix it"}}] (0-based, worst first, at most 4), "notes": "..."}}"""
+"weak_scenes": [{{"index": 0, "why": "the exact problem and how to fix it"}}] (0-based, worst first, at most 4), "notes": "..."{JUDGE_EXTRA.get(fmt, "")}}}"""
 
 
 def rewrite(fmt: str, outline_: dict, script: str, index: int, note: str, cast: str, emotions: str, actions: str, marks: str) -> str:  # fmt: skip

@@ -26,9 +26,10 @@ from app.services import routing
 from app.services.generation import renderer
 from app.services.planner import extract_json
 from app.services.storage import get_storage
-from app.storystudio import audio, backdrops, casting, hero, originality, scene_check
+from app.storystudio import audio, backdrops, casting, hero, lint, originality, scene_check
 from app.storystudio import prompts as PR
 from app.storystudio import sprites as SP
+from app.storystudio import strategy as ST
 from app.storystudio.models import (
     STAGES,
     Story,
@@ -257,12 +258,19 @@ def run_premise(db: Session, st: Story) -> None:
 
 
 def choose_premise(st: Story, index: int | None, custom: str | None) -> None:
+    from app.storystudio import plot
+
     if custom:
-        st.premise = {"title": "", "logline": custom.strip(), "custom": True}
+        premise = {"title": "", "logline": custom.strip(), "custom": True}
     else:
         if index is None or not (0 <= index < len(st.premises or [])):
             raise GateError("no such premise")
-        st.premise = dict(st.premises[index])
+        premise = dict(st.premises[index])
+    if fmt_of(st) in plot.FORMATS:  # never a near-copy of a competitor's video (decision #189)
+        found = ST.originality(premise, lint.settings(st.channel))
+        if not found["ok"]:
+            raise GateError(found["reasons"][0] + ": change it or choose another")
+    st.premise = premise
     st.title = st.premise.get("title") or st.title
 
 
@@ -1339,12 +1347,23 @@ def run_publish(db: Session, st: Story, only: list[str] | None = None) -> None:
             k: st.premise.get(k)
             for k in ("title", "logline", "true_identity", "bullies", "reveal_device", "moral")
         }
-        plan = _llm(db, st, "publish", PR.publish(st.title, prem, cast, lines, sc, int(tl[-1]["end"])),
-                    max_tokens=6000, temperature=0.7, validate=lambda d: PB.validate_plan(d, tl))  # fmt: skip
+        fmt, cfg = fmt_of(st), lint.settings(st.channel)
+        src = ST.source_line(st.outline) if fmt == ST.KATHA else ""
+        if src:
+            prem["source"] = src
+        children = {c["slug"] for c in (st.outline or {}).get("cast") or [] if c.get("age") == "child"}
+        plan = _llm(db, st, "publish", PR.publish(st.title, prem, cast, lines, sc, int(tl[-1]["end"]), fmt=fmt),
+                    max_tokens=6000, temperature=0.7,
+                    validate=lambda d: PB.validate_plan(d, tl) + ST.plan_errors(fmt, d, children))  # fmt: skip
         titles = plan["titles"][:5]
         pub = {**pub, "plan": plan, "titles": titles, "title": titles[0]["text"],
                "description": plan["description"].strip(), "chapters_text": PB.chapters_text(plan.get("chapters") or [], tl),
                "tags": plan.get("tags") or [], "hashtags": plan.get("hashtags") or [], "check": None}  # fmt: skip
+        if src:  # the katha's source goes in the description automatically (decision #189)
+            pub["source"] = src
+        audience = (cfg.get("story.made_for_kids") or {}).get(fmt)
+        if audience is not None:
+            pub["made_for_kids"] = bool(audience)
         _save_publish(st, pub)
         db.commit()
     plan = pub["plan"]
@@ -1393,7 +1412,12 @@ def _publish_thumbs(
         try:
             if (st.cost_usd or 0) >= st.budget_usd:
                 raise Paused("budget")
-            img, cost = KX.picture(PB.art_prompt(t, who_txt + "; reference 1 shows the moment"), refs)
+            img, cost = KX.picture(
+                PB.art_prompt(
+                    t, who_txt + "; reference 1 shows the moment", guard=ST.picture_guard(fmt_of(st))
+                ),
+                refs,
+            )
             _record(st, "publish", cost)
             db.commit()
             raw = work / f"raw{n}.img"

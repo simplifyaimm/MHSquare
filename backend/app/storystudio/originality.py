@@ -28,6 +28,8 @@ FORMATS = {
                        "allows": ["disguised_rich"], "rotation": {}, "fields": (), "common": set()},
     "first_person_mystery": {"label": "Village mystery (a man remembers a childhood winter; fear turns to grief)",
                              "allows": [], "rotation": {}, "fields": (), "common": set()},
+    "devotional_katha": {"label": "Devotional katha (a devotee tested, faith kept at a cost; named source)",
+                         "allows": [], "rotation": {}, "fields": (), "common": set()},
     "family": {"label": "Family drama (any story)", "allows": [], "rotation": {}, "fields": (), "common": set()},
     "hidden_identity": {
         "label": "Power reveal (hidden identity, kindness rewarded, rise after rejection, second chance, lost heir)",

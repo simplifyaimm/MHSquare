@@ -12,11 +12,11 @@ import re
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.storystudio import casting, lint
+from app.storystudio import casting, lint, strategy
 from app.storystudio import plot_prompts as PP
 from app.storystudio.models import Story, StoryCharacter, StoryLocation
 
-FORMATS = ("dialogue_drama", "first_person_mystery")
+FORMATS = ("dialogue_drama", "first_person_mystery", "devotional_katha")
 WORDS_S = 2.3  # spoken words per second of finished video, pauses included
 SLUG = re.compile(r"^[a-z]{2,20}$")
 SET = re.compile(r"^[a-z][a-z0-9_]{2,30}$")
@@ -116,8 +116,8 @@ def run_premise(db: Session, st: Story) -> None:
     fmt = P.fmt_of(st)
     d = P._llm(db, st, "premise", PP.premises(fmt, 6, st.target_s, st.brief, _ledger_text(ledger(db, st))),
                validate=lambda d: [] if d.get("premises") else ["no premises"])  # fmt: skip
-    st.premises = [{**p, "originality": {"ok": True, "reasons": [], "closest": None, "score": 0}}
-                   for p in d["premises"][:10]]  # fmt: skip
+    cfg = lint.settings(st.channel)  # never a near-copy of a competitor's video (decision #189)
+    st.premises = [{**p, "originality": strategy.originality(p, cfg)} for p in d["premises"][:10]]
 
 
 # ------------------------------------------------------------------ outline
@@ -130,11 +130,9 @@ def beat_range(target_s: int) -> tuple[int, int]:
 def outline_errors(d: dict, fmt: str, target_s: int, library: set[str], taken: set[str], cfg: dict) -> list[str]:  # fmt: skip
     plot, cast, beats = d.get("plot") or {}, d.get("cast") or [], d.get("beats") or []
     errs = []
-    if d.get("archetype") not in PP.ARCHETYPES:
-        errs.append(f"archetype must be one of {', '.join(PP.ARCHETYPES)}")
-    need = (("secret", "scheme", "deadline", "plan", "ladder", "object", "payoffs") if fmt == "dialogue_drama" else
-            ("contradiction", "object", "object_words", "warning", "attempts", "turn", "truth", "repair"))  # fmt: skip
-    errs += [f"plot.{k} is missing" for k in need if not plot.get(k)]
+    if d.get("archetype") not in PP.archetypes(fmt):
+        errs.append(f"archetype must be one of {', '.join(PP.archetypes(fmt))}")
+    errs += [f"plot.{k} is missing" for k in NEED[fmt] if not plot.get(k)]
     slugs = [c.get("slug") for c in cast]
     if not 3 <= len(cast) <= 8 or len(set(slugs)) != len(slugs):
         errs.append("cast: 3-8 people with different slugs")
@@ -181,6 +179,64 @@ def outline_errors(d: dict, fmt: str, target_s: int, library: set[str], taken: s
             at = sum(int(b.get("seconds") or 0) for b in beats[: turns[0]]) / total
             if not 0.38 <= at <= 0.6:
                 errs.append(f"the turn starts at {at:.0%} of the running time: move it to 42-58%")
+    if fmt == "first_person_mystery" and plot.get("ending_feeling") not in ("grief", "guilt", "kindness"):
+        errs.append("plot.ending_feeling: grief, guilt or kindness (the story never ends on fright)")
+    if fmt == "devotional_katha":
+        errs += katha_errors(d, cfg)
+    return errs
+
+
+NEED = {
+    "dialogue_drama": ("secret", "scheme", "deadline", "plan", "ladder", "object", "payoffs"),
+    "first_person_mystery": ("contradiction", "object", "object_words", "warning", "attempts", "turn", "truth", "repair"),
+    "devotional_katha": ("contradiction", "opening_words", "devotee", "deity", "source", "tests", "cost", "faith_kept",
+                         "payoff"),
+}  # fmt: skip
+
+
+def saints_in(text: str, cfg: dict) -> list[str]:
+    t = f" {lint.norm(text)} "
+    return [s for s in cfg["story.katha.saints"] if f" {lint.norm(s)} " in t]
+
+
+def katha_errors(d: dict, cfg: dict) -> list[str]:
+    """A named source (scripture, or a folk tradition marked as one); real saints only as folk tradition."""
+    plot, beats, errs = d.get("plot") or {}, d.get("beats") or [], []
+    src = plot.get("source") if isinstance(plot.get("source"), dict) else {}
+    if not str(src.get("name", "")).strip():
+        errs.append("plot.source.name: name the Purana, scripture or folk tradition the story comes from")
+    if src.get("type") not in ("scripture", "folk_tradition"):
+        errs.append(
+            'plot.source.type: "scripture" or "folk_tradition" (anything not in a scripture is folk_tradition)'
+        )
+    told = {
+        k: v for k, v in plot.items() if k not in ("devotee", "payoffs")
+    }  # slugs are first names, not saints
+    who = " ".join(
+        [
+            str(plot.get("historical_figure") or ""),
+            json.dumps(told, ensure_ascii=False),
+            str(d.get("title", "")),
+            str(d.get("title_en", "")),
+        ]
+    )  # cast names may be ordinary first names
+    saints = saints_in(who, cfg)
+    if (saints or plot.get("historical_figure")) and src.get("type") != "folk_tradition":
+        errs.append(f"a real saint ({', '.join(saints) or plot.get('historical_figure')}) appears: tell it as a folk "
+                    'tradition (source.type "folk_tradition"), never as fact')  # fmt: skip
+    if saints and not plot.get("historical_figure"):
+        errs.append(f"plot.historical_figure: name the real saint ({saints[0]})")
+    if plot.get("devotee") and plot["devotee"] not in {c.get("slug") for c in d.get("cast") or []}:
+        errs.append("plot.devotee must be a cast slug")
+    faith = [i for i, b in enumerate(beats) if b.get("kind") == "faith"]
+    if len(faith) != 1:
+        errs.append('exactly one beat is "faith"')
+    elif beats:
+        total = sum(int(b.get("seconds") or 0) for b in beats) or 1
+        if sum(int(b.get("seconds") or 0) for b in beats[: faith[0]]) / total < 0.5:
+            errs.append('the "faith" beat comes after half the running time')
+    if beats and beats[-1].get("kind") != "payoff":
+        errs.append('the last beat is the "payoff"')
     return errs
 
 
@@ -354,7 +410,7 @@ def run_screenplay(db: Session, st: Story) -> None:
             verdict = _judge()
         except P.Paused as e:  # out of credit: the script still reaches the creator, with the free checks
             verdict = {"notes": f"The editor's review did not run: {e}"[:400]}
-        return lint.check(sp, outline, fmt, voices, cfg), verdict
+        return lint.check(sp, outline, fmt, voices, cfg) + judged(verdict, sp), verdict
 
     def _judge() -> dict:
         return P._llm(db, st, "screenplay", PP.judge(fmt, plan, script_text(sp), before), max_tokens=6000,
@@ -382,6 +438,22 @@ def run_screenplay(db: Session, st: Story) -> None:
                       "names": [c["name"].split()[0].lower() for c in outline["cast"]],
                       "logline": (st.premise or {}).get("logline", "")}  # fmt: skip
     P.sync_lines(db, st)
+
+
+def judged(verdict: dict, sp: dict) -> list[dict]:
+    """The editor's verdicts that fail the script like a check: a mystery that ends on fright."""
+    if str(verdict.get("ending_feeling", "")).lower() != "horror":
+        return []
+    last = len(sp.get("scenes") or []) - 1
+    return [
+        {
+            "level": "fail",
+            "check": "ending_horror",
+            "lines": [],
+            "scenes": [max(0, last)],
+            "detail": "the editor says the ending stays pure horror: turn the fear into grief, guilt or kindness",
+        }
+    ]
 
 
 def repairs(issues: list[dict], verdict: dict, n: int) -> dict[int, str]:

@@ -357,10 +357,47 @@ betrayal alike:
   payoff or a cliffhanger that sends people to the full episode."""
 
 
-def publish(title: str, premise: dict, cast: str, timeline: str, scenes: str, duration_s: int) -> str:
-    return f"""You are the packaging lead of a Hindi animated drama channel (YouTube) — titles, thumbnails, description and
+DRAMA_THUMBS = """ "thumbs": [3 DIFFERENT, one of each layout in this order: "confrontation" (accuser and accused face to face), "evidence"
+   (ONE shocked face large on one side, the object that proves it held up beside the face; the other side dark and empty
+   for the words), "before_after" (the same person humiliated on the left half, standing tall on the right half) ×
+   {"layout", "idea" (one line), "moment_line": index of the line whose picture best shows the moment,
+   "characters": [1–2 slugs], "art": "for an illustrator: who is where (left/right), pose, expression, the status
+   symbol and background, lighting", "headline": "2–4 Hindi words, true to the story (call people what they are in it: a decorator is not a maid)", "highlight": "ONE word of the headline",
+   "sub": "2–3 Hindi words", "sub_side": "left|right" (the side WITHOUT the main face)}],"""
+# the village mystery's packaging (decision #189): a countable contradiction, "| <object> का रहस्य", a child's fear
+MYSTERY_CTR = """What makes a Hindi village mystery get clicked (YouTube, India, mobile first; the audience also watches horror
+cartoons, but this channel is never gory):
+- Title: a COUNTABLE contradiction the viewer can picture, at most ONE emoji, then " | <the central object> का रहस्य":
+  "तीन बच्चे सोए, सुबह रजाई में चार जोड़ी पैर 😨 | पुरानी रजाई का रहस्य", "हर रात कुएँ से सात बाल्टी पानी कम | कुएँ की
+  रस्सी का रहस्य". A real number (digits or a Hindi number word) in the first part; the object named exactly as in the
+  story; 55–90 characters. Never a lie about the story, no ALL CAPS English, never "सच्ची घटना" or "real ghost".
+- Thumbnail: ONE child's frightened face, big and lit, beside the central object, in lamplight and shadow; 3–5 Hindi
+  words in all (headline + sub), one highlighted word. Fear only through the face, shadow and light: no blood, no
+  monster, no corpse, no child hurt. The face is fully visible, never a silhouette. The words and the title don't repeat
+  each other: the thumbnail is the question, the title the contradiction.
+- Description: the first two lines (≤ 150 characters) repeat the hook in other words; then a 3–5 line teaser that
+  does NOT give away what the mystery really is; chapters; a short call to like/comment/subscribe; 3–5 hashtags.
+- Shorts: 30–58 seconds, starts on the eeriest line that needs no context, builds, ends on the question that sends
+  people to the full episode (never on the reveal)."""
+MYSTERY_THUMBS = """ "thumbs": [3 DIFFERENT: the FIRST is layout "fear_object" (ONE child's frightened face large on one side, the central
+   object big beside it; the other side dark and empty for the words); the other two "fear_object" (another moment or
+   child) or "evidence" (ONE startled face large on one side with the object that explains it held up beside the face) ×
+   {"layout", "idea" (one line), "moment_line": index of the line whose picture best shows the moment,
+   "characters": [1–2 slugs; a "fear_object" thumbnail names the child], "art": "for an illustrator: who is where
+   (left/right), pose, expression, the object, the background, lamplight and shadow", "headline": "2–4 Hindi words,
+   true to the story", "highlight": "ONE word of the headline", "sub": "1–2 Hindi words (headline + sub = 3–5 words)",
+   "sub_side": "left|right" (the side WITHOUT the main face)}],"""
+
+
+def publish(
+    title: str, premise: dict, cast: str, timeline: str, scenes: str, duration_s: int, fmt: str = ""
+) -> str:
+    mystery = fmt == "first_person_mystery"
+    rules, thumbs = (MYSTERY_CTR, MYSTERY_THUMBS) if mystery else (CTR_RULES, DRAMA_THUMBS)
+    channel = "village mystery" if mystery else "drama"
+    return f"""You are the packaging lead of a Hindi animated {channel} channel (YouTube) — titles, thumbnails, description and
 Shorts that maximise click-through and watch time WITHOUT misleading.
-{CTR_RULES}
+{rules}
 
 Episode: {title}  ({duration_s // 60} min {duration_s % 60} s)
 Premise: {premise}
@@ -375,13 +412,7 @@ Return JSON:
  "chapters": [6–12 × {{"line": index of the line where it starts (the first is 0), "title": "2–5 Hindi words"}}],
  "tags": [15–25 search tags, Hindi and Hinglish/English mixed],
  "hashtags": [3–5, e.g. "#hindikahani"],
- "thumbs": [3 DIFFERENT, one of each layout in this order: "confrontation" (accuser and accused face to face), "evidence"
-   (ONE shocked face large on one side, the object that proves it held up beside the face; the other side dark and empty
-   for the words), "before_after" (the same person humiliated on the left half, standing tall on the right half) ×
-   {{"layout", "idea" (one line), "moment_line": index of the line whose picture best shows the moment,
-   "characters": [1–2 slugs], "art": "for an illustrator: who is where (left/right), pose, expression, the status
-   symbol and background, lighting", "headline": "2–4 Hindi words, true to the story (call people what they are in it: a decorator is not a maid)", "highlight": "ONE word of the headline",
-   "sub": "2–3 Hindi words", "sub_side": "left|right" (the side WITHOUT the main face)}}],
+{thumbs}
  "shorts": [3 × {{"from_line", "to_line" (inclusive; 30–58 s together), "title": "Hindi Short title ≤ 70 chars",
    "hook": "≤ 6 Hindi words shown on screen the whole time"}}]}}"""
 
