@@ -180,6 +180,26 @@ class Scenario(Head):
     badge_on: str = ""
 
 
+_HL_KINDS = {"good": ("ok", "add", "added", "new", "success", "correct", "right", "after", "green"),
+             "bad": ("err", "error", "warn", "warning", "remove", "removed", "danger", "wrong", "before", "red")}  # fmt: skip
+_TERM_KINDS = {"cmd": ("command", "input", "in", "prompt", "shell", "run"),
+               "ok": ("success", "good", "done", "pass", "passed", "green"),
+               "err": ("error", "bad", "fail", "failed", "stderr", "red"),
+               "dim": ("log", "info", "debug", "comment", "muted", "note", "warn", "warning")}  # fmt: skip
+
+
+def _known_kind(data: object, allowed: tuple[str, ...], words: dict[str, tuple[str, ...]]) -> object:
+    """`kind` only colours a line: another word for it is mapped, an unknown one gets the default colour. It once
+    failed a whole paid plan."""
+    if not isinstance(data, dict) or "kind" not in data:
+        return data
+    k = str(data["kind"] or "").strip().lower()
+    if k not in allowed:
+        k = next((name for name, alt in words.items() if k in alt), "")
+    rest = {a: b for a, b in data.items() if a != "kind"}
+    return {**rest, "kind": k} if k else rest
+
+
 class Highlight(_P):
     lines: list[int] = Field(min_length=1, max_length=6)
     kind: Literal["hl", "good", "bad"] = "hl"
@@ -192,7 +212,7 @@ class Highlight(_P):
         if isinstance(data, dict) and "line" in data and "lines" not in data:
             data = {**data, "lines": [data["line"]]}
             data.pop("line")
-        return data
+        return _known_kind(data, ("hl", "good", "bad"), _HL_KINDS)
 
 
 class Code(Head):
@@ -214,6 +234,11 @@ class TermLine(_P):
     text: str = Field(min_length=1, max_length=96)
     kind: Literal["cmd", "out", "ok", "err", "dim"] = "out"  # cmd = typed after the prompt; the rest = output
     on: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _kind(cls, data: object) -> object:
+        return _known_kind(data, ("cmd", "out", "ok", "err", "dim"), _TERM_KINDS)
 
 
 class Ide(_P):
@@ -1512,4 +1537,7 @@ def catalogue() -> str:
         rows.append(
             f"- {t.name}: {t.use}. Fields: {fields}.\n  e.g. {json.dumps(t.example, ensure_ascii=False)}"
         )
+    rows.append(
+        'Allowed "kind" values: highlights "hl" | "good" | "bad"; terminal "cmd" | "out" | "ok" | "err" | "dim".'
+    )
     return "\n".join(rows)

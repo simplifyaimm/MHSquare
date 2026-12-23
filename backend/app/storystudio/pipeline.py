@@ -168,8 +168,10 @@ def _period(x) -> bool:
 def for_story(st: Story, items: list) -> list:
     """The characters / locations a story's writers may use: a purana-zamana episode only its period ones, every
     other story everything else."""
+    from app.storystudio import plot
+
     old = fmt_of(st) == "history_life"
-    return [x for x in items if _period(x) == old]
+    return [x for x in items if _period(x) == old and plot.owner(x) in (None, plot.own(st))]
 
 
 def _cast_text(chars: list[StoryCharacter]) -> str:
@@ -228,6 +230,10 @@ def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8
 
 
 def run_premise(db: Session, st: Story) -> None:
+    from app.storystudio import plot
+
+    if fmt_of(st) in plot.FORMATS:
+        return plot.run_premise(db, st)
     chars = for_story(st, cast_of(db, st.channel))
     past = _past(db, st)
     recent = "\n".join(f"- {p['title']}: {p.get('logline', '')} [twist: {p.get('twist_type')}, ending: "
@@ -266,6 +272,10 @@ def _words(bible: dict) -> dict:
 
 
 def run_outline(db: Session, st: Story) -> None:
+    from app.storystudio import plot
+
+    if fmt_of(st) in plot.FORMATS:
+        return plot.run_outline(db, st)
     chars, locs = for_story(st, cast_of(db, st.channel)), for_story(st, locations_of(db, st.channel))
     slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
     bible = "; ".join(
@@ -297,15 +307,15 @@ def _screenplay_errors(
     return errs[:20]
 
 
-def _scene_errors(sc: dict, i: int, slugs, lslugs, emotions, actions) -> list[str]:
+def _scene_errors(sc: dict, i: int, slugs, lslugs, emotions, actions, max_cast: int = 4) -> list[str]:
     errs = []
     if sc.get("location") not in lslugs:
         errs.append(f"scene {i}: unknown location {sc.get('location')!r}")
     if sc.get("time") not in ("morning", "noon", "evening", "night"):
         errs.append(f"scene {i}: time must be morning|noon|evening|night")
     cast = sc.get("cast") or []
-    if not 1 <= len(cast) <= 4:
-        errs.append(f"scene {i}: 1–4 characters")
+    if not 1 <= len(cast) <= max_cast:
+        errs.append(f"scene {i}: 1–{max_cast} characters")
     errs += [f"scene {i}: unknown character {c!r}" for c in cast if c not in slugs]
     if not sc.get("lines"):
         errs.append(f"scene {i}: no lines")
@@ -332,6 +342,10 @@ def _scene_errors(sc: dict, i: int, slugs, lslugs, emotions, actions) -> list[st
 
 
 def run_screenplay(db: Session, st: Story) -> None:
+    from app.storystudio import plot
+
+    if fmt_of(st) in plot.FORMATS:
+        return plot.run_screenplay(db, st)
     chars, locs = for_story(st, cast_of(db, st.channel)), for_story(st, locations_of(db, st.channel))
     slugs, lslugs = {c.slug for c in chars}, {loc.slug for loc in locs}
     emotions, actions = _enum("expression"), _enum("pose")
@@ -726,6 +740,7 @@ def ensure_extras(db: Session, st: Story, scenes: list[dict]) -> None:
 
 
 LEAD_MS = 1800  # a new place or time opens on the set for a moment before anyone speaks
+PICTURE_LEAD_MS = 500  # illustrated stories: the picture already shows the moment, so the voice comes quickly
 JOIN_SAME, JOIN_NEW = 500, 900  # dissolves between scenes: same place / a new place or time
 
 
@@ -734,7 +749,7 @@ def _place(sc: dict) -> tuple:
     return (loc.get("asset"), loc.get("time")) if isinstance(loc, dict) else (loc, sc.get("time"))
 
 
-def painted_staging(scene: dict, establish: bool) -> dict:
+def painted_staging(scene: dict, establish: bool, lead: int = LEAD_MS) -> dict:
     """Painted episodes are joined by dissolves, so a scene doesn't fade to black itself; a scene in a new place
     opens on a wide, slowly moving look at the set (the lines start after it)."""
     s = json.loads(json.dumps(scene))
@@ -742,14 +757,14 @@ def painted_staging(scene: dict, establish: bool) -> dict:
     s["timeline"] = [e for e in s["timeline"] if not ("transition" in e and e["t"] >= end - 1200)]
     if establish:
         for e in s["timeline"]:
-            e["t"] += LEAD_MS
+            e["t"] += lead
         for c in s["cast"]:
             if c.get("enter"):
-                c["enter_at"] = c.get("enter_at", 0) + LEAD_MS
+                c["enter_at"] = c.get("enter_at", 0) + lead
         s["timeline"].insert(
-            0, {"t": 0, "camera": {"shot": "wide", "move": "pan_right", "duration": LEAD_MS + 1200}}
+            0, {"t": 0, "camera": {"shot": "wide", "move": "pan_right", "duration": lead + 1200}}
         )
-        s["duration_ms"] = end + LEAD_MS
+        s["duration_ms"] = end + lead
     return s
 
 
@@ -885,7 +900,9 @@ def build_scene(
             errs = [f"LLM scene fell back to the auto director: {e}"[:300]]
     if painted(st):
         prev = st.screenplay["scenes"][i - 1] if i else None
-        scene = painted_staging(scene, establish=prev is None or _place(prev) != _place(sc))
+        # an illustrated story starts talking at once: 2.5 s of silence at the start loses viewers
+        new_place = _place(prev) != _place(sc) if prev else not illustrated(st)
+        scene = painted_staging(scene, new_place, PICTURE_LEAD_MS if illustrated(st) else LEAD_MS)
     final_errs = scene_check.check_scene(scene, characters=chars, locations=locs, lines=durs)
     if final_errs:
         raise ValueError(f"scene {i + 1}: " + "; ".join(final_errs[:5]))
@@ -1324,7 +1341,7 @@ def run_publish(db: Session, st: Story, only: list[str] | None = None) -> None:
         }
         plan = _llm(db, st, "publish", PR.publish(st.title, prem, cast, lines, sc, int(tl[-1]["end"])),
                     max_tokens=6000, temperature=0.7, validate=lambda d: PB.validate_plan(d, tl))  # fmt: skip
-        titles = plan["titles"][:3]
+        titles = plan["titles"][:5]
         pub = {**pub, "plan": plan, "titles": titles, "title": titles[0]["text"],
                "description": plan["description"].strip(), "chapters_text": PB.chapters_text(plan.get("chapters") or [], tl),
                "tags": plan.get("tags") or [], "hashtags": plan.get("hashtags") or [], "check": None}  # fmt: skip
@@ -1362,6 +1379,11 @@ def _publish_thumbs(
         refs = [PB._frame(video, (ln["t"] + ln["end"]) / 2, work / f"m{n}.jpg")]
         who = []
         for slug in [s for s in t.get("characters") or [] if s in chars][:2]:
+            stand = SP.art_of(chars[slug]).get("sprites", {}).get("stand") if illustrated(st) else None
+            if stand:  # their own portrait: a frame of the video may show the person they talk to
+                refs.append(_path(stand["raw"]))
+                who.append(f"{chars[slug].name} = reference {len(refs)} (same face, hair and clothes)")
+                continue
             at = PB._character_time(tl, slug, st.screenplay or {})
             if at is not None:
                 refs.append(PB._frame(video, at, work / f"c{n}-{slug}.jpg"))
@@ -1385,12 +1407,13 @@ def _publish_thumbs(
             )
             source = "frame"
         page = PB.thumb_html(base64.b64encode(art.read_bytes()).decode(), t["headline"], t.get("highlight", ""),
-                             t.get("sub", ""), t.get("sub_side", "left"), seed=n)  # fmt: skip
+                             t.get("sub", ""), t.get("sub_side", "left"), seed=n, layout=t.get("layout", ""))  # fmt: skip
         png = PB._still(page, PB.THUMB_W, PB.THUMB_H, work / f"thumb{n}.png")
         jpg = work / f"thumb{n}.jpg"
         audio._ffmpeg("-i", str(png), "-q:v", "2", str(jpg))
         stamp = uuid.uuid4().hex[:8]
         out.append({"idea": t.get("idea", ""), "headline": t["headline"], "sub": t.get("sub", ""), "source": source,
+                    "layout": t.get("layout", ""),
                     "key": _put(_key(st, "publish", f"thumb{n}-{stamp}.jpg"), jpg),
                     "art_key": _put(_key(st, "publish", f"art{n}-{stamp}.jpg"), art)})  # fmt: skip
     return out

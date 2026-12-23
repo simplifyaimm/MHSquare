@@ -160,7 +160,15 @@ services:
     build: ./renderers/motion
     command: ["python", "/opt/runner/capture.py"]
     environment:
-      CAPTURE_HOSTS: docs.aws.amazon.com,aws.amazon.com,awsstatic.com,amazonaws.com
+      # official documentation sites (backend/app/services/screens.py HOSTS) + the hosts their pages load styles,
+      # fonts and scripts from; analytics and ads stay blocked
+      CAPTURE_HOSTS: >-
+        docs.aws.amazon.com,aws.amazon.com,awsstatic.com,amazonaws.com,spring.io,docs.oracle.com,www.oracle.com,
+        docs.anthropic.com,docs.claude.com,platform.claude.com,s-cdn.anthropic.com,platform.openai.com,
+        developers.openai.com,cdn.openai.com,cdn.platform.openai.com,docs.langchain.com,python.langchain.com,
+        mintcdn.com,d3gk2c5xim1je2.cloudfront.net,docs.docker.com,kubernetes.io,fonts.gstatic.com,
+        fonts.googleapis.com,docs.python.org,developer.mozilla.org,docs.github.com,learn.microsoft.com,
+        cloud.google.com,www.gstatic.com
     read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777

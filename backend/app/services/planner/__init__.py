@@ -6,7 +6,7 @@ import re
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -101,6 +101,16 @@ class PlannedShot(BaseModel):
     template: TemplateUse | None = None  # code_animation: a scene template filled in (preferred)
     notes: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _short_prompt(cls, data: object) -> object:
+        """A template or card says what is on screen: a two-word prompt ("fix card") is enough there."""
+        if isinstance(data, dict) and (data.get("template") or data.get("card")):
+            text = str(data.get("prompt") or "").strip()
+            if len(text) < 10:
+                data = {**data, "prompt": f"On-screen content as given: {text or 'see the fields'}"}
+        return data
+
 
 class Plan(BaseModel):
     style_guide: StyleGuide
@@ -145,9 +155,28 @@ def extract_json(text: str) -> dict:
     return json.loads(raw)
 
 
+def _template_errors(data: object) -> list[str]:
+    """Template mistakes in a raw reply, so a retry hears about them even when the plan itself doesn't parse."""
+    out = []
+    shots = data.get("shots") if isinstance(data, dict) else None
+    for i, s in enumerate(shots if isinstance(shots, list) else [], 1):
+        t = s.get("template") if isinstance(s, dict) else None
+        if isinstance(t, dict) and isinstance(t.get("params"), dict):
+            try:
+                templates.validate(str(t.get("name")), t["params"])
+            except templates.TemplateError as ex:
+                out.append(f"shot {i}: {ex}")
+    return out
+
+
 def validate_plan(data: dict, n_segments: int, allowed: list[str], has_facecam: bool,
-                  modes: list[str] | None = None, max_modes: int = 3) -> Plan:  # fmt: skip
-    plan = Plan.model_validate(data)
+                  modes: list[str] | None = None, max_modes: int = 3, drop_templates: bool = False) -> Plan:  # fmt: skip
+    """drop_templates (the last attempt): a shot whose template can't be used loses only the template and is drawn
+    from its prompt, instead of failing the whole plan."""
+    try:
+        plan = Plan.model_validate(data)
+    except ValidationError as ex:
+        raise PlanError("\n".join([str(ex), *_template_errors(data)])) from ex
     errors: list[str] = []
     expected = 1
     for i, s in enumerate(plan.shots, 1):
@@ -170,7 +199,11 @@ def validate_plan(data: dict, n_segments: int, allowed: list[str], has_facecam: 
                 try:
                     templates.validate(s.template.name, s.template.params)
                 except templates.TemplateError as ex:
-                    errors.append(f"shot {i}: {ex}")
+                    if drop_templates and len(s.prompt) >= 30:
+                        log.warning("shot %d: template dropped, drawn from its prompt: %s", i, ex)
+                        s.template = None
+                    else:
+                        errors.append(f"shot {i}: {ex}")
         expected = s.to_segment + 1
     if expected != n_segments + 1:
         errors.append(f"shots end at segment {expected - 1}, but there are {n_segments} segments")
@@ -343,7 +376,9 @@ def _plan(db: Session, p: Project) -> None:
     from app.services.generation import kits
 
     brief += kits.planner_doc(p)
-    if screen_brief := SCR.planner_block(db, p):
+    if long_form and script.strip():  # real documentation pages, about one every 1½–2 minutes (decision #188)
+        direction_cost += SCR.prepare(db, p, script, duration)
+    if screen_brief := SCR.planner_block(db, p, duration if long_form else 0):
         brief += "\n\n" + screen_brief
     if p.direction:
         brief += "\n\n" + DIR.brief(p.direction)
@@ -374,7 +409,7 @@ def _plan(db: Session, p: Project) -> None:
         used = res.alias
         try:
             plan = validate_plan(extract_json(text), len(segments), allowed, has_facecam,
-                                 modes=modes, max_modes=max_modes)  # fmt: skip
+                                 modes=modes, max_modes=max_modes, drop_templates=attempt > 0)  # fmt: skip
             break
         except (ValueError, ValidationError, PlanError) as e:
             last_err = str(e)[:4000]
@@ -384,6 +419,11 @@ def _plan(db: Session, p: Project) -> None:
                 {"role": "user", "content": P.repair_message(last_err)},
             ]
     if plan is None:
+        keep = get_storage().path(
+            f"projects/{p.id}/failed-plan.txt"
+        )  # it was paid for: keep it to repair by hand
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_text(messages[-2]["content"], "utf-8")
         raise PlanError(f"planner output invalid after retry: {last_err}")
 
     shots = build_shots(plan, segments, words, duration)

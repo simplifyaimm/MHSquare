@@ -397,7 +397,7 @@ def test_narrator_voice_and_story_format_api(api, fake):
     lib = api.get("/api/story/library").json()
     assert (
         lib["narrator"]["speaker"] == "shubh_hi_stories_dramatic"
-        and lib["default_format"] == "hidden_identity"
+        and lib["default_format"] == "dialogue_drama"
     )
     r = api.put("/api/story/narrator", json={"voice": {"model": "bulbul:v3", "speaker": "aditya"}})
     assert r.status_code == 200
@@ -412,7 +412,7 @@ def test_narrator_voice_and_story_format_api(api, fake):
     bad = {"slug": "narrator", "name": "N", "traits": dict(library.STARTER_CAST[0][2])}
     assert api.put("/api/story/characters", json=bad).status_code == 422
     st = api.post("/api/story/stories", json={"target_s": 30}).json()
-    assert st["format"] == "hidden_identity"
+    assert st["format"] == "dialogue_drama"
     assert api.post("/api/story/stories", json={"target_s": 30, "format": "soap"}).status_code == 422
     r = api.patch(f"/api/story/stories/{st['id']}", json={"target_s": 30, "format": "family"})
     assert r.json()["format"] == "family"
@@ -1328,3 +1328,23 @@ def test_thumbnail_art_sits_below_the_banner():
     page = PUB.thumb_html("QQ==", "ये मेरी माँ हैं!", "माँ", "घमंड टूटा", "left")
     assert f"top:{PUB.HEAD_SHIFT}px" in page and 'class="back"' in page
     assert "exactly two arms" in PUB.art_prompt({"art": "x"}, "a")
+
+
+def test_an_illustrated_story_speaks_at_once():
+    sc = {"scene_id": "s1", "location": {"asset": "mansion_hall", "time": "noon"}, "duration_ms": 5000, "cast": [],
+          "timeline": [{"t": 0, "camera": {"shot": "medium"}}, {"t": 700, "line": "l1", "speaker": "a"}]}  # fmt: skip
+    s = P.painted_staging(sc, True, P.PICTURE_LEAD_MS)
+    assert (
+        next(e for e in s["timeline"] if "line" in e)["t"] <= 1200
+        and s["duration_ms"] == 5000 + P.PICTURE_LEAD_MS
+    )
+
+
+def test_three_big_words_and_a_note_fit_the_evidence_thumbnail():
+    import re
+
+    from app.storystudio import publish as PB
+
+    page = PB.evidence_html("", "असली चोर अपना", "अपना", "गुलाबी पर्ची", "right")
+    size = int(re.search(r"font:900 (\d+)px", page).group(1))
+    assert size * 1.2 * 3 + 110 <= PB.THUMB_H - 40

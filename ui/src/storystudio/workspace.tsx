@@ -11,6 +11,7 @@ import {
   STAGE_LABEL,
   useStory,
   useStoryMutations,
+  type PlotEdit,
   type Line,
   type Stage,
   type Story,
@@ -263,8 +264,87 @@ function PremiseBody({ st }: { st: Story }) {
   );
 }
 
+function plotText(v: unknown): string {
+  if (Array.isArray(v)) return v.map(plotText).join(" · ");
+  if (v && typeof v === "object") return Object.values(v).map(plotText).join(": ");
+  return String(v ?? "");
+}
+
+function PlotOutline({ st }: { st: Story }) {
+  const m = useStoryMutations(st.id);
+  const plot = st.outline.plot!;
+  const beats = st.outline.beats ?? [];
+  const open = st.stages.outline?.status === "review";
+  const editable = (["secret", "scheme", "deadline"] as const).filter((k) => k in plot);
+  const box = "w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm";
+  const save = (v: PlotEdit) => m.editOutline.mutate(v);
+  return (
+    <div className="flex flex-col gap-3">
+      <Card>
+        <CardContent className="flex flex-col gap-2 pt-4 text-sm">
+          {editable.map((k) => (
+            <label key={k} className="flex flex-col gap-1">
+              <span className="text-muted">{k}</span>
+              <textarea
+                aria-label={k}
+                rows={2}
+                className={box}
+                disabled={!open}
+                defaultValue={plot[k]}
+                onBlur={(e) => e.target.value !== plot[k] && save({ [k]: e.target.value })}
+              />
+            </label>
+          ))}
+          {Object.entries(plot)
+            .filter(([k]) => !(editable as string[]).includes(k))
+            .map(([k, v]) => (
+              <p key={k}>
+                <span className="text-muted">{k.replace(/_/g, " ")}:</span> {plotText(v)}
+              </p>
+            ))}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent className="flex flex-col gap-2 pt-4 text-sm">
+          {(st.outline.cast ?? []).map((c) => (
+            <p key={c.slug}>
+              <span className="font-medium">{c.name}</span> <span className="text-muted">({c.role})</span>{" "}
+              {c.look}
+            </p>
+          ))}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent className="flex flex-col gap-2 pt-4 text-sm">
+          {beats.map((b, i) => (
+            <label key={i} className="flex gap-3">
+              <span className="w-24 shrink-0 text-muted">
+                {b.kind} · {b.seconds}s
+              </span>
+              <textarea
+                aria-label={`Beat ${i + 1}`}
+                rows={2}
+                className={box}
+                disabled={!open}
+                defaultValue={b.summary}
+                onBlur={(e) =>
+                  e.target.value.trim() &&
+                  e.target.value !== b.summary &&
+                  save({ beats: { [i]: e.target.value } })
+                }
+              />
+            </label>
+          ))}
+        </CardContent>
+      </Card>
+      {m.editOutline.error && <p className="text-sm text-danger">{m.editOutline.error.message}</p>}
+    </div>
+  );
+}
+
 function OutlineBody({ st }: { st: Story }) {
   const beats = st.outline.beats ?? [];
+  if (st.outline.plot) return <PlotOutline st={st} />;
   return (
     <Card>
       <CardContent className="flex flex-col gap-2 pt-4 text-sm">
@@ -302,6 +382,20 @@ function ScreenplayBody({ st }: { st: Story }) {
             ))}
             {!!j.rewrites && <span className="text-muted">{j.rewrites} weak scene(s) rewritten</span>}
             {j.notes && <p className="w-full text-sm text-muted">{j.notes}</p>}
+          </CardContent>
+        </Card>
+      )}
+      {j.lint && (
+        <Card>
+          <CardContent className="flex flex-col gap-1 pt-4 text-sm">
+            <span className="font-medium">Script check</span>
+            {!j.lint.length && <span className="text-success">Everything passed.</span>}
+            {j.lint.map((x, i) => (
+              <p key={i} className={x.level === "fail" ? "text-danger" : "text-warning"}>
+                {x.detail}
+                {x.lines.length > 0 && <span className="text-muted"> ({x.lines.join(", ")})</span>}
+              </p>
+            ))}
           </CardContent>
         </Card>
       )}

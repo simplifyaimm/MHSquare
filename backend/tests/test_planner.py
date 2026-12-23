@@ -1,5 +1,6 @@
 import pytest
 
+from app.services import planner as PL
 from app.services.planner import PlanError, build_shots, extract_json, segment_words, validate_plan
 
 
@@ -108,3 +109,54 @@ def test_long_ai_clip_is_split_to_8s_and_chained():
     assert len(out) == 3 and all(s["end_ms"] - s["start_ms"] <= 8000 for s in out)
     assert out[0]["start_ms"] == 0 and out[-1]["end_ms"] == 20000
     assert [s["depends_on_previous"] for s in out] == [False, True, True]
+
+
+def _one_shot(**shot) -> dict:
+    base = {
+        "from_segment": 1,
+        "to_segment": 1,
+        "visual_type": "code_animation",
+        "prompt": "The editor with the code",
+    }
+    return {"style_guide": {}, "shots": [{**base, **shot}]}
+
+
+def _ide(**params) -> dict:
+    return {"name": "ide", "params": {"file": "Agent.java", "lines": ["class Agent {}"], **params}}
+
+
+def test_unknown_line_colours_do_not_fail_a_plan():
+    tpl = _ide(
+        highlights=[{"lines": [1], "kind": "focus"}, {"lines": [1], "kind": "error"}],
+        terminal=[{"text": "mvn test", "kind": "command"}, {"text": "BUILD SUCCESS", "kind": "success"},
+                  {"text": "x", "kind": "output"}],
+    )  # fmt: skip
+    PL.validate_plan(_one_shot(template=tpl), 1, ["code_animation"], False)
+    m = PL.templates.validate("ide", tpl["params"])
+    assert [h.kind for h in m.highlights] == ["hl", "bad"]
+    assert [t.kind for t in m.terminal] == ["cmd", "ok", "out"]
+
+
+def test_short_prompt_is_fine_when_the_template_says_what_is_shown():
+    plan = PL.validate_plan(_one_shot(prompt="fix card", template=_ide()), 1, ["code_animation"], False)
+    assert "fix card" in plan.shots[0].prompt
+    with pytest.raises(PL.PlanError):
+        PL.validate_plan(_one_shot(prompt="fix card"), 1, ["code_animation"], False)
+
+
+def test_retry_hears_template_errors_even_when_the_plan_does_not_parse():
+    data = _one_shot(template={"name": "ide", "params": {"lines": ["x"]}})  # no file
+    data["shots"].append(
+        {"from_segment": 2, "to_segment": 2, "visual_type": "code_animation", "prompt": "short"}
+    )
+    with pytest.raises(PL.PlanError) as e:
+        PL.validate_plan(data, 2, ["code_animation"], False)
+    assert "shots.1.prompt" in str(e.value) and "shot 1: template ide: file" in str(e.value)
+
+
+def test_last_attempt_drops_a_bad_template_not_the_plan():
+    data = _one_shot(prompt="The editor shows Agent.java being typed", template={"name": "ide", "params": {}})
+    with pytest.raises(PL.PlanError):
+        PL.validate_plan(data, 1, ["code_animation"], False)
+    plan = PL.validate_plan(data, 1, ["code_animation"], False, drop_templates=True)
+    assert plan.shots[0].template is None

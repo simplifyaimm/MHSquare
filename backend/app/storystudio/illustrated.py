@@ -75,7 +75,7 @@ ENC = ("-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt"
 
 
 def check_shots(
-    d: dict, ids: list[str], slugs: set[str], ms: dict[str, int], pace: str = "fast"
+    d: dict, ids: list[str], slugs: set[str], ms: dict[str, int], pace: str = "fast", new: int | None = None
 ) -> list[str]:
     shots = d.get("shots") if isinstance(d, dict) else None
     if not isinstance(shots, list) or not shots:
@@ -86,6 +86,13 @@ def check_shots(
             errs.append(f"shots/{k}: needs lines")
             continue
         order += s["lines"]
+        if new is not None and s.get("same_as") is not None:
+            a = s["same_as"]
+            if not isinstance(a, int) or not 0 <= a < k or shots[a].get("same_as") is not None:
+                errs.append(f"shots/{k}: same_as must be the number of an earlier NEW picture")
+            elif a == k - 1 or shots[k - 1].get("same_as") == a:
+                errs.append(f"shots/{k}: the same picture twice in a row — join the two shots")
+            continue
         bad = [c for c in s.get("characters") or [] if c not in slugs]
         if bad:
             errs.append(
@@ -98,6 +105,9 @@ def check_shots(
         limit = PACES[pace]["limit_ms"]
         if len(s["lines"]) > 1 and sum(ms.get(i, 0) for i in s["lines"]) > limit:
             errs.append(f"shots/{k}: too long (over {limit // 1000} s) — split it")
+    fresh = sum(1 for s in shots if isinstance(s, dict) and s.get("same_as") is None)
+    if new is not None and fresh > new + 1:
+        errs.append(f"{fresh} new pictures: at most {new}; cut back to earlier ones with same_as")
     if order != ids:
         errs.append("every line must be in exactly one shot, in the given order: " + ", ".join(ids))
     if sum(1 for s in shots if isinstance(s, dict) and s.get("hero")) > MAX_HEROES_PER_SCENE:
@@ -109,6 +119,20 @@ def timing(shots: list[dict], starts: dict[str, int], total_ms: int) -> list[tup
     """Each shot's (start, end) in the scene: from its first line's start (the first shot from 0) to the next shot."""
     a = [0 if k == 0 else starts[s["lines"][0]] for k, s in enumerate(shots)]
     return [(a[k], a[k + 1] if k + 1 < len(a) else total_ms) for k in range(len(a))]
+
+
+def new_pictures(total_ms: int, every_s: float) -> int:
+    """How many paintings a talking scene may have (its other shots cut back to them)."""
+    return max(2, round(total_ms / 1000 / every_s))
+
+
+def cut_back(shots: list[dict]) -> None:
+    """A shot that reuses an earlier picture takes over what it shows (never its animated clip)."""
+    for s in shots:
+        if s.get("same_as") is not None:
+            src = shots[s["same_as"]]
+            s.update({k: src.get(k) for k in ("characters", "camera", "picture", "flashback", "today")})
+            s["hero"] = False
 
 
 def with_looks(slugs: list[str], chars) -> list[str]:
@@ -339,6 +363,7 @@ def clip_track(clip: Path, ms: int, out: Path, past: bool = False) -> None:
 def render(db, st) -> str:
     """Storyboard, paint and animate every scene, then join them with the existing dissolves; returns the video key.
     Spends only within the story's budget; stops (keeping what's made) when it runs out."""
+    from app.storystudio import lint, plot
     from app.storystudio import pipeline as P
     from app.storystudio.models import StoryScene
 
@@ -354,6 +379,9 @@ def render(db, st) -> str:
     pacing = (st.meta or {}).get("pacing")
     early_used = sum(1 for k, sc in cache.items() for s in sc.get("shots", []) if s.get("hero")
                      and int(k) < len(at) and at[int(k)] < CLIMAX_FROM * total)  # fmt: skip
+    reuse = None  # talk-driven stories cut back to earlier paintings instead of painting every shot
+    if P.fmt_of(st) in plot.FORMATS:
+        reuse = lint.settings(st.channel)["story.new_picture_every_s"]
     outfits = plan_outfits(db, st, chars, [
         {"cast": [c["char"] for c in r.scene_json.get("cast", [])],
          "lines": [{"speaker": lines[e["line"]].speaker, "text": lines[e["line"]].text}
@@ -384,12 +412,16 @@ def render(db, st) -> str:
                 text = "\n".join(
                     f"{k} [{lines[k].speaker}, {ms[k] / 1000:.1f}s] {lines[k].text}" for k in ids
                 )
+                new = new_pictures(sc["duration_ms"], reuse) if reuse else None
                 d = P._llm(db, st, "illustrate",
                            PR.illustrated_shots(st.title, place, cast_txt, text, min(MAX_HEROES_PER_SCENE, room),
-                                                PACES[pace]),
+                                                PACES[pace], new),
                            max_tokens=6000, temperature=0.5,
-                           validate=lambda d, ids=ids, ms=ms, sl=set(in_scene), pc=pace: check_shots(d, ids, sl, ms, pc))  # fmt: skip
+                           validate=lambda d, ids=ids, ms=ms, sl=set(in_scene), pc=pace, nw=new:
+                           check_shots(d, ids, sl, ms, pc, nw))  # fmt: skip
                 shots = d["shots"]
+                if reuse:
+                    cut_back(shots)
                 for s in shots:
                     if s.get("hero") and room <= 0:
                         s["hero"] = False
@@ -406,6 +438,9 @@ def render(db, st) -> str:
             set_key = backdrops.key_of(loc, light) if loc else None
             tracks = []
             for k, (s, (a, b)) in enumerate(zip(shots, span, strict=True)):
+                if not s.get("key") and s.get("same_as") is not None:
+                    s["key"] = shots[s["same_as"]]["key"]
+                    _save(st, illustrated=dict(cache))
                 if not s.get("key"):
                     if (st.cost_usd or 0) + X.PICTURE_USD > st.budget_usd:
                         raise P.Paused(

@@ -23,6 +23,11 @@ FORMULAS = [
 ]  # fmt: skip
 
 FORMATS = {
+    # the plot-driven formats (plot.py) keep their own ledger: names, setting, scheme, resolution, archetype
+    "dialogue_drama": {"label": "Dialogue drama (a wrong, a scheme, a deadline, proof in public)",
+                       "allows": ["disguised_rich"], "rotation": {}, "fields": (), "common": set()},
+    "first_person_mystery": {"label": "Village mystery (a man remembers a childhood winter; fear turns to grief)",
+                             "allows": [], "rotation": {}, "fields": (), "common": set()},
     "family": {"label": "Family drama (any story)", "allows": [], "rotation": {}, "fields": (), "common": set()},
     "hidden_identity": {
         "label": "Power reveal (hidden identity, kindness rewarded, rise after rejection, second chance, lost heir)",
@@ -55,7 +60,7 @@ FORMATS = {
                    "humiliate", "betray", "betrayed", "justice", "house", "home", "truth", "everyone", "shocked"},
     },
 }  # fmt: skip
-DEFAULT_FORMAT = "hidden_identity"
+DEFAULT_FORMAT = "dialogue_drama"
 
 
 def _norm(s) -> str:

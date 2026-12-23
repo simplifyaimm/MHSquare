@@ -30,19 +30,70 @@ HIDE = """
 .awsdocs-thumb-feedback, #awsdocs-language-selector { display: none !important; }
 html, body { background: #ffffff !important; }
 """
+# other documentation sites: only known cookie-consent boxes. Broad matches like [class*="banner"] hit utility class
+# names (Tailwind) on the main wrapper of some sites and blanked the whole page (docs.langchain.com).
+HIDE_OTHER = """
+#onetrust-consent-sdk, #onetrust-banner-sdk, .cky-consent-container, .cky-overlay, #truste-consent-track,
+#consent_blackbar, [id^="CybotCookiebot"], #cookie-banner, #cookie-consent { display: none !important; }
+html, body { background: #ffffff !important; }
+"""
+AWS_HOSTS = ("docs.aws.amazon.com", "aws.amazon.com")
 
-# floating menus would be painted over the content in a full-page shot: fixed ones go, sticky ones stay in flow
-UNSTICK_JS = r"""() => { for (const el of document.querySelectorAll('body *')) {
+# floating menus would be painted over the content in a full-page shot: fixed ones go, sticky ones stay in flow. A fixed
+# box holding most of the page's text is the page itself (the Java API docs lay out everything in one): it stays.
+UNSTICK_JS = r"""() => { const all = (document.body.innerText || '').length || 1;
+  for (const el of document.querySelectorAll('body *')) {
   const p = getComputedStyle(el).position;
-  if (p === 'fixed') el.style.setProperty('display', 'none', 'important');
-  else if (p === 'sticky') el.style.setProperty('position', 'relative', 'important');
+  if (p === 'fixed') {
+    if ((el.innerText || '').length > all * 0.3) el.style.setProperty('position', 'static', 'important');
+    else el.style.setProperty('display', 'none', 'important');
+  } else if (p === 'sticky') el.style.setProperty('position', 'relative', 'important');
 } }"""
 
+# The text column of any documentation site: the smallest visible block around the page title that still holds most
+# of its paragraphs (side menus and tables of contents fall outside it). AWS keeps its exact column.
+ROOT_JS = r"""(sel) => {
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width >= 300 && r.height >= 40; };
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width >= 60 && r.height > 0; };
+  const fixed = (sel && document.querySelector(sel)) || document.querySelector('#main-col-body');
+  if (fixed) { fixed.setAttribute('data-mh-capture', '1'); return true; }
+  const pick = (() => {
+  const ps = [...document.querySelectorAll('p, li')].filter(p => (p.innerText || '').trim().length > 40
+    && !p.closest('nav, aside, footer, header, [role=navigation]') && shown(p));
+  const h1 = [...document.querySelectorAll('h1')].find(shown);
+  if (h1 && ps.length) {
+    for (let a = h1.parentElement; a && a !== document.body; a = a.parentElement) {
+      if (!seen(a)) continue;
+      const inside = ps.filter(p => a.contains(p)).length;
+      if (inside >= Math.max(2, ps.length * 0.6)) return a;
+    }
+  }
+  for (const s of ['main article', 'article', 'main', '[role=main]', '#content']) {
+    const el = [...document.querySelectorAll(s)].find(seen);
+    if (el) return el;
+  }
+  return document.body;
+  })();
+  pick.setAttribute('data-mh-capture', '1');
+  return false;
+}"""
+
+# app-style pages scroll an inner box (the window never scrolls): open every box around the column so the whole
+# article lays out at full height
+UNCLIP_JS = r"""() => { const root = document.querySelector('[data-mh-capture]');
+  for (let a = root; a; a = a.parentElement) {
+    a.style.setProperty('height', 'auto', 'important'); a.style.setProperty('max-height', 'none', 'important');
+    a.style.setProperty('overflow', 'visible', 'important');
+  } }"""
+
+# side menus, tables of contents and breadcrumbs inside the column are not the article
+SIDE_JS = r"""() => { const root = document.querySelector('[data-mh-capture]');
+  for (const el of root.querySelectorAll('nav, aside, [role=navigation], [role=complementary]'))
+    el.style.setProperty('display', 'none', 'important'); }"""
+
 MAP_JS = r"""(sel) => {
-  const root = (sel && document.querySelector(sel)) || document.querySelector('#main-col-body')
-    || document.querySelector('main') || document.querySelector('[role=main]') || document.body;
+  const root = document.querySelector('[data-mh-capture]');
   root.style.maxWidth = 'none';
-  root.setAttribute('data-mh-capture', '1');
   const r0 = root.getBoundingClientRect();
   const tags = 'h1,h2,h3,h4,p,li,td,th,dt,dd,pre,code,figcaption,caption,a,b,strong,span.title,div.title';
   const out = [];
@@ -84,7 +135,9 @@ def capture(req: dict) -> dict:
         return {"ok": False, "error": f"host not allowed: {u.hostname}"}
     max_h = min(int(req.get("max_height") or MAX_H), MAX_H)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(args=["--disable-dev-shm-usage", "--disable-gpu"], chromium_sandbox=False)
+        browser = pw.chromium.launch(
+            args=["--disable-dev-shm-usage", "--disable-gpu"], chromium_sandbox=False
+        )
         try:
             ctx = browser.new_context(viewport={"width": WIDTH + 80, "height": 1000}, device_scale_factor=SCALE,
                                       java_script_enabled=True, locale="en-US", accept_downloads=False)  # fmt: skip
@@ -99,15 +152,25 @@ def capture(req: dict) -> dict:
                 page.wait_for_load_state("networkidle", timeout=15_000)
             except Exception:  # noqa: BLE001 — some pages never go idle; the content is there
                 pass
-            page.add_style_tag(content=HIDE)
+            host = (urlparse(page.url).hostname or "").lower()
+            aws = any(host == a or host.endswith("." + a) for a in AWS_HOSTS)
+            page.add_style_tag(content=HIDE if aws else HIDE_OTHER)
             # scroll through once so lazy content (price tables, images) loads, then back to the top
             for _ in range(30):
-                if page.evaluate("window.scrollBy(0, 900); window.scrollY + innerHeight >= document.body.scrollHeight"):
+                if page.evaluate(
+                    "window.scrollBy(0, 900); window.scrollY + innerHeight >= document.body.scrollHeight"
+                ):
                     break
                 page.wait_for_timeout(250)
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(800)
             page.evaluate(UNSTICK_JS)
+            if not page.evaluate(
+                ROOT_JS, req.get("selector") or None
+            ):  # another site: column found by the title
+                page.evaluate(UNCLIP_JS)
+                page.evaluate(SIDE_JS)
+                page.wait_for_timeout(400)
             page.evaluate("document.fonts.ready")
             m = page.evaluate(MAP_JS, req.get("selector") or None)
             used = max((b["y"] + b["h"] for b in m["blocks"]), default=m["h"]) + 40  # no blank tail

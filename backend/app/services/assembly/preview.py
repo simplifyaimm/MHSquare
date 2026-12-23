@@ -304,22 +304,17 @@ def recover_interrupted() -> int:
 
 
 # The circle shows the webcam frame's full height (the creator's normal framing; a tighter head-and-shoulders crop
-# looked too zoomed in), with a light grade so a bright room doesn't glow on a dark video: a little less exposure,
-# a little more contrast, and a soft vignette that lets the edge fall off into the background.
+# looked too zoomed in). The picture is the recording's own: NEVER grade it (no brightness, contrast, saturation, gamma
+# or vignette). The creator asked for this twice (2026-12-09 and 2026-12-21, decision #186); a test guards it.
 def face_crop(w: int, h: int) -> str:
     """Centred crop of the recording to the w:h box, keeping the full height for a square (the normal framing)."""
     return f"crop='min(iw,ih*{w}/{h})':'min(ih,iw*{h}/{w})'"
 
 
-FACE_GRADE = "eq=brightness=-0.04:contrast=1.08:saturation=1.08:gamma=0.95,vignette=angle=PI/4.5"
-# a background-removed face-cam already sits on a dark backdrop: only a touch of contrast and a gentle vignette
-KEYED_GRADE = "eq=contrast=1.05:saturation=1.06,vignette=angle=PI/5"
-
-
 @dataclass
 class FaceLayer:
     """The long-form face-cam circle, ready to lay over any stretch of the video: the circle's picture (d × d,
-    keyed / graded once and cached), the round mask, the rim and shadow, where they go, and when the camera is off."""
+    prepared once and cached), the round mask, the rim and shadow, where they go, and when the camera is off."""
 
     clip: Path
     mask: Path
@@ -357,8 +352,8 @@ class FaceLayer:
 FACE_CLIP_VERSION = "c1"  # bump when the circle's picture changes in a way the chain text doesn't show
 
 
-def face_picture(p, profile, cam, w: int, h: int, work: Path, grade: str = FACE_GRADE) -> Path:
-    """The face-cam as a w × h clip, as long as the recording: cropped, and graded, or (background removed) keyed
+def face_picture(p, profile, cam, w: int, h: int, work: Path) -> Path:
+    """The face-cam as a w × h clip, as long as the recording: cropped to the box, colours untouched, or (background removed) keyed
     onto the themed backdrop. Made once per recording, size and look and cached — keying runs per frame, and doing
     it inside a full-resolution pass made a 4K final render crawl. Used for the long-form circle and the Shorts box.
     """
@@ -369,11 +364,10 @@ def face_picture(p, profile, cam, w: int, h: int, work: Path, grade: str = FACE_
         backdrop = _backdrop(profile, p, w, h, work / f"backdrop_{w}x{h}.png")
         inputs += ["-loop", "1", "-i", str(backdrop)]
         chain = (f"[0:v]{face_crop(w, h)}[raw];{key_chain(keyed, 'raw', 'cut')};[cut]scale={w}:{h}:flags=lanczos[k];"
-                 f"[1:v][k]overlay=0:0:shortest=1,{KEYED_GRADE},fps={p.fps},format=yuv420p[c]")  # fmt: skip
+                 f"[1:v][k]overlay=0:0:shortest=1,fps={p.fps},format=yuv420p[c]")  # fmt: skip
         look = chain + backdrop.read_bytes().hex()
     else:
-        tail = f",{grade}" if grade else ""
-        chain = f"[0:v]{face_crop(w, h)},scale={w}:{h}:flags=lanczos{tail},fps={p.fps},format=yuv420p[c]"
+        chain = f"[0:v]{face_crop(w, h)},scale={w}:{h}:flags=lanczos,fps={p.fps},format=yuv420p[c]"
         look = chain
     cache = storage.root / "cache" / "facecam" / str(p.id)
     cache.mkdir(parents=True, exist_ok=True)

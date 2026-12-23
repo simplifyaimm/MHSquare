@@ -90,8 +90,8 @@ export function StoriesHomePage() {
   const stories = useStories();
   const m = useStoryMutations();
   const [brief, setBrief] = useState("");
-  const [seconds, setSeconds] = useState(720);
-  const [budget, setBudget] = useState(4);
+  const [seconds, setSeconds] = useState(900);
+  const [budget, setBudget] = useState(10);
   const [format, setFormat] = useState<string | null>(null);
   if (lib.isLoading) return <p className="text-muted">Loading…</p>;
   if (lib.error) return <p className="text-danger">{lib.error.message}</p>;
@@ -193,6 +193,8 @@ export function StoriesHomePage() {
                   <option value={60}>1 min</option>
                   <option value={180}>3 min</option>
                   <option value={720}>12 min episode</option>
+                  <option value={900}>15 min episode</option>
+                  <option value={960}>16 min episode</option>
                   <option value={1200}>20 min episode</option>
                 </select>
               </label>

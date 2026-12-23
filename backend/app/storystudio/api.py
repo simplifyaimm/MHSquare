@@ -24,7 +24,7 @@ from app.core.db import get_db
 from app.core.deps import get_current_user
 from app.llm.tts import TtsError, VoiceRef, sarvam
 from app.services.storage import get_storage
-from app.storystudio import casting, library, originality, scene_check
+from app.storystudio import casting, library, originality, plot, scene_check
 from app.storystudio import pipeline as P
 from app.storystudio.models import STAGES, Story, StoryCharacter, StoryLine, StoryLocation, StoryScene
 
@@ -358,7 +358,7 @@ def _publish_out(st: Story) -> dict | None:
     return {k: pub.get(k) for k in ("titles", "title", "description", "chapters_text", "tags", "hashtags", "thumb",
                                     "check")} | {  # fmt: skip
         "full_description": PB.full_description(pub),
-        "thumbs": [{**{k: t.get(k) for k in ("idea", "headline", "sub", "source")}, "url": url(t["key"]),
+        "thumbs": [{**{k: t.get(k) for k in ("idea", "headline", "sub", "source", "layout")}, "url": url(t["key"]),
                     "download": url(t["key"], download=f"{name}-thumb{i + 1}.jpg")}
                    for i, t in enumerate(pub.get("thumbs") or [])],
         "shorts": [{**{k: x.get(k) for k in ("n", "title", "hook", "start", "end")}, "url": url(x["key"]),
@@ -498,6 +498,32 @@ def choose(story_id: uuid.UUID, body: ChooseBody, db: Session = Depends(get_db))
     return _story_out(db, st)
 
 
+class PlotEdit(BaseModel):
+    secret: str | None = Field(None, max_length=1000)
+    scheme: str | None = Field(None, max_length=1000)
+    deadline: str | None = Field(None, max_length=300)
+    beats: dict[int, str] = Field(default_factory=dict)  # beat number → new summary
+
+
+@router.put("/stories/{story_id}/outline")
+def edit_outline(story_id: uuid.UUID, body: PlotEdit, db: Session = Depends(get_db)):
+    """Edit the plot of a plot-driven story before its script is written."""
+    st = _get(db, story_id)
+    if P.fmt_of(st) not in plot.FORMATS or P.status(st, "outline") != "review":
+        raise HTTPException(409, "the outline is not open for editing")
+    out = copy.deepcopy(st.outline)
+    for k in ("secret", "scheme", "deadline"):
+        if getattr(body, k) is not None:
+            out["plot"][k] = getattr(body, k).strip()
+    for i, text in body.beats.items():
+        if not 0 <= i < len(out["beats"]) or not text.strip():
+            raise HTTPException(422, f"beat {i}: no such beat, or empty")
+        out["beats"][i]["summary"] = text.strip()[:2000]
+    st.outline = out
+    db.commit()
+    return _story_out(db, st)
+
+
 class LineEdit(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     emotion: str | None = None
@@ -533,6 +559,8 @@ def edit_line(story_id: uuid.UUID, key: str, body: LineEdit, db: Session = Depen
     sp["scenes"] = scenes
     st.screenplay = sp
     P.sync_lines(db, st)
+    if P.fmt_of(st) in plot.FORMATS:
+        plot.recheck(db, st)
     db.commit()
     return _story_out(db, st)
 

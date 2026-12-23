@@ -173,12 +173,18 @@ export type Publish = {
   }[];
 };
 
+/** The plot of a dialogue drama (secret, scheme, deadline...) or a village mystery (contradiction, turn...). */
+export type Plot = Record<string, unknown> & { secret?: string; scheme?: string; deadline?: string };
+export type PlotEdit = { secret?: string; scheme?: string; deadline?: string; beats?: Record<number, string> };
+
 export type Story = StorySummary & {
   premises: Premise[];
   premise: Premise | Record<string, never>;
   outline: {
     title?: string;
-    beats?: { name: string; summary: string; seconds: number; location?: string }[];
+    beats?: { name: string; summary: string; seconds: number; location?: string; kind?: string }[];
+    plot?: Plot;
+    cast?: { slug: string; name: string; name_hi?: string; role: string; look: string; problem?: string }[];
   };
   screenplay: { title?: string; title_en?: string; scenes?: ScreenplayScene[] };
   judge: {
@@ -186,6 +192,7 @@ export type Story = StorySummary & {
     weak_scenes?: { index: number; why: string }[];
     notes?: string;
     rewrites?: number;
+    lint?: { level: "fail" | "warn"; check: string; detail: string; lines: string[] }[];
   };
   meta: { costs?: Record<string, number>; scene_notes?: Record<string, string> };
   lines: Line[];
@@ -257,6 +264,7 @@ export function useStoryMutations(id?: string) {
       api(`/story/stories/${id}/stages/${v.stage}/run`, json("POST", { only: v.only ?? null })),
     ),
     approve: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/approve`, json("POST"))),
+    editOutline: m((v: PlotEdit) => api(`/story/stories/${id}/outline`, json("PUT", v))),
     reopen: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/reopen`, json("POST"))),
     choose: m((v: { index?: number; custom?: string }) =>
       api(`/story/stories/${id}/premise`, json("POST", v)),

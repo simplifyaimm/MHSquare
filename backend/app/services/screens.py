@@ -13,6 +13,7 @@ import base64
 import html as htmllib
 import io
 import json
+import logging
 import re
 from urllib.parse import urlparse
 
@@ -25,11 +26,19 @@ from app.core.config import get_settings
 from app.models import Asset, Project
 from app.services.storage import get_storage
 
+log = logging.getLogger(__name__)
+
 KIND = "screen"
+# official documentation sites a video may show, subdomains included (page-capture's CAPTURE_HOSTS adds the hosts
+# their pages load styles and fonts from). Official docs only: never blogs or forums.
 HOSTS = (
-    "docs.aws.amazon.com",
-    "aws.amazon.com",
-)  # what a script's links may point to (page-capture allow-list)
+    "docs.aws.amazon.com", "aws.amazon.com", "spring.io", "docs.oracle.com", "docs.anthropic.com", "docs.claude.com",
+    "platform.claude.com", "platform.openai.com", "developers.openai.com", "docs.langchain.com",
+    "python.langchain.com", "docs.docker.com", "kubernetes.io", "docs.python.org", "developer.mozilla.org",
+    "docs.github.com", "learn.microsoft.com", "cloud.google.com",
+)  # fmt: skip
+SECONDS_PER_SCREEN = 105  # the rhythm: about one real page every 1½–2 minutes of video
+MAX_AUTO = 8  # pages captured for one video (script links first, then the ones the picker suggests)
 _URL = re.compile(r"https://[A-Za-z0-9.-]+(?:/[^\s)\]>\"'`|]*)?")
 REF = re.compile(r"SCREEN\[([a-z0-9-]{2,60})\]")
 MAX_PER_SHOT = 2
@@ -113,6 +122,77 @@ def capture_script_links(db: Session, p: Project, script: str) -> tuple[list[Ass
     return got, errors
 
 
+# ---------------------------------------------------------------- pages picked for the video
+
+SUGGEST_SYSTEM = """You choose official documentation pages to show on screen in a tech YouTube video, as proof of
+what the narrator says (an API name, a parameter, a limit, a table, a code sample, a definition).
+
+Rules:
+- Only pages on these official documentation sites: {hosts}. Never blogs, forums, GitHub repos or marketing pages.
+- Give exact, current English URLs you are confident exist (https, no #fragments, no query strings). A wrong URL is
+  simply skipped, so prefer the well-known stable page (the reference or user-guide page for that feature).
+- One page per idea the script explains; pick the pages that show the idea best. Spread them over the whole script.
+- Most important first.
+Reply with ONLY JSON: {{"pages": [{{"url": "https://...", "shows": "what on the page proves which point"}}]}}"""
+
+
+def target_count(duration_ms: int) -> int:
+    """Pages a video should show: about one every 1½–2 minutes (at least 2, at most MAX_AUTO)."""
+    return max(2, min(MAX_AUTO, round(duration_ms / 1000 / SECONDS_PER_SCREEN)))
+
+
+def suggest(script: str, want: int, have: list[str]) -> tuple[list[str], float]:
+    """Documentation URLs for the script's ideas (allow-listed hosts only, none already captured), and the cost."""
+    from app.llm import client as llm
+    from app.services import routing
+    from app.services.planner import extract_json
+
+    cfg = routing.load()
+    have_note = ("\n\nALREADY ON SCREEN (do not repeat):\n" + "\n".join(have)) if have else ""
+    text, res = llm.chat(
+        cfg.planner.model,
+        [{"role": "user", "content": f"SCRIPT:\n{script.strip()[:24000]}{have_note}\n\nGive up to {want + 3} pages."}],
+        system=SUGGEST_SYSTEM.format(hosts=", ".join(HOSTS)), fallbacks=cfg.planner.fallbacks, max_tokens=3000,
+        temperature=0.2,
+    )  # fmt: skip
+    try:
+        pages = extract_json(text).get("pages") or []
+    except ValueError:
+        return [], res.cost_usd
+    raw = " ".join(str(x.get("url", "")) for x in pages if isinstance(x, dict))
+    return [u for u in urls_in(raw) if u not in have], res.cost_usd
+
+
+def prepare(db: Session, p: Project, script: str, duration_ms: int) -> float:
+    """Capture the pages a video shows before it is planned: the script's own documentation links first, then pages
+    the picker suggests, until the video has its target count. Never fails the planning: a page that does not load
+    (moved, 404, no readable text) is skipped. Returns the AI cost."""
+    want = target_count(duration_ms)
+    got = {(a.meta or {}).get("url") for a in screens_of(db, p)}
+    cost = 0.0
+    for url in urls_in(script)[:MAX_AUTO]:
+        if url not in got:
+            try:
+                got.add(capture(db, p, url).meta["url"])
+            except ScreenError as e:
+                log.info("script link skipped: %s", e)
+    if len(got) >= want:
+        return cost
+    try:
+        urls, cost = suggest(script, want - len(got), sorted(u for u in got if u))
+    except Exception as e:  # noqa: BLE001 — the video is still planned without suggested pages
+        log.warning("documentation pages not suggested: %s", e)
+        return cost
+    for url in urls:
+        if len(got) >= want:
+            break
+        try:
+            got.add(capture(db, p, url).meta["url"])
+        except ScreenError as e:
+            log.info("suggested page skipped: %s", e)
+    return cost
+
+
 # ---------------------------------------------------------------- planner brief
 
 
@@ -134,7 +214,7 @@ def _landmarks(blocks: list[dict], n: int = 28) -> list[str]:
     return out[:n]
 
 
-def planner_block(db: Session, p: Project) -> str:
+def planner_block(db: Session, p: Project, duration_ms: int = 0) -> str:
     rows = []
     for a in screens_of(db, p):
         m = a.meta or {}
@@ -142,7 +222,14 @@ def planner_block(db: Session, p: Project) -> str:
         rows.append(f"- SCREEN[{m['slug']}] — {m.get('title', '')} ({m['url']})\n  text on it: {marks}")
     if not rows:
         return ""
+    rhythm = ""
+    if duration_ms:
+        n = min(target_count(duration_ms), len(rows) * 2)
+        rhythm = (f"RHYTHM: put a real page on screen in about {n} shots, spread evenly through the video (about one "
+                  "every 1½–2 minutes, never two in a row, none in the first 20 seconds), each long enough to read the "
+                  "circled line (at least 5 seconds). ")  # fmt: skip
     return ("## REAL SCREENS (captured from the official documentation — use them, viewers trust the real page)\n"
+            + rhythm +
             "Where the narration talks about something one of these pages shows, put the page on screen: write "
             'SCREEN[slug] in the shot prompt followed by the exact on-page text to scroll to and circle, e.g. '
             'SCREEN[bedrock-pricing] "Flex" "Batch". Use only texts listed below (they are what is really on the '

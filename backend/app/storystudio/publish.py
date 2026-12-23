@@ -142,8 +142,20 @@ def _character_time(tl: list[dict], slug: str, screenplay: dict) -> float | None
     return None if best is None else (best["t"] + best["end"]) / 2
 
 
+ART_LAYOUT = {
+    "evidence": "COMPOSITION (overrides the rest): ONE big face on the {face} side with the object held up beside it; the "
+                "{words} 45% of the frame is plain dark background, because words go there. ",
+    "before_after": "COMPOSITION (overrides the rest): a SPLIT picture of the SAME person: the left half humiliated and "
+                    "alone in cold light, the right half standing tall and respected in warm light. ",
+}  # fmt: skip
+
+
 def art_prompt(t: dict, who: str) -> str:
-    return (
+    words = "right" if t.get("sub_side") == "right" else "left"
+    layout = ART_LAYOUT.get(t.get("layout", ""), "").format(
+        words=words, face="left" if words == "right" else "right"
+    )
+    return layout + (
         "YouTube thumbnail ART for a Hindi drama channel, 16:9, high click-through. Redraw these cartoon "
         "characters as a polished cinematic illustration (premium animated-film poster look, semi-realistic, rich "
         f"detail), keeping each one's identity from the references: {who}. Picture: {t.get('art', '')}. "
@@ -173,7 +185,37 @@ HEAD_SHIFT = (
 )
 
 
-def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: str, seed: int = 1) -> str:
+SPLIT = ('<div style="position:absolute;top:0;bottom:0;left:50%;width:10px;margin-left:-5px;background:#ffd400;'
+         'transform:skewX(-4deg);box-shadow:0 0 24px rgba(0,0,0,.7)"></div>')  # fmt: skip
+
+
+def evidence_html(art_b64: str, headline: str, highlight: str, sub: str, side: str) -> str:
+    """One face and the proof on one side; the words stacked big on the dark other side, no banner."""
+    hl, words = (highlight or "").split(), headline.split()
+    longest = max((len(w) for w in words), default=1)
+    size = min(
+        170, int(1000 / max(5, longest)), int((550 if sub.strip() else 660) / 1.2 / max(2, len(words)))
+    )
+    rows = "".join(
+        f'<div style="color:{"#ffd400" if w in hl else "#fff"}">{html.escape(w)}</div>' for w in words
+    )
+    box = f'<div class="sub">{html.escape(sub.strip())}</div>' if sub.strip() else ""
+    s, end = ("right", "end") if side == "right" else ("left", "start")
+    return f"""<style>
+.bg{{position:absolute;inset:0;background:url(data:image/jpeg;base64,{art_b64}) center/cover;
+  filter:contrast(1.08) saturate(1.15)}}
+.dark{{position:absolute;inset:0;background:linear-gradient(to {s},transparent 45%,rgba(8,6,14,.88) 68%)}}
+.words{{position:absolute;{s}:44px;top:0;bottom:0;width:560px;display:flex;flex-direction:column;justify-content:center;
+  text-align:{s};font:900 {size}px/1.2 {FONT};text-shadow:0 6px 0 rgba(0,0,0,.6),0 0 26px rgba(0,0,0,.6)}}
+.sub{{align-self:flex-{end};margin-top:22px;padding:6px 26px 12px;background:#ffd400;color:#111;font-size:58px;
+  text-shadow:none;white-space:nowrap}}
+</style><div class="bg"></div><div class="dark"></div><div class="words">{rows}{box}</div>"""
+
+
+def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: str, seed: int = 1,
+               layout: str = "") -> str:  # fmt: skip
+    if layout == "evidence":
+        return evidence_html(art_b64, headline, highlight, sub, sub_side)
     rng = random.Random(seed)  # noqa: S311 — torn-paper edges, not security
     words = html.escape(headline.strip())
     hl = html.escape((highlight or "").strip())
@@ -207,7 +249,7 @@ def thumb_html(art_b64: str, headline: str, highlight: str, sub: str, sub_side: 
 .burst{{position:absolute;bottom:150px;{side}:{40 + 20}px;width:84px;height:84px;transform:scaleX({1 if side == "left" else -1})}}
 .burst line{{stroke:#ffd400;stroke-width:9;stroke-linecap:round}}
 </style>
-<div class="back"></div><div class="bg"></div><div class="vig"></div><div class="top"></div>
+<div class="back"></div><div class="bg"></div>{SPLIT if layout == "before_after" else ""}<div class="vig"></div><div class="top"></div>
 <div class="banner-under"></div>
 <div class="banner"><div class="words">{words}</div></div>
 <div class="sub">{html.escape(sub.strip())}<svg viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M5 14 Q150 2 295 12"/></svg></div>

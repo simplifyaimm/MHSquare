@@ -338,13 +338,13 @@ Rules:
 # ------------------------------------------------------------------ publish pack (titles, description, thumbnails, Shorts)
 CTR_RULES = """What makes a Hindi drama get clicked (YouTube, India, mobile first) — power reveals, emotional injustice, family
 betrayal alike:
-- Title: ONE long Hindi curiosity line (60–95 characters, Devanagari; a few English words people really use are fine)
-  that states the injustice/humiliation AND hints at the turn, with the strongest words in the first ~45 characters
-  (mobile cuts the rest): "जिसे भिखारन समझकर भगाया, वही निकली ... की मालकिन!", "शादी में गरीब माँ को सबके सामने
-  बेइज़्ज़त किया, फिर दूल्हे ने जो किया...". Emotional contrast (insult ↔ power, cruelty ↔ love), a concrete place or
-  symbol (होटल, शादी, कंपनी, वसीयत), an exclamation at the end. Never a lie about the story, no ALL CAPS English, no
+- Title: ONE Hindi curiosity line (55–90 characters, Devanagari; a few English words people really use are fine): who
+  was wronged and how + the turn, and STOP at the action, before its result, with the strongest words in the first ~45
+  characters (mobile cuts the rest): "बहू ने नौकरानी पर लगाया हार चोरी का इल्ज़ाम, फिर CCTV चला...", "अस्पताल ने बूढ़ी माँ को
+  बाहर लिटाया, रात की नर्स ने तोड़ा एक नियम". Name a concrete place or object (तहसील, चिट्ठी, CCTV, वसीयत). Never end on
+  "वही निकला/निकली ... मालिक", never "सबके होश उड़ गए", never a "| Hindi Kahani" tail. Never a lie about the story, no ALL CAPS English, no
   emoji spam, no "Part 1" unless it is one.
-- Thumbnail: 2–4 huge Hindi words with ONE highlighted word, a small 2–3-word sub-hook in a yellow box, max two
+- Thumbnail: 2–4 huge Hindi words with ONE highlighted word, at most a 2-word sub-hook in a yellow box (6 words in all), max two
   characters with big readable faces and opposite emotions (arrogant ↔ calm, cruel ↔ hurt, shocked ↔ dignified), one
   place/status symbol in the background (wedding gate, hotel entrance, office tower, car), warm glowing light, high
   contrast. EVERY character's face is fully visible, lit and expressive — never a silhouette, never a dark or
@@ -370,12 +370,15 @@ Lines (index [start-end s] speaker: text):
 {timeline}
 
 Return JSON:
-{{"titles": [3 × {{"text", "ctr" (your honest 1–10 click-through estimate), "why" (one line)}}] — best first,
+{{"titles": [5 × {{"text", "ctr" (your honest 1–10 click-through estimate), "why" (one line)}}] — best first,
  "description": "the full description WITHOUT the chapter list and WITHOUT hashtags (they are added after it)",
  "chapters": [6–12 × {{"line": index of the line where it starts (the first is 0), "title": "2–5 Hindi words"}}],
  "tags": [15–25 search tags, Hindi and Hinglish/English mixed],
  "hashtags": [3–5, e.g. "#hindikahani"],
- "thumbs": [3 DIFFERENT × {{"idea" (one line), "moment_line": index of the line whose picture best shows the moment,
+ "thumbs": [3 DIFFERENT, one of each layout in this order: "confrontation" (accuser and accused face to face), "evidence"
+   (ONE shocked face large on one side, the object that proves it held up beside the face; the other side dark and empty
+   for the words), "before_after" (the same person humiliated on the left half, standing tall on the right half) ×
+   {{"layout", "idea" (one line), "moment_line": index of the line whose picture best shows the moment,
    "characters": [1–2 slugs], "art": "for an illustrator: who is where (left/right), pose, expression, the status
    symbol and background, lighting", "headline": "2–4 Hindi words, true to the story (call people what they are in it: a decorator is not a maid)", "highlight": "ONE word of the headline",
    "sub": "2–3 Hindi words", "sub_side": "left|right" (the side WITHOUT the main face)}}],
@@ -448,9 +451,17 @@ Reply: {{"outfits": [{{"char": "...", "scenes": [0, 1], "look": "..."}}]}}"""
 
 
 def illustrated_shots(
-    title: str, place: str, cast: str, lines: str, max_heroes: int, pace: dict | None = None
+    title: str,
+    place: str,
+    cast: str,
+    lines: str,
+    max_heroes: int,
+    pace: dict | None = None,
+    new: int | None = None,
 ) -> str:
     """Shot list for an illustrated scene: one painted picture per beat, each showing exactly what its lines say."""
+    from app.storystudio.plot_prompts import reuse_rule
+
     pace = pace or {"lines": "1-3", "max_s": 10}
     return f"""Episode: {title}
 Place of this scene: {place}
@@ -489,4 +500,4 @@ For each shot give:
   shock, a reveal, tears, a bow); otherwise false
 - "motion": for hero shots only: what visibly moves over 5 seconds, small and natural (a head turns, tears fall, a hand
   trembles, people step back), never anyone new appearing
-Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "flashback": false, "today": false, "hero": false, "motion": ""}}]}}"""
+{reuse_rule(new) if new else ""}Reply: {{"shots": [{{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "flashback": false, "today": false, "hero": false, "motion": ""}}]}}"""
