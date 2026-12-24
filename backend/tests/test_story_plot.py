@@ -273,3 +273,14 @@ def test_plot_can_be_edited_only_while_the_outline_is_open(story, logged_in):
     P.mark(st, "outline", "approved")
     db.commit()
     assert c.put(u, json={"deadline": "x"}, headers=h).status_code == 409
+
+
+def test_split_long_breaks_an_overlong_shot_and_keeps_same_as():
+    ms = {"a": 5000, "b": 5000, "c": 5000, "d": 3000}
+    d = {"shots": [{"lines": ["a", "b", "c"], "picture": "p", "camera": "wide", "hero": True},
+                   {"lines": ["d"], "same_as": 0}]}  # fmt: skip
+    IL.split_long(d, ms, "fast")
+    assert [s["lines"] for s in d["shots"]] == [["a", "b"], ["c"], ["d"]]
+    assert d["shots"][1]["hero"] is False and d["shots"][1]["camera"] == "close"
+    assert d["shots"][2]["same_as"] == 0
+    assert IL.check_shots(d, ["a", "b", "c", "d"], set(), ms, new=3) == []

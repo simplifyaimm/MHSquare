@@ -116,6 +116,42 @@ def check_shots(
     return errs
 
 
+def split_long(d: dict, ms: dict[str, int], pace: str = "fast") -> None:
+    """Split a new picture's shot that runs past the pace limit at line boundaries, instead of failing the scene.
+
+    The extra parts are new pictures of the same moment from a different distance; later same_as numbers follow.
+    """
+    shots = d.get("shots") if isinstance(d, dict) else None
+    if not isinstance(shots, list):
+        return
+    limit, out, where = PACES[pace]["limit_ms"], [], {}
+    for k, s in enumerate(shots):
+        where[k] = len(out)
+        lines = s.get("lines") if isinstance(s, dict) else None
+        if not isinstance(lines, list) or len(lines) < 2 or s.get("same_as") is not None or \
+                sum(ms.get(i, 0) for i in lines) <= limit:  # fmt: skip
+            out.append(s)
+            continue
+        parts, cur, t = [], [], 0
+        for i in lines:
+            if cur and t + ms.get(i, 0) > limit:
+                parts.append(cur)
+                cur, t = [], 0
+            cur.append(i)
+            t += ms.get(i, 0)
+        parts.append(cur)
+        for n, p in enumerate(parts):
+            c = {**s, "lines": p}
+            if n:
+                c["hero"] = False
+                c["camera"] = "close" if s.get("camera") != "close" else "medium"
+            out.append(c)
+    for s in out:
+        if isinstance(s, dict) and isinstance(s.get("same_as"), int) and s["same_as"] in where:
+            s["same_as"] = where[s["same_as"]]
+    d["shots"] = out
+
+
 def timing(shots: list[dict], starts: dict[str, int], total_ms: int) -> list[tuple[int, int]]:
     """Each shot's (start, end) in the scene: from its first line's start (the first shot from 0) to the next shot."""
     a = [0 if k == 0 else starts[s["lines"][0]] for k, s in enumerate(shots)]
@@ -191,17 +227,133 @@ def check_outfits(d: dict, chars: set[str], n: int) -> list[str]:
     return errs
 
 
+def _outfit_id(char: str, look: str, art_key: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(f"{char}|{' '.join(look.lower().split())}|{art_key}".encode()).hexdigest()[:24]
+
+
+def _outfit_library(channel: str) -> dict:
+    from app.storystudio import pipeline as P
+
+    key = f"storystudio/{channel}/outfit_library.json"
+    st = P.get_storage()
+    return json.loads(st.open(key).read()) if st.exists(key) else {}
+
+
+def _save_outfit_library(channel: str, lib: dict) -> None:
+    import io
+
+    from app.storystudio import pipeline as P
+
+    P.get_storage().put_stream(
+        f"storystudio/{channel}/outfit_library.json", io.BytesIO(json.dumps(lib).encode())
+    )
+
+
+# ------------------------------------------------------------------ acts, clips, wording (#191)
+
+TURN_AT = 0.55  # where a mystery turns (its lint puts the turn at 45-65%)
+
+
+def act_groups(at: list[int], total: int) -> list[list[int]]:
+    """The scenes in 3-4 acts by running time (hook and setup, rising, turn, climax and ending): one storyboard call
+    each instead of one per scene."""
+    n = len(at)
+    k = 4 if n >= 8 else 3 if n >= 3 else 1
+    groups: list[list[int]] = [[] for _ in range(k)]
+    for i, t in enumerate(at):
+        groups[min(k - 1, int(k * t / total) if total else 0)].append(i)
+    return [g for g in groups if g]
+
+
+def clip_plan(at: list[int], total: int, n: int) -> dict[int, int]:
+    """How many animated clips each scene may have: the hook, the turn and the climax first (#191)."""
+    if n <= 0 or not at:
+        return {}
+    if n == 1:
+        marks = [0.85]
+    elif n == 2:
+        marks = [0.0, 0.85]
+    elif n == 3:
+        marks = [0.0, TURN_AT, 0.85]
+    else:
+        marks = [0.0, TURN_AT] + [0.75 + 0.2 * j / (n - 3) for j in range(n - 2)]
+    out: dict[int, int] = {}
+    for m in marks:
+        i = max(j for j, t in enumerate(at) if t <= m * total) if total else 0
+        out[i] = out.get(i, 0) + 1
+    return out
+
+
+SAFE_WORDS = [  # wording the picture filter tends to refuse → wording it paints (checked before any picture is paid for)
+    (r"\bas (?:s?he|they) (?:was|were) then\b", "in those younger years"),
+    (r"\b(?:dead body|corpse)\b", "a still figure under a white sheet"),
+    (r"\bblood(?:y|stained)?\b", "a dark red mark"),
+    (r"\bwound(?:ed|s)?\b", "bandaged"),
+    (r"\bslap(?:s|ped|ping)?\b", "raises a hand in anger at"),
+    (r"\b(?:shirtless|bare-chested|naked)\b", "in a plain cotton vest"),
+    (r"\bbath(?:e|es|ing)?\b", "washing up"),
+    (r"\bdrunk(?:en)?\b", "worn-out"),
+    (r"\b(?:cigarette|beedi|smoking)\b", "a cup of tea"),
+    (r"\bkiss(?:es|ed|ing)?\b", "embrace"),
+    (r"\bsuicid(?:e|al)\b", "deep sorrow"),
+    (r"\b(?:ghost(?:ly)?|spirit|demon|possessed)\b", "a pale shadow"),
+]
+
+
+def clips_wanted(st, cfg: dict) -> int:
+    """The episode's own number of animated clips, else the channel's default (3)."""
+    n = (st.meta or {}).get("clips_per_episode")
+    return int(n) if isinstance(n, int) and 0 <= n <= 6 else int(cfg["story.clips_per_episode"])
+
+
+def limit_clips(cache: dict, n: int, at: list[int], total: int) -> None:
+    """Keep at most n hero shots (fewer asked for after planning): the climax first, then the hook, then the turn."""
+    heroes = [
+        (int(k), j) for k, sc in cache.items() for j, sh in enumerate(sc.get("shots", [])) if sh.get("hero")
+    ]
+    if len(heroes) <= n:
+        return
+
+    def rank(h):
+        t = at[h[0]] / total if total and h[0] < len(at) else 0
+        return 0 if t >= 0.72 else 1 if t < 0.15 else 2
+
+    for i, j in sorted(heroes, key=rank)[n:]:
+        cache[str(i)]["shots"][j]["hero"] = False
+
+
+def safe_wording(prompt: str) -> tuple[str, list[str]]:
+    """The prompt with likely-refused wording rewritten, and what changed."""
+    import re
+
+    changes = []
+    for pat, new in SAFE_WORDS:
+        found = re.findall(pat, prompt, flags=re.I)
+        if found:
+            changes += [f"{w} → {new}" for w in dict.fromkeys(found)]
+            prompt = re.sub(pat, new, prompt, flags=re.I)
+    return prompt, changes
+
+
 def paint_outfits(db, st, chars) -> list[dict]:
     """Paint the missing outfit references (the character's own art, in the new clothes); returns the outfits."""
     from app.storystudio import pipeline as P
 
     outfits = [dict(o) for o in (st.meta or {}).get("outfits") or []]
+    library = _outfit_library(st.channel)
     for o in outfits:
         if o.get("key"):
             continue
-        if (st.cost_usd or 0) + X.PICTURE_USD > st.budget_usd:
-            raise P.Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
         c = chars[o["char"]]
+        lib_key = _outfit_id(o["char"], o["look"], SP.art_of(c)["sprites"]["stand"]["raw"])
+        if library.get(lib_key) and P.get_storage().exists(library[lib_key]):
+            o["key"] = library[lib_key]  # the same person in the same clothes in an earlier episode (#191)
+            _save(st, outfits=[dict(x) for x in outfits])
+            continue
+        if (st.cost_usd or 0) + X.PICTURE_USD > P.spend_limit(st):
+            raise P.Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
         img, cost = SPV.call_picture(
             P.story_route(st, "thumbnails"),
             f"{STYLE} Character reference: ONE person, full body, standing, facing the viewer, on a plain flat light "
@@ -209,11 +361,13 @@ def paint_outfits(db, st, chars) -> list[dict]:
             f"build — but now wearing {o['look']}. Nothing else in the picture. {NO_TEXT}",
             [P._path(SP.art_of(c)["sprites"]["stand"]["raw"])],
         )
-        P._record(st, "illustrate", cost or X.PICTURE_USD)
+        P._record(st, "art", cost or X.PICTURE_USD)
         with tempfile.TemporaryDirectory() as td:
             f = Path(td) / "o.png"
             f.write_bytes(img)
             o["key"] = P._put(P._key(st, "outfits", f"{o['char']}-{X.new_id()}.png"), f)
+        library[lib_key] = o["key"]
+        _save_outfit_library(st.channel, library)
         _save(st, outfits=[dict(x) for x in outfits])
         db.commit()
     return outfits
@@ -235,10 +389,14 @@ def plan_outfits(db, st, chars, scenes: list[dict]) -> list[dict]:
             f"Scene {i}: " + " ".join(f"[{ln['speaker']}] {ln['text']}" for ln in sc["lines"])
             for i, sc in enumerate(scenes)
         )
-        d = P._llm(db, st, "illustrate", PR.story_outfits(st.title, cast, text), max_tokens=3000, temperature=0.3,
+        d = P._llm(db, st, "scene_plan", PR.story_outfits(st.title, cast, text), max_tokens=4000, temperature=0.3,
                    validate=lambda d: check_outfits(d, set(who), len(scenes)))  # fmt: skip
+        objects = [{"name": str(o.get("name", ""))[:60], "look": str(o.get("look", ""))[:300]}
+                   for o in (d.get("objects") or []) if isinstance(o, dict) and o.get("name") and o.get("look")][:6]  # fmt: skip
         _save(
-            st, outfits=[{"char": o["char"], "scenes": o["scenes"], "look": o["look"]} for o in d["outfits"]]
+            st,
+            outfits=[{"char": o["char"], "scenes": o["scenes"], "look": o["look"]} for o in d["outfits"]],
+            objects=objects,
         )
         db.commit()
     return paint_outfits(db, st, chars)
@@ -374,13 +532,10 @@ def render(db, st) -> str:
     chars = {c.slug: c for c in P.cast_of(db, st.channel)}
     locs = {loc.slug: loc for loc in P.locations_of(db, st.channel)}
     cache = dict((st.meta or {}).get("illustrated") or {})
-    heroes_left = MAX_HEROES - sum(1 for sc in cache.values() for s in sc.get("shots", []) if s.get("hero"))
     out_keys = []
     at = P.scene_starts(st, [r.scene_json for r in rows]) if rows else []
     total = (at[-1] + rows[-1].scene_json["duration_ms"]) if rows else 0
     pacing = (st.meta or {}).get("pacing")
-    early_used = sum(1 for k, sc in cache.items() for s in sc.get("shots", []) if s.get("hero")
-                     and int(k) < len(at) and at[int(k)] < CLIMAX_FROM * total)  # fmt: skip
     reuse = None  # talk-driven stories cut back to earlier paintings instead of painting every shot
     fmt, cfg = P.fmt_of(st), lint.settings(st.channel)
     if fmt in plot.FORMATS:  # a longer episode spaces its new pictures out, to stay in the budget (#189)
@@ -391,52 +546,83 @@ def render(db, st) -> str:
         {"cast": [c["char"] for c in r.scene_json.get("cast", [])],
          "lines": [{"speaker": lines[e["line"]].speaker, "text": lines[e["line"]].text}
                    for e in r.scene_json["timeline"] if e.get("line") in lines]} for r in rows])  # fmt: skip
-    count = {"heroes_left": heroes_left, "early_used": early_used}
+    clips = clip_plan(at, total, clips_wanted(st, cfg))
+    objects = "\n".join(f"- {o['name']}: {o['look']}" for o in (st.meta or {}).get("objects") or [])
 
-    def board(row):  # noqa: C901
-        """The scene's storyboard (made once, then cached) and what its pictures need."""
+    def info(row) -> dict:
+        """What a scene's storyboard needs: its lines, place, cast and limits."""
         sc, i = row.scene_json, row.index
-        sid = str(i)
         evs = [e for e in sc["timeline"] if e.get("line") in lines]
         ids = [e["line"] for e in evs]
-        starts = {e["line"]: e["t"] for e in evs}
         ms = {k: lines[k].duration_ms for k in ids}
         loc = locs.get((sc.get("location") or {}).get("asset", ""))
         place = backdrops.describe(loc) if loc else str((sc.get("location") or {}).get("asset", ""))
         in_scene = list(dict.fromkeys([c["char"] for c in sc.get("cast", [])] +
-                                          [lines[k].speaker for k in ids if lines[k].speaker in chars]))  # fmt: skip
+                                      [lines[k].speaker for k in ids if lines[k].speaker in chars]))  # fmt: skip
         in_scene = one_look(with_looks(in_scene, chars), i, outfits)
-        entry = dict(cache.get(sid) or {})
-        pace = pace_of(at[i] if i < len(at) else 0, total, pacing)
-        room = hero_room(at[i] if i < len(at) else 0, total, count["heroes_left"], count["early_used"])
-        if entry.get("ids") != ids:
-            cast_txt = "\n".join(
-                f"- {s}: {chars[s].name} — {look_in(chars[s], s, i, outfits)}" for s in in_scene if s in chars
-            )
-            text = "\n".join(f"{k} [{lines[k].speaker}, {ms[k] / 1000:.1f}s] {lines[k].text}" for k in ids)
-            new = new_pictures(sc["duration_ms"], reuse) if reuse else None
-            d = P._llm(db, st, "illustrate",
-                           PR.illustrated_shots(st.title, place, cast_txt, text, min(MAX_HEROES_PER_SCENE, room),
-                                                PACES[pace], new),
-                           max_tokens=6000, temperature=0.5,
-                           validate=lambda d, ids=ids, ms=ms, sl=set(in_scene), pc=pace, nw=new:
-                           check_shots(d, ids, sl, ms, pc, nw) + strategy.picture_errors(fmt, d.get("shots") or [], cfg))  # fmt: skip
-            shots = d["shots"]
+        worn = "".join(f"Outfit in this scene: {c} wears {outfit_of(c, i, outfits)['look']}\n"
+                       for c in in_scene if outfit_of(c, i, outfits))  # fmt: skip
+        return {"index": i, "ids": ids, "ms": ms, "starts": {e["line"]: e["t"] for e in evs}, "loc": loc,
+                "place": place, "slugs": [c for c in in_scene if c in chars], "outfits": worn,
+                "pace": PACES[pace_of(at[i] if i < len(at) else 0, total, pacing)],
+                "pace_name": pace_of(at[i] if i < len(at) else 0, total, pacing), "clips": clips.get(i, 0),
+                "new": new_pictures(sc["duration_ms"], reuse) if reuse else None,
+                "lines": "\n".join(f"{k} [{lines[k].speaker}, {ms[k] / 1000:.1f}s] {lines[k].text}" for k in ids)}  # fmt: skip
+
+    infos = {row.index: info(row) for row in rows}
+    everyone = sorted({c for x in infos.values() for c in x["slugs"]})
+    prefix = PR.scene_plan_prefix(st.title, "\n".join(f"- {c}: {chars[c].name} — {SP.appearance(chars[c])}"
+                                                       for c in everyone), objects)  # fmt: skip
+
+    def check_act(d, todo):
+        rows_ = {x.get("scene"): x for x in (d.get("scenes") or []) if isinstance(x, dict)}
+        errs = []
+        for i in todo:
+            x, sc = infos[i], rows_.get(i)
+            if not sc:
+                errs.append(f"scene {i}: missing — give its shots")
+                continue
+            split_long(sc, x["ms"], x["pace_name"])
+            errs += [f"scene {i}: {e}" for e in check_shots(sc, x["ids"], set(x["slugs"]), x["ms"], x["pace_name"],
+                                                            x["new"]) + strategy.picture_errors(fmt, sc.get("shots") or [], cfg)]  # fmt: skip
+        return errs
+
+    for group in act_groups(at, total):  # plan what isn't planned yet, one act per call
+        todo = [i for i in group if (cache.get(str(i)) or {}).get("ids") != infos[i]["ids"]]
+        if not todo:
+            continue
+        d = P._llm(db, st, "scene_plan", PR.act_shots([infos[i] for i in todo]), max_tokens=16000,
+                   temperature=0.5, prefix=prefix, validate=lambda d, t=todo: check_act(d, t))  # fmt: skip
+        got = {x["scene"]: x["shots"] for x in d["scenes"] if isinstance(x, dict) and x.get("scene") in todo}
+        for i in todo:
+            shots = got[i]
             if reuse:
                 cut_back(shots)
-            for s in shots:
-                if s.get("hero") and room <= 0:
-                    s["hero"] = False
-                if s.get("hero"):
-                    room, count["heroes_left"] = room - 1, count["heroes_left"] - 1
-                    count["early_used"] += 1 if total > 0 and at[i] < CLIMAX_FROM * total else 0
-            entry = {"ids": ids, "shots": shots}
-            cache[sid] = entry
-            _save(st, illustrated=dict(cache))
-            db.commit()
+            room = infos[i]["clips"]
+            for sh in shots:
+                sh["hero"] = bool(sh.get("hero")) and room > 0 and sh.get("same_as") is None
+                room -= 1 if sh["hero"] else 0
+            cache[str(i)] = {"ids": infos[i]["ids"], "shots": shots}
+        _save(st, illustrated=dict(cache))
+        db.commit()
+
+    def board(row):
+        """The scene's (planned) storyboard and what its pictures need."""
+        x, i = infos[row.index], row.index
         light = backdrops.lighting((st.screenplay["scenes"][i] or {}).get("time", "noon"))
-        set_key = backdrops.key_of(loc, light) if loc else None
-        return sc, i, starts, place, entry["shots"], set_key
+        set_key = backdrops.key_of(x["loc"], light) if x["loc"] else None
+        return row.scene_json, i, x["starts"], x["place"], cache[str(i)]["shots"], set_key
+
+    painted_any = any(sh.get("key") for sc in cache.values() for sh in sc.get("shots", []))
+    if (
+        not (st.meta or {}).get("shotlist_approved") and not painted_any
+    ):  # you approve the shot list first (#191)
+        _save(st, illustrated=dict(cache), shotlist_pending=True)
+        db.commit()
+        return None
+    _save(st, shotlist_pending=False)
+    limit_clips(cache, clips_wanted(st, cfg), at, total)
+    max_paints = 1 + int(cfg["story.max_repaints"])
 
     def request(s: dict, i: int, place: str, set_key) -> tuple[list[Path], str, bool]:
         """A shot's reference pictures and prompt."""
@@ -446,19 +632,28 @@ def render(db, st) -> str:
         own_set = bool(set_key and not s.get("today"))
         if own_set:
             refs.append(P._path(set_key))
-        return refs, picture_prompt(s, names, looks, place, own_set, strategy.picture_guard(fmt)), own_set
+        prompt, changes = safe_wording(
+            picture_prompt(s, names, looks, place, own_set, strategy.picture_guard(fmt))
+        )
+        if changes:
+            s["safe_changes"] = changes
+        return refs, prompt, own_set
 
     pic = P.story_route(st, "pictures")
-    if P.batch_on(st, "pictures", pic):  # every new picture in one half-price batch, then the rest as before
+    batch_mode = cfg["story.images.keyframe_mode"] == "batch"
+    if batch_mode and P.batch_on(
+        st, "pictures", pic
+    ):  # every new picture in one half-price batch, then the rest
         todo = {}
         for row in rows:
             sc, i, starts, place, shots, set_key = board(row)
             for k, s in enumerate(shots):
-                if not s.get("key") and s.get("same_as") is None:
+                if not s.get("key") and s.get("same_as") is None and s.get("paints", 0) < max_paints:
                     refs, prompt, _ = request(s, i, place, set_key)
                     todo[f"{i}:{k}"] = (prompt, refs)
+                    s["paints"] = s.get("paints", 0) + 1
         room = int(
-            (st.budget_usd - (st.cost_usd or 0)) // max(SPV.picture_usd(pic["model"], batch=True), 0.001)
+            (P.spend_limit(st) - (st.cost_usd or 0)) // max(SPV.picture_usd(pic["model"], batch=True), 0.001)
         )
         todo = dict(list(todo.items())[: max(0, room)])
         if todo:
@@ -469,6 +664,8 @@ def render(db, st) -> str:
                 SPV.mark_down("gemini")
                 job = None
             if job:
+                _save(st, illustrated=dict(cache))
+                db.commit()
                 raise SPV.Batched({**job, "route": "pictures"})
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
@@ -480,23 +677,31 @@ def render(db, st) -> str:
                 if not s.get("key") and s.get("same_as") is not None:
                     s["key"] = shots[s["same_as"]]["key"]
                     _save(st, illustrated=dict(cache))
+                if (
+                    not s.get("key") and s.get("paints", 0) >= max_paints
+                ):  # the repaint cap (#191): keep going
+                    prev = next((x["key"] for x in reversed(shots[:k]) if x.get("key")), None) or next(
+                        (x["key"] for sc_ in cache.values() for x in sc_.get("shots", []) if x.get("key")),
+                        None,
+                    )
+                    if prev:
+                        log.warning(
+                            "story %s scene %s shot %s: repaint cap reached, holding a picture", st.id, i, k
+                        )
+                        s["key"], s["reused"] = prev, True
                 if not s.get("key"):
-                    if (st.cost_usd or 0) + X.PICTURE_USD > st.budget_usd:
+                    if (st.cost_usd or 0) + X.PICTURE_USD > P.spend_limit(st):
                         raise P.Paused(
                             f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue"
                         )
-                    if s.get(
-                        "today"
-                    ):  # the narrator's present-day aside: modern strangers, not the story's set
-                        s["characters"] = []
-                    refs, names, looks = shot_people(s, i, chars, outfits)
-                    own_set = set_key and not s.get("today")
-                    if own_set:
-                        refs.append(P._path(set_key))
-                    prompt = picture_prompt(
-                        s, names, looks, place, bool(own_set), strategy.picture_guard(fmt)
-                    )
+                    refs, prompt, own_set = request(s, i, place, set_key)
+                    names = {c: chars[c].name for c in s["characters"]}
+                    looks = {
+                        c: look_in(chars[c], c, i, [] if s.get("flashback") else outfits)
+                        for c in s["characters"]
+                    }
                     img = None
+                    s["paints"] = s.get("paints", 0) + 1
                     try:
                         img, cost = SPV.call_picture(pic, prompt, refs)
                     except LLMError as e:
@@ -508,19 +713,15 @@ def render(db, st) -> str:
                             "story %s scene %s shot %s: picture refused, retrying gently", st.id, i, k
                         )
                         try:
+                            if s["paints"] >= max_paints:
+                                raise
+                            s["paints"] += 1
                             img, cost = SPV.call_picture(
                                 pic,
-                                picture_prompt(
-                                    {**s, "flashback": False},
-                                    names,
-                                    looks,
-                                    place,
-                                    bool(own_set),
-                                    strategy.picture_guard(fmt),
-                                )
-                                + GENTLE,
+                                safe_wording(picture_prompt({**s, "flashback": False}, names, looks, place,
+                                                            bool(own_set), strategy.picture_guard(fmt)))[0] + GENTLE,
                                 refs,
-                            )
+                            )  # fmt: skip
                         except LLMError as e2:
                             if not _filtered(e2):
                                 raise
@@ -535,12 +736,13 @@ def render(db, st) -> str:
                             )
                             s["key"], s["reused"] = prev, True
                     if img is not None:
-                        P._record(st, "illustrate", cost or X.PICTURE_USD)
-                        if boxed(
-                            img
-                        ):  # drawn as a framed picture on a blank page: one more try, told to fill
+                        P._record(st, "pictures", cost or X.PICTURE_USD)
+                        if (
+                            boxed(img) and s["paints"] < max_paints
+                        ):  # a framed picture on a blank page: told to fill
+                            s["paints"] += 1
                             img, cost = SPV.call_picture(pic, prompt + FILL, refs)
-                            P._record(st, "illustrate", cost or X.PICTURE_USD)
+                            P._record(st, "pictures", cost or X.PICTURE_USD)
                         f = work / f"s{i}-{k}.jpg"
                         f.write_bytes(to_frame(img))
                         s["key"] = P._put(
@@ -551,7 +753,7 @@ def render(db, st) -> str:
                 if s.get("hero") and not s.get("clip"):
                     secs = 5 if b - a <= 5200 else 10
                     cost = X.video_usd("calm", secs)
-                    if (st.cost_usd or 0) + cost <= st.budget_usd:
+                    if (st.cost_usd or 0) + cost <= P.spend_limit(st):
                         try:
                             data = X.video_wait(X.video_submit("calm", P._path(s["key"]).read_bytes(),
                                                                f"{s.get('motion') or 'Subtle natural movement.'} Keep "
@@ -559,7 +761,7 @@ def render(db, st) -> str:
                                                                "Slow gentle camera. No new people.", secs))  # fmt: skip
                             f = work / f"s{i}-{k}.mp4"
                             f.write_bytes(data)
-                            P._record(st, "illustrate", cost)
+                            P._record(st, "clips", cost)
                             s["clip"] = P._put(
                                 P._key(st, f"scene{i + 1:02d}", "shots", f"{k:02d}-{X.new_id()}.mp4"), f
                             )
@@ -591,8 +793,60 @@ def render(db, st) -> str:
     return key
 
 
+def ab_requests(db, st, n: int) -> list[dict]:
+    """n planned new-picture shots spread over the episode, each as the exact request the painter would get (refs as
+    file paths): for the picture A/B (#191)."""
+    from app.storystudio import pipeline as P
+    from app.storystudio import strategy
+    from app.storystudio.models import StoryScene
+
+    cache = (st.meta or {}).get("illustrated") or {}
+    rows = {r.index: r for r in db.scalars(select(StoryScene).where(StoryScene.story_id == st.id))}
+    chars = {c.slug: c for c in P.cast_of(db, st.channel)}
+    locs = {loc.slug: loc for loc in P.locations_of(db, st.channel)}
+    outfits = (st.meta or {}).get("outfits") or []
+    fmt = P.fmt_of(st)
+    cands = [(int(i), k, s) for i, sc in sorted(cache.items(), key=lambda x: int(x[0]))
+             for k, s in enumerate(sc.get("shots", [])) if s.get("same_as") is None and int(i) in rows]  # fmt: skip
+    if not cands:
+        return []
+    picks = [cands[round(j * (len(cands) - 1) / max(1, n - 1))] for j in range(min(n, len(cands)))]
+    out, seen = [], set()
+    for i, k, s in picks:
+        if (i, k) in seen:
+            continue
+        seen.add((i, k))
+        s = dict(s)
+        sc = rows[i].scene_json
+        loc = locs.get((sc.get("location") or {}).get("asset", ""))
+        place = backdrops.describe(loc) if loc else str((sc.get("location") or {}).get("asset", ""))
+        set_key = backdrops.key_of(loc, backdrops.lighting((st.screenplay["scenes"][i] or {}).get("time", "noon"))) \
+            if loc else None  # fmt: skip
+        if s.get("today"):
+            s["characters"] = []
+        refs, names, looks = shot_people(s, i, chars, outfits)
+        own = bool(set_key and not s.get("today"))
+        if own:
+            refs.append(P._path(set_key))
+        prompt = safe_wording(picture_prompt(s, names, looks, place, own, strategy.picture_guard(fmt)))[0]
+        out.append(
+            {
+                "ref": f"{i}:{k}",
+                "picture": s.get("picture", ""),
+                "prompt": prompt,
+                "refs": [str(p) for p in refs],
+            }
+        )
+    return out
+
+
 def _save(st, **parts) -> None:
-    st.meta = {**(st.meta or {}), **parts}
+    import copy
+
+    from sqlalchemy.orm.attributes import flag_modified
+
+    st.meta = copy.deepcopy({**(st.meta or {}), **parts})  # a fresh copy: nested changes are always written
+    flag_modified(st, "meta")
 
 
 def take_pictures(st, results: dict) -> None:
@@ -605,7 +859,7 @@ def take_pictures(st, results: dict) -> None:
         for key, res in results.items():
             if "ok" not in res or ":" not in key:
                 continue
-            P._record(st, "illustrate", res["cost"])
+            P._record(st, "pictures", res["cost"])
             i, k = (int(x) for x in key.split(":"))
             shots = [dict(s) for s in (cache.get(str(i)) or {}).get("shots") or []]
             if k >= len(shots) or shots[k].get("key") or boxed(res["ok"]):

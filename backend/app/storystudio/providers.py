@@ -27,8 +27,13 @@ ANTHROPIC = "https://api.anthropic.com/v1"
 GEMINI = "https://generativelanguage.googleapis.com"
 SARVAM = "https://api.sarvam.ai/v1"
 OLD = "openrouter"  # the shared LiteLLM route as it was before #190 (planner-llm / kids-image aliases)
-PROVIDERS = ("anthropic", "gemini", "sarvam", OLD)
-TEXT_STAGES = ("premise", "outline", "screenplay", "scenes", "hero", "illustrate", "publish")
+PROVIDERS = ("anthropic", "gemini", "sarvam", OLD, "openrouter_direct")  # the last: pictures only (A/B tests)
+TEXT_STAGES = ("premise", "outline", "screenplay", "scenes", "hero", "scene_plan", "illustrate", "publish")
+OPENROUTER = "https://openrouter.ai/api/v1"
+REFUSAL_FALLBACK = (
+    "claude-opus-5-5"  # a cheaper Claude that declines a dark scene gets one try on Opus (#191)
+)
+CHEAP_CACHE_READS = ("claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6")
 PICTURE_STAGES = ("pictures", "thumbnails")  # scene keyframes; outfit references + thumbnail art
 BATCH_OK = {"anthropic", "gemini"}
 
@@ -38,12 +43,22 @@ PRICES = {
     "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50),
     "gemini-2.5-pro": (1.25, 10.0), "gemini-2.5-flash": (0.30, 2.50),
 }  # fmt: skip
-PICTURE_PRICES = {"gemini-2.5-flash-image": 0.039, "gemini-3-pro-image-preview": 0.134}
+PICTURE_PRICES = {
+    "gemini-2.5-flash-image": 0.039,
+    "gemini-3-pro-image-preview": 0.134,
+    "google/gemini-3-pro-image": 0.134,
+    "google/gemini-2.5-flash-image": 0.039,
+}
 UNPRICED = (
     "sarvam-105b",
     "sarvam-105b-conversations",
 )  # Sarvam's price isn't published per token: counted as $0
-KEYS = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY", "sarvam": "MHSQUARE_SARVAM_API_KEY"}
+KEYS = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "sarvam": "MHSQUARE_SARVAM_API_KEY",
+    "openrouter_direct": "OPENROUTER_API_KEY",
+}
 DOWN = ("credit", "balance", "billing", "quota", "api key", "api_key", "authentication", "permission", "not_found",
         "overloaded", "resource_exhausted", "payment")  # fmt: skip
 
@@ -72,9 +87,18 @@ def route(cfg: dict, stage: str) -> dict:
     }
 
 
-def text_usd(model: str, usage_in: int, usage_out: int, batch: bool = False) -> float:
+def text_usd(model: str, usage_in: int, usage_out: int, batch: bool = False, cache_read: int = 0,
+             cache_write: int = 0) -> float:  # fmt: skip
+    """Cached input is billed apart: reads at a tenth (5% on Opus/Sonnet 5.5+) of the input price, writes at 1.25x."""
     pin, pout = PRICES.get(model, (0.0, 0.0))
-    return round((usage_in * pin + usage_out * pout) / 1e6 * (0.5 if batch else 1.0), 6)
+    read = 0.05 if model.startswith(CHEAP_CACHE_READS) else 0.1  # Opus/Sonnet 5.5+: reads at 5% of input
+    tokens_in = usage_in + cache_read * read + cache_write * 1.25
+    return round((tokens_in * pin + usage_out * pout) / 1e6 * (0.5 if batch else 1.0), 6)
+
+
+def anthropic_usd(model: str, u: dict, batch: bool = False) -> float:
+    return text_usd(model, u.get("input_tokens") or 0, u.get("output_tokens") or 0, batch,
+                    u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0)  # fmt: skip
 
 
 def picture_usd(model: str, batch: bool = False) -> float:
@@ -149,12 +173,23 @@ def _anthropic_headers() -> dict:
     }
 
 
-def anthropic_body(model: str, system: str | None, messages: list[dict], max_tokens: int) -> dict:
-    # Claude 5.x models take no temperature (400) and think adaptively by default
+def anthropic_body(model: str, system: str | None, messages: list[dict], max_tokens: int,
+                   prefix: str | None = None) -> dict:  # fmt: skip
+    """Claude 5.x models take no temperature (400) and think adaptively by default. A prefix (the cast, places and
+    rules every call of a stage shares) goes first in the system prompt, marked for caching."""
     body = {"model": model, "max_tokens": max_tokens, "messages": messages}
-    if system:
+    if prefix:
+        body["system"] = [{"type": "text", "text": prefix, "cache_control": {"type": "ephemeral"}}] + (
+            [{"type": "text", "text": system}] if system else []
+        )
+    elif system:
         body["system"] = system
     return body
+
+
+def server_fallback(model: str) -> bool:
+    """Anthropic's own refusal fallback (sync calls only: the Batches API rejects it; Haiku has none)."""
+    return model.startswith(("claude-opus-5", "claude-sonnet-5"))
 
 
 def anthropic_text(msg: dict) -> str:
@@ -163,16 +198,23 @@ def anthropic_text(msg: dict) -> str:
     return "".join(b.get("text", "") for b in msg.get("content") or [] if b.get("type") == "text")
 
 
-def _anthropic(model, system, messages, max_tokens) -> tuple[str, float, str]:
+def _anthropic(model, system, messages, max_tokens, prefix=None) -> tuple[str, float, str]:
     cost = 0.0
+    headers = _anthropic_headers()
+    if server_fallback(model):
+        headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
     for _ in range(2):  # thinking counts against max_tokens: a cut-off reply gets one roomier retry
-        msg = _post("anthropic", f"{ANTHROPIC}/messages", anthropic_body(model, system, messages, max_tokens),
-                    _anthropic_headers())  # fmt: skip
-        u = msg.get("usage") or {}
-        cost += text_usd(model, (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
-                         + (u.get("cache_creation_input_tokens") or 0), u.get("output_tokens") or 0)  # fmt: skip
+        body = anthropic_body(model, system, messages, max_tokens, prefix)
+        if server_fallback(model):
+            body["fallbacks"] = "default"
+        msg = _post("anthropic", f"{ANTHROPIC}/messages", body, headers)
+        cost += anthropic_usd(msg.get("model") or model, msg.get("usage") or {})
         if msg.get("stop_reason") != "max_tokens":
-            return anthropic_text(msg), cost, f"anthropic/{model}"
+            try:
+                return anthropic_text(msg), cost, f"anthropic/{msg.get('model') or model}"
+            except LLMError as e:
+                e.cost_usd = cost  # a refusal before any output may still be billed
+                raise
         max_tokens = min(64000, max_tokens * 2)
     raise LLMError(ErrorKind.invalid, f"anthropic/{model}: reply cut off at max_tokens={max_tokens}")
 
@@ -218,15 +260,27 @@ def _old_text(system, messages, max_tokens, temperature) -> tuple[str, float, st
 
 
 def call_text(r: dict, system: str | None, messages: list[dict], *, max_tokens: int = 8000,
-              temperature: float = 0.7, fallback: bool = True) -> tuple[str, float, str]:  # fmt: skip
+              temperature: float = 0.7, fallback: bool = True, prefix: str | None = None) -> tuple[str, float, str]:  # fmt: skip
     """One reply on route r → (text, cost, "provider/model"). A direct provider that's down falls back to the old
-    route (so a story never stops because one account is out of credit)."""
+    route (so a story never stops because one account is out of credit). A prefix is cached where the provider
+    caches (Anthropic) and simply put first elsewhere."""
     p, m = r["provider"], r["model"]
+    if prefix and p != "anthropic":
+        system, prefix = prefix + ("\n\n" + system if system else ""), None
     if fallback and is_down(p):
-        return _old_text(system, messages, max_tokens, temperature)
+        return _old_text(
+            system if not prefix else prefix + "\n\n" + (system or ""), messages, max_tokens, temperature
+        )
     try:
         if p == "anthropic":
-            return _anthropic(m, system, messages, max_tokens)
+            try:
+                return _anthropic(m, system, messages, max_tokens, prefix)
+            except LLMError as e:
+                if "refusal" not in str(e) or m == REFUSAL_FALLBACK:
+                    raise
+                log.warning("story anthropic/%s declined: one try on %s", m, REFUSAL_FALLBACK)
+                text, cost, used = _anthropic(REFUSAL_FALLBACK, system, messages, max_tokens, prefix)
+                return text, cost + (getattr(e, "cost_usd", 0.0) or 0.0), used
         if p == "gemini":
             return _gemini_text(m, system, messages, max_tokens, temperature)
         if p == "sarvam":
@@ -236,6 +290,8 @@ def call_text(r: dict, system: str | None, messages: list[dict], *, max_tokens: 
             raise
         mark_down(p)
         log.warning("story %s/%s unavailable (%s): using the old route", p, m, str(e)[:200])
+    if prefix:
+        system = prefix + "\n\n" + (system or "")
     return _old_text(system, messages, max_tokens, temperature)
 
 
@@ -267,9 +323,38 @@ def picture_of(resp: dict) -> bytes:
     raise LLMError(ErrorKind.invalid, f"the image model returned no picture (filtered: {reason})")
 
 
+def _openrouter_picture(model: str, prompt: str, refs: list[Path], aspect: str) -> tuple[bytes, float]:
+    """A picture from any OpenRouter image model, called directly with the saved OpenRouter key (Story's A/B test
+    of picture models, #191: no new shared LiteLLM alias)."""
+    parts = [{"type": "text", "text": prompt}] + [
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/jpeg;base64," + ref_part(p)["inline_data"]["data"]},
+        }
+        for p in refs
+    ]
+    d = _post("openrouter", f"{OPENROUTER}/chat/completions",
+              {"model": model, "messages": [{"role": "user", "content": parts}], "modalities": ["image", "text"],
+               "image_config": {"aspect_ratio": aspect}, "usage": {"include": True}},
+              {"Authorization": f"Bearer {key('openrouter_direct')}"}, timeout=300)  # fmt: skip
+    msg = (d.get("choices") or [{}])[0].get("message") or {}
+    for im in msg.get("images") or []:
+        url = (im.get("image_url") or {}).get("url") or ""
+        if url.startswith("data:"):
+            return base64.b64decode(url.split(",", 1)[1]), float(
+                (d.get("usage") or {}).get("cost") or picture_usd(model)
+            )
+    raise LLMError(
+        ErrorKind.invalid, f"the image model returned no picture (filtered: {str(msg.get('content'))[:120]})"
+    )
+
+
 def call_picture(r: dict, prompt: str, refs: list[Path], aspect: str = "3:2") -> tuple[bytes, float]:
     """A picture on route r (sync). Gemini direct falls back to the old route when the account is down."""
     from app.kidsniche import providers as X
+
+    if r["provider"] == "openrouter_direct":
+        return _openrouter_picture(r["model"], prompt, refs, aspect)
 
     if r["provider"] == "gemini" and not is_down("gemini"):
         m = r["model"] or "gemini-2.5-flash-image"
@@ -299,7 +384,8 @@ def call_picture(r: dict, prompt: str, refs: list[Path], aspect: str = "3:2") ->
 def submit_text_batch(r: dict, items: dict[str, dict]) -> dict:
     """items: custom_id -> {"system", "messages", "max_tokens"} → a job (Anthropic Message Batches)."""
     reqs = [{"custom_id": cid, "params": anthropic_body(r["model"], it.get("system"), it["messages"],
-                                                        it.get("max_tokens", 8000))} for cid, it in items.items()]  # fmt: skip
+                                                        it.get("max_tokens", 8000), it.get("prefix"))}
+            for cid, it in items.items()]  # fmt: skip
     d = _post(
         "anthropic", f"{ANTHROPIC}/messages/batches", {"requests": reqs}, _anthropic_headers(), timeout=300
     )
@@ -361,8 +447,7 @@ def poll(job: dict) -> dict | None:
                 msg, u = res["message"], res["message"].get("usage") or {}
                 try:
                     out[row["custom_id"]] = {"ok": anthropic_text(msg), "cut": msg.get("stop_reason") == "max_tokens",
-                                             "cost": text_usd(job["model"], u.get("input_tokens") or 0,
-                                                              u.get("output_tokens") or 0, batch=True)}  # fmt: skip
+                                             "cost": anthropic_usd(job["model"], u, batch=True)}  # fmt: skip
                 except LLMError as e:
                     out[row["custom_id"]] = {"error": str(e)}
             else:
@@ -429,10 +514,12 @@ def route_errors(models: dict) -> list[str]:
             errs.append(f"{stage}: provider must be one of {', '.join(PROVIDERS)}")
             continue
         p = r["provider"]
-        if p != OLD and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,80}", str(r.get("model") or "")):
+        if p != OLD and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:-]{1,80}", str(r.get("model") or "")):
             errs.append(f"{stage}: give a model id")
-        if stage in PICTURE_STAGES and p not in ("gemini", OLD):
-            errs.append(f"{stage}: pictures can use gemini or openrouter")
+        if stage in PICTURE_STAGES and p not in ("gemini", OLD, "openrouter_direct"):
+            errs.append(f"{stage}: pictures can use gemini, openrouter or openrouter_direct")
+        if stage in TEXT_STAGES and p == "openrouter_direct":
+            errs.append(f"{stage}: openrouter_direct is for pictures only")
         if r.get("batch") and (p not in BATCH_OK or stage in ("thumbnails",)):
             errs.append(f"{stage}: batch works with anthropic or gemini" + (" (not for thumbnails)"
                                                                             if stage == "thumbnails" else ""))  # fmt: skip

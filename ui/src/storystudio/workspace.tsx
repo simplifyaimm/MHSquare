@@ -18,13 +18,14 @@ import {
 } from "./api";
 import { EXPRESSIONS, POSES, StatusPill, select, usd } from "./pages";
 import { PublishBody } from "./publish";
+import { CostCard, ShotListCard } from "./shotlist";
 
 const RUN_LABEL: Record<Stage, string> = {
   premise: "Propose premises",
   outline: "Write the outline",
   screenplay: "Write & judge the screenplay",
   voice: "Voice every line",
-  scenes: "Stage scenes & render the animatic",
+  scenes: "Plan the shots (then paint after you approve them)",
   final: "Render the final video",
   publish: "Make titles, thumbnails & Shorts",
 };
@@ -120,7 +121,10 @@ export function StoryWorkspacePage() {
             );
           })}
         </nav>
-        <StagePanel st={st} stage={stage} />
+        <div className="flex min-w-0 flex-col gap-4">
+          <StagePanel st={st} stage={stage} />
+          <CostCard st={st} />
+        </div>
       </div>
     </div>
   );
@@ -518,6 +522,7 @@ function ScenesBody({ st }: { st: Story }) {
   const busy = st.stages.scenes?.status === "running";
   return (
     <div className="flex flex-col gap-3">
+      <ShotListCard st={st} />
       {st.animatic_url && (
         <Card>
           <CardContent className="pt-4">
@@ -605,15 +610,6 @@ function FinalBody({ st }: { st: Story }) {
           </>
         ) : (
           <p className="text-sm text-muted">Not rendered yet.</p>
-        )}
-        {st.meta.costs && (
-          <p className="text-xs text-muted">
-            Cost:{" "}
-            {Object.entries(st.meta.costs)
-              .map(([k, v]) => `${k} ${usd(v)}`)
-              .join(" · ")}{" "}
-            — total {usd(st.cost_usd)}
-          </p>
         )}
       </CardContent>
     </Card>

@@ -11,6 +11,7 @@ import {
   useBlindTests,
   useSaveStorySettings,
   useStorySettings,
+  type BlindTest,
 } from "./api";
 
 const STAGE_NAMES: Record<string, string> = {
@@ -19,10 +20,12 @@ const STAGE_NAMES: Record<string, string> = {
   screenplay: "Screenplay (with reviews and rewrites)",
   scenes: "Scenes",
   hero: "Hero moments",
-  illustrate: "Storyboard",
+  scene_plan: "Scene plans (per act)",
+  illustrate: "Storyboard (older episodes)",
   publish: "Titles and description",
   pictures: "Scene pictures",
   thumbnails: "Outfits and thumbnails",
+  pictures_ab: "Pictures: two picture models side by side",
 };
 const PROVIDER_NAMES: Record<string, string> = {
   anthropic: "Anthropic API",
@@ -125,7 +128,7 @@ function RoutesEditor({ s }: { s: StorySettings }) {
   );
 }
 
-const TEST_STAGES = ["premise", "outline", "screenplay", "illustrate", "publish"];
+const TEST_STAGES = ["premise", "outline", "screenplay", "scene_plan", "pictures_ab", "publish"];
 
 /** The same task on several models; answers shown as A, B, C, with the models told only after the pick. */
 export function BlindTestCard({ stories }: { stories: StorySummary[] }) {
@@ -182,7 +185,9 @@ export function BlindTestCard({ stories }: { stories: StorySummary[] }) {
             </select>
             <Button
               disabled={!story || m.start.isPending}
-              onClick={() => m.start.mutate({ story_id: story, stage })}
+              onClick={() =>
+                m.start.mutate({ story_id: story, stage: stage === "pictures_ab" ? "pictures" : stage })
+              }
             >
               Run test
             </Button>
@@ -191,9 +196,13 @@ export function BlindTestCard({ stories }: { stories: StorySummary[] }) {
           {latest && (
             <div className="flex flex-col gap-2">
               <span className="font-medium">
-                {latest.story_title} · {STAGE_NAMES[latest.stage] ?? latest.stage}
+                {latest.story_title} ·{" "}
+                {latest.kind === "pictures"
+                  ? STAGE_NAMES.pictures_ab
+                  : (STAGE_NAMES[latest.stage] ?? latest.stage)}
                 {latest.status === "running" && " · asking the models…"}
               </span>
+              {latest.kind === "pictures" && <PictureAB t={latest} />}
               <div className="grid gap-3 lg:grid-cols-3">
                 {latest.answers.map((a) => (
                   <div
@@ -209,19 +218,20 @@ export function BlindTestCard({ stories }: { stories: StorySummary[] }) {
                       )}
                       {latest.picked === a.label && <span className="text-xs text-success">your pick</span>}
                     </div>
-                    {a.error ? (
-                      <p className="text-danger">{a.error}</p>
-                    ) : (
+                    {a.error && <p className="text-danger">{a.error}</p>}
+                    {!a.error && latest.kind !== "pictures" && (
                       <pre className="max-h-96 overflow-auto whitespace-pre-wrap text-xs">{a.text}</pre>
                     )}
-                    {latest.status === "done" && !latest.picked && !a.error && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => m.pick.mutate({ id: latest.id, label: a.label })}
-                      >
-                        This one is best
-                      </Button>
-                    )}
+                    {latest.status === "done" &&
+                      !latest.picked &&
+                      (a.pictures?.some(Boolean) || !a.error) && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => m.pick.mutate({ id: latest.id, label: a.label })}
+                        >
+                          This one is best
+                        </Button>
+                      )}
                   </div>
                 ))}
               </div>
@@ -230,5 +240,38 @@ export function BlindTestCard({ stories }: { stories: StorySummary[] }) {
         </CardContent>
       )}
     </Card>
+  );
+}
+
+/** The picture A/B (#191): each planned shot painted by both models, A and B side by side. */
+function PictureAB({ t }: { t: BlindTest }) {
+  const [a, b] = t.answers;
+  if (!a || !b) return null;
+  return (
+    <div className="flex flex-col gap-3">
+      {(t.shots ?? []).map((shot, n) => (
+        <div key={shot.ref} className="flex flex-col gap-1">
+          <span className="text-xs text-muted">{shot.picture}</span>
+          <div className="grid grid-cols-2 gap-2">
+            {[a, b].map((x) => (
+              <figure key={x.label} className="flex flex-col gap-1">
+                {x.pictures?.[n] ? (
+                  <img
+                    src={x.pictures[n]!}
+                    alt={`${x.label}: ${shot.picture}`}
+                    className="w-full rounded-md"
+                  />
+                ) : (
+                  <div className="flex aspect-[3/2] items-center justify-center rounded-md bg-surface-2 text-xs text-muted">
+                    {t.status === "running" ? "painting…" : "no picture"}
+                  </div>
+                )}
+                <figcaption className="text-xs font-semibold">{x.label}</figcaption>
+              </figure>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

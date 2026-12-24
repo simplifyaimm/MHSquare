@@ -59,11 +59,13 @@ def _png() -> bytes:
 
 def test_default_routes_send_story_text_to_anthropic_and_pictures_to_gemini_in_batches(clean):
     m = lint.settings()["story.models"]
-    assert all(
-        m[s]["provider"] == "anthropic" and m[s]["model"] == "claude-opus-5-5" for s in SPV.TEXT_STAGES
-    )
+    assert all(m[s]["provider"] == "anthropic" for s in SPV.TEXT_STAGES)
+    assert m["screenplay"]["model"] == "claude-opus-5-5"  # the writing stays on Opus
+    assert (
+        m["scene_plan"]["model"] == "claude-sonnet-5-5" and m["publish"]["model"] == "claude-haiku-5-5"
+    )  # #191
     assert m["pictures"] == {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": True}
-    assert m["publish"]["batch"] and not m["screenplay"]["batch"]
+    assert not m["publish"]["batch"] and not m["screenplay"]["batch"]
     models = [x["model"] for x in lint.settings()["story.blind_test_models"]]
     assert "sarvam-105b" in models and "claude-haiku-5-5" in models
 
@@ -148,7 +150,14 @@ def test_a_refused_gemini_picture_is_not_sent_to_the_old_route(clean, monkeypatc
 # ------------------------------------------------------------------ batches
 
 
+def _batch_publish():
+    lint.save_settings(
+        {"story.models": {"publish": {"provider": "anthropic", "model": "claude-haiku-5-5", "batch": True}}}
+    )
+
+
 def test_no_batch_without_the_providers_key(clean):
+    _batch_publish()
     with get_sessionmaker()() as db:
         st = _story(db)
         r = P.story_route(st, "publish")
@@ -157,6 +166,7 @@ def test_no_batch_without_the_providers_key(clean):
 
 def test_a_batched_text_call_waits_then_uses_the_reply(clean, monkeypatch):
     settings_store.update({"ANTHROPIC_API_KEY": "sk-ant-test-0123456789"})  # gitleaks:allow (test-only)
+    _batch_publish()
     sent = []
     monkeypatch.setattr(SPV, "submit_text_batch", lambda r, items: sent.append(items) or {
         "provider": "anthropic", "kind": "text", "id": "b1", "model": r["model"], "count": 1, "keys": list(items),

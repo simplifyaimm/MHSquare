@@ -93,6 +93,8 @@ def approve(st: Story, stage: str) -> None:
         raise GateError(f"“{stage}” has nothing to approve (status: {status(st, stage)})")
     if stage == "premise" and not st.premise:
         raise GateError("pick a premise first")
+    if stage == "scenes" and (st.meta or {}).get("shotlist_pending"):
+        raise GateError("approve the shot list first: its pictures aren't painted yet")
     mark(st, stage, "approved", approved_at=datetime.now(UTC).isoformat())
     i = STAGES.index(stage)
     if stage == "final":  # the episode exists: it counts for originality (Publish is packaging only)
@@ -199,6 +201,20 @@ def _record(st: Story, stage: str, cost: float) -> None:
     st.meta = meta
 
 
+def spend_limit(st: Story, stage: str = "") -> float:
+    """What a stage may spend up to: the story budget, less a reserve kept for titles and thumbnail art (#191), so
+    painting can't leave the packaging without money and the episode never goes over its hard cap."""
+    if stage == "publish":
+        return st.budget_usd
+    return st.budget_usd - float(lint.settings(st.channel)["story.packaging_reserve_usd"])
+
+
+def worst_usd(r: dict, chars: int, max_tokens: int) -> float:
+    """The most one text call can cost: its prompt (about 2 characters a token, Hindi included) and a full reply."""
+    model = r["model"] if r["provider"] != SPV.OLD else "claude-opus-5-5"
+    return SPV.text_usd(model, chars // 2, max_tokens)
+
+
 def story_route(st: Story, stage: str) -> dict:
     """The provider/model/batch chosen for this stage (Settings → Story → Models, decision #190)."""
     models = {**lint.DEFAULTS["story.models"], **(lint.settings(st.channel).get("story.models") or {})}
@@ -228,43 +244,59 @@ def _hash(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:20]
 
 
-def _batched_text(st: Story, stage: str, r: dict, msgs: list[dict], max_tokens: int) -> tuple[str, float]:
+def _batched_text(st: Story, stage: str, r: dict, msgs: list[dict], max_tokens: int,
+                  prefix: str | None = None) -> tuple[str, float]:  # fmt: skip
     """A reply that came back from a batch (its cost was counted when it arrived); otherwise send this call as a batch
     and wait. A reply the batch couldn't give (error, cut off) is made right away."""
-    h = _hash(r["model"], PR.SYSTEM, msgs, max_tokens)
+    h = _hash(
+        r["model"], PR.SYSTEM, msgs, max_tokens, *([prefix] if prefix else [])
+    )  # same key as before for no prefix
     got = dict((st.meta or {}).get("batch_text") or {})
     if h in got:
         res = got.pop(h)
         st.meta = {**(st.meta or {}), "batch_text": got}
         if "ok" in res:
             return res["ok"], 0.0
-        text, cost, _ = SPV.call_text({**r, "batch": False}, PR.SYSTEM, msgs, max_tokens=max_tokens)
+        text, cost, _ = SPV.call_text(
+            {**r, "batch": False}, PR.SYSTEM, msgs, max_tokens=max_tokens, prefix=prefix
+        )
         return text, cost
     try:
-        job = SPV.submit_text_batch(r, {h: {"system": PR.SYSTEM, "messages": msgs, "max_tokens": max_tokens}})
+        job = SPV.submit_text_batch(
+            r, {h: {"system": PR.SYSTEM, "messages": msgs, "max_tokens": max_tokens, "prefix": prefix}}
+        )
     except LLMError as e:  # the account can't batch right now: answer now instead
         log.warning("story %s: %s batch refused (%s); asking now", st.id, stage, str(e)[:200])
-        text, cost, _ = SPV.call_text({**r, "batch": False}, PR.SYSTEM, msgs, max_tokens=max_tokens)
+        text, cost, _ = SPV.call_text(
+            {**r, "batch": False}, PR.SYSTEM, msgs, max_tokens=max_tokens, prefix=prefix
+        )
         return text, cost
     raise SPV.Batched({**job, "route": stage})
 
 
 def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8000, temperature: float = 0.8,
-         validate=None) -> dict:  # fmt: skip
+         validate=None, prefix: str | None = None) -> dict:  # fmt: skip
     """One JSON reply; on a parse/validation error, one retry with the errors."""
-    if (st.cost_usd or 0) >= st.budget_usd:
-        raise Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
     r = story_route(st, stage)
+    worst = worst_usd(r, len(prompt) + len(prefix or "") + len(PR.SYSTEM), max_tokens)
+    if (st.cost_usd or 0) + worst > spend_limit(
+        st, stage
+    ):  # the hard cap holds before the call, not after (#191)
+        raise Paused(
+            f"the story budget (${st.budget_usd:.2f}) can't cover this {stage} call (up to ${worst:.2f}) — "
+            "raise it to continue"
+        )
     msgs = [{"role": "user", "content": prompt}]
     kept = {**((st.meta or {}).get("last_prompts") or {}), stage: prompt}  # for the blind model test (#190)
-    st.meta = {**(st.meta or {}), "last_prompts": kept}
+    kept_prefix = {**((st.meta or {}).get("last_prefixes") or {}), stage: prefix or ""}
+    st.meta = {**(st.meta or {}), "last_prompts": kept, "last_prefixes": kept_prefix}
     for attempt in range(2):
         try:
             if batch_on(st, stage, r):
-                text, cost = _batched_text(st, stage, r, msgs, max_tokens)
+                text, cost = _batched_text(st, stage, r, msgs, max_tokens, prefix)
             else:
                 text, cost, _ = SPV.call_text(
-                    r, PR.SYSTEM, msgs, max_tokens=max_tokens, temperature=temperature
+                    r, PR.SYSTEM, msgs, max_tokens=max_tokens, temperature=temperature, prefix=prefix
                 )
         except LLMError as e:
             if e.kind == ErrorKind.budget:
@@ -800,7 +832,7 @@ def ensure_extras(db: Session, st: Story, scenes: list[dict]) -> None:
             if art is not None:
                 loc.params = {**(loc.params or {}), "extras_art": art}
     if artist.cost:
-        _record(st, "scenes", artist.cost)
+        _record(st, "art", artist.cost)
     db.commit()
 
 
@@ -874,7 +906,7 @@ def ensure_backdrops(db: Session, st: Story) -> None:
         except Exception as e:  # noqa: BLE001
             log.warning("painting %s/%s failed (%s): the drawn set is used", slug, light, e)
             continue
-        _record(st, "scenes", cost)
+        _record(st, "art", cost)
         db.commit()
 
 
@@ -899,7 +931,7 @@ def ensure_sprites(db: Session, st: Story, scenes: list[dict]) -> None:
         if c.slug in arts and arts[c.slug] != SP.art_of(c):
             c.bible = {**(c.bible or {}), "art": arts[c.slug]}
     if artist.cost:
-        _record(st, "scenes", artist.cost)
+        _record(st, "art", artist.cost)
     db.commit()
 
 
@@ -1122,7 +1154,7 @@ def ensure_props(db: Session, st: Story, scenes: list[dict]) -> None:
         if p.slug in arts:
             p.art = arts[p.slug]
     if artist.cost:
-        _record(st, "scenes", artist.cost)
+        _record(st, "art", artist.cost)
     db.commit()
 
 
@@ -1303,7 +1335,9 @@ def run_scenes(db: Session, st: Story, only: list[str] | None = None) -> None:
 
         db.execute(delete(StoryScene).where(StoryScene.story_id == st.id,
                                             StoryScene.index >= len(st.screenplay["scenes"])))  # fmt: skip
-        st.animatic_key = IL.render(db, st)
+        key = IL.render(db, st)
+        if key:  # None: the shot list waits for your approval before any picture is painted (#191)
+            st.animatic_key = key
         return
     ensure_extras(db, st, [r.scene_json for r in todo])
     ensure_props(db, st, [r.scene_json for r in todo])
@@ -1466,7 +1500,7 @@ def _publish_thumbs(
         who_txt = "; ".join(who) or "the characters in reference 1"
         art, source = work / f"art{n}.jpg", "ai"
         try:
-            if (st.cost_usd or 0) >= st.budget_usd:
+            if (st.cost_usd or 0) + SPV.picture_usd(story_route(st, "thumbnails")["model"]) > st.budget_usd:
                 raise Paused("budget")
             img, cost = SPV.call_picture(
                 story_route(st, "thumbnails"),

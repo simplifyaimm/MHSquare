@@ -89,10 +89,18 @@ DEFAULTS: dict = {
     "story.models": {
         **{s: {"provider": "anthropic", "model": "claude-opus-5-5", "batch": False}
            for s in ("premise", "outline", "screenplay", "scenes", "hero", "illustrate")},
-        "publish": {"provider": "anthropic", "model": "claude-opus-5-5", "batch": True},
+        "scene_plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "batch": False},  # per act (#191)
+        "publish": {"provider": "anthropic", "model": "claude-haiku-5-5", "batch": False},  # titles, description (#191)
         "pictures": {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": True},
         "thumbnails": {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": False},
     },
+    "story.images.keyframe_mode": "batch",  # "batch": all shots in one half-price job after the shot list is approved
+    "story.clips_per_episode": 3,  # animated clips: hook, turn, climax (an episode can change its own number)
+    "story.max_repaints": 2,
+    "story.packaging_reserve_usd": 0.30,  # kept back from painting for titles and thumbnail art (#191)  # per shot, counting refused-picture retries and asked-for repaints
+    "story.ab_keyframes": 10,  # the A/B test paints this many shots with each picture model
+    "story.ab_picture_models": [{"provider": "gemini", "model": "gemini-2.5-flash-image"},
+                                {"provider": "openrouter_direct", "model": "google/gemini-3-pro-image"}],
     "story.batch_max_wait_h": 26,  # a batch still running after this is cancelled and the stage does the rest itself
     "story.blind_test_models": [{"provider": "anthropic", "model": "claude-opus-5-5"},
                                 {"provider": "sarvam", "model": "sarvam-105b"},
@@ -101,14 +109,27 @@ DEFAULTS: dict = {
 EDITABLE = ("story.format_mix", "story.default_format", "story.mix_window", "story.lengths", "story.default_length",
             "story.festivals", "story.festival_lead_days", "story.competitor_titles", "story.competitor_threshold",
             "story.made_for_kids", "story.picture_pace_reference_s", "story.models", "story.batch_max_wait_h",
-            "story.blind_test_models")  # fmt: skip
+            "story.blind_test_models", "story.images.keyframe_mode", "story.clips_per_episode", "story.max_repaints",
+            "story.ab_keyframes", "story.ab_picture_models", "story.packaging_reserve_usd")  # fmt: skip
+LIMITS = {
+    "story.packaging_reserve_usd": (0.0, 2.0),
+    "story.clips_per_episode": (0, 6),
+    "story.max_repaints": (0, 5),
+    "story.ab_keyframes": (2, 20),
+}
 
 
 def settings(channel: str = "story") -> dict:
     st, key = get_storage(), SETTINGS_KEY.format(channel=channel)
     if st.exists(key):
         with st.open(key) as f:
-            return {**DEFAULTS, **json.load(f)}
+            saved = json.load(f)
+        # a stage added later keeps its default model when older saved settings don't name it
+        return {
+            **DEFAULTS,
+            **saved,
+            "story.models": {**DEFAULTS["story.models"], **(saved.get("story.models") or {})},
+        }
     return dict(DEFAULTS)
 
 
@@ -121,6 +142,11 @@ def save_settings(changes: dict, channel: str = "story") -> dict:
         want = type(DEFAULTS[k])
         if not (isinstance(v, want) or (want is float and isinstance(v, int) and not isinstance(v, bool))):
             raise ValueError(f"{k} must be {want.__name__}")
+    for k, (lo, hi) in LIMITS.items():
+        if k in changes and not lo <= changes[k] <= hi:
+            raise ValueError(f"{k} must be {lo}-{hi}")
+    if changes.get("story.images.keyframe_mode", "batch") not in ("batch", "live"):
+        raise ValueError("story.images.keyframe_mode must be batch or live")
     if "story.models" in changes:
         from app.storystudio import providers
 

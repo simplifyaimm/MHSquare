@@ -386,6 +386,43 @@ def _get(db: Session, story_id: uuid.UUID) -> Story:
     return st
 
 
+COST_LINES = [("script", "Script", ("premise", "outline", "screenplay")), ("voice", "Voice", ("voice",)),
+              ("art", "Characters and sets", ("art", "scenes")), ("scene_plan", "Scene plans", ("scene_plan",)),
+              ("pictures", "Pictures", ("pictures",)), ("clips", "Animated clips", ("clips", "hero")),
+              ("illustrate", "Plans, pictures and clips (older episodes)", ("illustrate",)),
+              ("packaging", "Titles, description and thumbnails", ("publish",))]  # fmt: skip
+
+
+def cost_lines(costs: dict) -> dict[str, float]:
+    """A story's recorded costs in the page's lines (#191); a line with nothing in it is left out."""
+    out = {key: round(sum(costs.get(k, 0) for k in keys), 4) for key, _, keys in COST_LINES}
+    known = {k for _, _, keys in COST_LINES for k in keys}
+    rest = round(sum(v for k, v in costs.items() if k not in known), 4)
+    if rest:
+        out["other"] = rest
+    return {k: v for k, v in out.items() if v}
+
+
+def _cost_out(db: Session, st: Story) -> dict:
+    prev = db.scalar(select(Story).where(Story.channel == st.channel, Story.id != st.id,
+                                         Story.created_at < st.created_at, Story.cost_usd > 0)
+                     .order_by(Story.created_at.desc()).limit(1))  # fmt: skip
+    return {"labels": {k: label for k, label, _ in COST_LINES} | {"other": "Other"},
+            "lines": cost_lines((st.meta or {}).get("costs") or {}),
+            "previous": {"title": prev.title, "total": round(prev.cost_usd or 0, 4),
+                         "lines": cost_lines((prev.meta or {}).get("costs") or {})} if prev else None}  # fmt: skip
+
+
+def _shotlist_out(st: Story) -> list[dict]:
+    cache = (st.meta or {}).get("illustrated") or {}
+    return [{"scene": int(i), "shots": [{"k": k, **{f: s.get(f) for f in ("lines", "characters", "camera", "picture",
+                                                                      "hero", "same_as", "flashback", "paints",
+                                                                      "safe_changes", "reused")},
+                                          "url": url(s.get("key")), "clip_url": url(s.get("clip"))}
+                                         for k, s in enumerate(sc.get("shots", []))]}
+            for i, sc in sorted(cache.items(), key=lambda x: int(x[0]))]  # fmt: skip
+
+
 def _story_out(db: Session, st: Story, full: bool = True) -> dict:
     out = {"id": str(st.id), "title": st.title, "target_s": st.target_s, "brief": st.brief, "stage": st.stage,
            "stages": st.stages, "cost_usd": round(st.cost_usd or 0, 4), "budget_usd": st.budget_usd,
@@ -412,6 +449,10 @@ def _story_out(db: Session, st: Story, full: bool = True) -> dict:
                  "animatic_url": url(s.animatic_key), "final_url": url(s.final_key)} for s in scenes],
         estimates={stg: P.estimate_usd(db, st, stg) for stg in STAGES},
         publish=_publish_out(st),
+        costs=_cost_out(db, st),
+        shotlist=_shotlist_out(st),
+        shotlist_pending=bool((st.meta or {}).get("shotlist_pending")),
+        clips_per_episode=_clips(st),
     )  # fmt: skip
     return out
 
@@ -549,6 +590,93 @@ def batch_now(story_id: uuid.UUID, db: Session = Depends(get_db)):
     return {"status": "running"}
 
 
+def _clips(st: Story) -> int:
+    from app.storystudio import illustrated as IL
+    from app.storystudio import lint
+
+    return IL.clips_wanted(st, lint.settings(st.channel))
+
+
+def _start_scenes(db: Session, st: Story) -> None:
+    from app.storystudio import tasks
+
+    try:
+        P.check_can_run(st, "scenes")
+    except P.GateError as e:
+        raise HTTPException(409, str(e)) from e
+    if any(P.status(st, s) in ("running", "batched") for s in STAGES):
+        raise HTTPException(409, "another stage of this story is running or waiting for a batch")
+    P.mark(st, "scenes", "running", error=None)
+    st.stage = "scenes"
+    db.commit()
+    tasks.story_stage.delay(str(st.id), "scenes")
+
+
+@router.post("/stories/{story_id}/shotlist/approve", status_code=202)
+def approve_shotlist(story_id: uuid.UUID, db: Session = Depends(get_db)):
+    """You've read the shot list: paint its pictures (one batch, or right away; Settings → Story)."""
+    st = _get(db, story_id)
+    if not (st.meta or {}).get("shotlist_pending"):
+        raise HTTPException(409, "there is no shot list waiting for approval")
+    st.meta = {**(st.meta or {}), "shotlist_approved": True}
+    _start_scenes(db, st)
+    return {"status": "running"}
+
+
+class ClipsBody(BaseModel):
+    clips: int = Field(ge=0, le=6)
+
+
+@router.post("/stories/{story_id}/clips")
+def set_clips(story_id: uuid.UUID, body: ClipsBody, db: Session = Depends(get_db)):
+    """This episode's number of animated clips (hook, turn, climax first). Fewer than planned drops the extras; more
+    than planned needs the shot list planned again."""
+    st = _get(db, story_id)
+    st.meta = {**(st.meta or {}), "clips_per_episode": body.clips}
+    db.commit()
+    return _story_out(db, st)
+
+
+class RepaintBody(BaseModel):
+    shots: list[str] = Field(min_length=1, max_length=40)  # "scene:shot"
+    note: str = Field(default="", max_length=400)
+
+
+@router.post("/stories/{story_id}/shots/repaint")
+def repaint(story_id: uuid.UUID, body: RepaintBody, db: Session = Depends(get_db)):
+    """Mark shots to paint again (with an optional note added to the picture). A shot already painted
+    1 + story.max_repaints times keeps its picture (#191). Run the scenes stage afterwards."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.storystudio import lint
+
+    st = _get(db, story_id)
+    if P.status(st, "scenes") == "approved":
+        raise HTTPException(409, "re-open the scenes stage first")
+    cap = 1 + int(lint.settings(st.channel)["story.max_repaints"])
+    cache = copy.deepcopy((st.meta or {}).get("illustrated") or {})
+    done, capped = [], []
+    for ref in body.shots:
+        i, _, k = ref.partition(":")
+        shots = (cache.get(i) or {}).get("shots") or []
+        if not k.isdigit() or int(k) >= len(shots) or shots[int(k)].get("same_as") is not None:
+            raise HTTPException(422, f"no such new-picture shot: {ref}")
+        s = shots[int(k)]
+        if s.get("paints", 0) >= cap:
+            capped.append(ref)
+            continue
+        s.pop("key", None)
+        s.pop("clip", None)
+        s.pop("reused", None)
+        if body.note:
+            s["picture"] = f"{s.get('picture', '')} {body.note}".strip()
+        done.append(ref)
+    st.meta = {**(st.meta or {}), "illustrated": cache}
+    flag_modified(st, "meta")
+    db.commit()
+    return {"marked": done, "capped": capped, "cap": cap}
+
+
 class BlindBody(BaseModel):
     story_id: uuid.UUID
     stage: str
@@ -567,7 +695,7 @@ def start_blind_test(body: BlindBody, db: Session = Depends(get_db)):
 
     st = _get(db, body.story_id)
     try:
-        t = blindtest.start(st, body.stage)
+        t = blindtest.start_pictures(db, st) if body.stage == "pictures" else blindtest.start(st, body.stage)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     tasks.story_blind_test.delay(st.channel, t["id"])

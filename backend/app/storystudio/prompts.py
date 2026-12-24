@@ -478,7 +478,72 @@ Rules:
   runs over several scenes keeps the same outfit in ALL of them); never for flashbacks
 - "look": the full outfit in English, exact garments, colours and jewellery, one fixed choice ("a cream sherwani with gold
   embroidery, cream churidar and a maroon stole with a gold border"), modest, no words like "or"
-Reply: {{"outfits": [{{"char": "...", "scenes": [0, 1], "look": "..."}}]}}"""
+Also list the OBJECTS that come back in several scenes (the story's central object above all: a trunk, a letter, a bell,
+a shawl): "name" in English and ONE fixed "look" — material, colour, size, marks ("a dark green tin trunk with brass
+corners, a brass latch and a small padlock"), taken from what the story says; at most 6.
+Reply: {{"outfits": [{{"char": "...", "scenes": [0, 1], "look": "..."}}], "objects": [{{"name": "...", "look": "..."}}]}}"""
+
+
+SHOT_RULES = """You are the storyboard artist of a Hindi animated drama told by a narrator. Break each scene into shots;
+each shot is ONE painted picture on screen while its lines play. Every line belongs to exactly one shot, in order; a shot
+covers the lines and seconds its scene allows, unless it is a single long line.
+SHOW WHAT IS SAID — the most important rule: each picture shows exactly the moment its lines describe — the action, the
+people, the objects and the place. "He told the whole queue" → the queue of customers is there, turning to look. "A
+voice answered from inside" → we see the inside, who answers. A flashback shows the past (younger, poorer, the old
+shop), a phone call shows the phone at the ear. Never a generic picture of people standing while the line describes
+something else.
+For each shot give:
+- "lines": [ids]
+- "characters": slugs of the named characters visible (only from the scene's list; the speaker of a dialogue line is
+  visible, facing whom they speak to). One person may have two slugs for two looks: use the slug whose look matches
+  what the story says he wears AT THIS MOMENT
+- write clothes in "picture" only as the cast list or the scene's outfit gives them; an object from the OBJECTS list is
+  drawn with exactly its words every time (never "a wooden box" for the green tin trunk)
+- unnamed people who come back (the manager, the postman) keep one look all scene: describe them the same way every time
+- "camera": wide | medium | close — vary it: two shots in a row never have the same framing and pose
+- "picture": the picture for an illustrator, in English, 2-3 sentences: who is where, doing what, their expressions,
+  the objects, background people if the moment has them (unnamed, not from the list). No writing anywhere in the
+  picture: no signs, labels, names or numbers.
+- "flashback": true when the shot shows the past (years earlier); then "picture" says how each person looked then
+- "today": true when a period story's narrator steps out to show the present day; such a shot shows unnamed modern
+  people only ("characters": []) in its own modern place, never the story's set
+- "hero": true only in a scene that allows animated clips, for at most that many shots, where real movement matters
+  most (a shock, a reveal, tears, a bow); otherwise false
+- "motion": for hero shots only: what visibly moves over 5 seconds, small and natural, never anyone new appearing"""
+
+
+def scene_plan_prefix(title: str, cast: str, objects: str) -> str:
+    """What every act's storyboard call shares (cached, #191): the rules, the cast with their looks, the objects."""
+    return f"""{SHOT_RULES}
+
+Episode: {title}
+The cast (slug: name — usual look):
+{cast}
+OBJECTS that come back (draw each exactly like this, every time):
+{objects or "(none listed)"}"""
+
+
+def act_shots(scenes: list[dict]) -> str:
+    """Storyboard for one act: several scenes in one reply (#191)."""
+    from app.storystudio.plot_prompts import reuse_rule
+
+    parts = []
+    for sc in scenes:
+        parts.append(f"""=== Scene {sc["index"]} ===
+Place: {sc["place"]}
+Characters you may show: {", ".join(sc["slugs"]) or "(none: unnamed people only)"}
+{sc["outfits"]}A shot covers {sc["pace"]["lines"]} lines and lasts at most about {sc["pace"]["max_s"]} seconds.
+Animated clips allowed in this scene: {sc["clips"]}
+{reuse_rule(sc["new"]).strip() if sc["new"] else ""}
+Lines (id [speaker, seconds] text):
+{sc["lines"]}""")
+    return (
+        "Storyboard these scenes, following the rules above.\n\n"
+        + "\n\n".join(parts)
+        + """
+
+Reply: {"scenes": [{"scene": <number>, "shots": [{"lines": [...], "characters": [...], "camera": "...", "picture": "...", "flashback": false, "today": false, "hero": false, "motion": "", "same_as": null}]}]}"""
+    )
 
 
 def illustrated_shots(

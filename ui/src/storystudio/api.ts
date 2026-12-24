@@ -100,7 +100,38 @@ export type BlindTest = {
   status: "running" | "done";
   created_at: number;
   picked: string | null;
-  answers: { label: string; text: string; error?: string | null; model?: string; cost_usd?: number }[];
+  kind?: "text" | "pictures";
+  shots?: { ref: string; picture: string }[];
+  answers: {
+    label: string;
+    text: string;
+    error?: string | null;
+    model?: string;
+    cost_usd?: number;
+    pictures?: (string | null)[];
+  }[];
+};
+
+/** One planned shot of the shot list (#191). */
+export type Shot = {
+  k: number;
+  lines: string[];
+  characters: string[];
+  camera: string;
+  picture: string;
+  hero: boolean;
+  same_as: number | null;
+  flashback?: boolean;
+  paints?: number;
+  safe_changes?: string[] | null;
+  reused?: boolean;
+  url: string | null;
+  clip_url: string | null;
+};
+export type CostView = {
+  labels: Record<string, string>;
+  lines: Record<string, number>;
+  previous: { title: string; total: number; lines: Record<string, number> } | null;
 };
 
 export function useBlindTests() {
@@ -279,7 +310,12 @@ export type Publish = {
 
 /** The plot of a dialogue drama (secret, scheme, deadline...) or a village mystery (contradiction, turn...). */
 export type Plot = Record<string, unknown> & { secret?: string; scheme?: string; deadline?: string };
-export type PlotEdit = { secret?: string; scheme?: string; deadline?: string; beats?: Record<number, string> };
+export type PlotEdit = {
+  secret?: string;
+  scheme?: string;
+  deadline?: string;
+  beats?: Record<number, string>;
+};
 
 export type Story = StorySummary & {
   premises: Premise[];
@@ -291,6 +327,10 @@ export type Story = StorySummary & {
     cast?: { slug: string; name: string; name_hi?: string; role: string; look: string; problem?: string }[];
   };
   screenplay: { title?: string; title_en?: string; scenes?: ScreenplayScene[] };
+  costs?: CostView;
+  shotlist?: { scene: number; shots: Shot[] }[];
+  shotlist_pending?: boolean;
+  clips_per_episode?: number;
   judge: {
     scores?: Record<string, number>;
     weak_scenes?: { index: number; why: string }[];
@@ -372,6 +412,16 @@ export function useStoryMutations(id?: string) {
     ),
     approve: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/approve`, json("POST"))),
     batchNow: m<void>(() => api(`/story/stories/${id}/batch/now`, json("POST"))),
+    approveShotlist: m<void>(() => api(`/story/stories/${id}/shotlist/approve`, json("POST"))),
+    setClips: m((clips: number) => api(`/story/stories/${id}/clips`, json("POST", { clips }))),
+    repaint: useMutation({
+      mutationFn: (v: { shots: string[]; note: string }) =>
+        api<{ marked: string[]; capped: string[]; cap: number }>(
+          `/story/stories/${id}/shots/repaint`,
+          json("POST", v),
+        ),
+      onSuccess: refresh,
+    }),
     editOutline: m((v: PlotEdit) => api(`/story/stories/${id}/outline`, json("PUT", v))),
     reopen: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/reopen`, json("POST"))),
     choose: m((v: { index?: number; custom?: string }) =>
