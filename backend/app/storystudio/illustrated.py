@@ -26,6 +26,7 @@ from app.kidsniche import providers as X
 from app.llm.errors import LLMError
 from app.storystudio import backdrops
 from app.storystudio import prompts as PR
+from app.storystudio import providers as SPV
 from app.storystudio import sprites as SP
 
 log = logging.getLogger(__name__)
@@ -201,7 +202,8 @@ def paint_outfits(db, st, chars) -> list[dict]:
         if (st.cost_usd or 0) + X.PICTURE_USD > st.budget_usd:
             raise P.Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
         c = chars[o["char"]]
-        img, cost = X.picture(
+        img, cost = SPV.call_picture(
+            P.story_route(st, "thumbnails"),
             f"{STYLE} Character reference: ONE person, full body, standing, facing the viewer, on a plain flat light "
             f"grey background. The same person as the reference picture — keep exactly that face, hair, skin, age and "
             f"build — but now wearing {o['look']}. Nothing else in the picture. {NO_TEXT}",
@@ -389,56 +391,90 @@ def render(db, st) -> str:
         {"cast": [c["char"] for c in r.scene_json.get("cast", [])],
          "lines": [{"speaker": lines[e["line"]].speaker, "text": lines[e["line"]].text}
                    for e in r.scene_json["timeline"] if e.get("line") in lines]} for r in rows])  # fmt: skip
-    with tempfile.TemporaryDirectory() as td:
-        work = Path(td)
-        for row in rows:
-            sc, i = row.scene_json, row.index
-            sid = str(i)
-            evs = [e for e in sc["timeline"] if e.get("line") in lines]
-            ids = [e["line"] for e in evs]
-            starts = {e["line"]: e["t"] for e in evs}
-            ms = {k: lines[k].duration_ms for k in ids}
-            loc = locs.get((sc.get("location") or {}).get("asset", ""))
-            place = backdrops.describe(loc) if loc else str((sc.get("location") or {}).get("asset", ""))
-            in_scene = list(dict.fromkeys([c["char"] for c in sc.get("cast", [])] +
+    count = {"heroes_left": heroes_left, "early_used": early_used}
+
+    def board(row):  # noqa: C901
+        """The scene's storyboard (made once, then cached) and what its pictures need."""
+        sc, i = row.scene_json, row.index
+        sid = str(i)
+        evs = [e for e in sc["timeline"] if e.get("line") in lines]
+        ids = [e["line"] for e in evs]
+        starts = {e["line"]: e["t"] for e in evs}
+        ms = {k: lines[k].duration_ms for k in ids}
+        loc = locs.get((sc.get("location") or {}).get("asset", ""))
+        place = backdrops.describe(loc) if loc else str((sc.get("location") or {}).get("asset", ""))
+        in_scene = list(dict.fromkeys([c["char"] for c in sc.get("cast", [])] +
                                           [lines[k].speaker for k in ids if lines[k].speaker in chars]))  # fmt: skip
-            in_scene = one_look(with_looks(in_scene, chars), i, outfits)
-            entry = dict(cache.get(sid) or {})
-            pace = pace_of(at[i] if i < len(at) else 0, total, pacing)
-            room = hero_room(at[i] if i < len(at) else 0, total, heroes_left, early_used)
-            if entry.get("ids") != ids:
-                cast_txt = "\n".join(
-                    f"- {s}: {chars[s].name} — {look_in(chars[s], s, i, outfits)}"
-                    for s in in_scene
-                    if s in chars
-                )
-                text = "\n".join(
-                    f"{k} [{lines[k].speaker}, {ms[k] / 1000:.1f}s] {lines[k].text}" for k in ids
-                )
-                new = new_pictures(sc["duration_ms"], reuse) if reuse else None
-                d = P._llm(db, st, "illustrate",
+        in_scene = one_look(with_looks(in_scene, chars), i, outfits)
+        entry = dict(cache.get(sid) or {})
+        pace = pace_of(at[i] if i < len(at) else 0, total, pacing)
+        room = hero_room(at[i] if i < len(at) else 0, total, count["heroes_left"], count["early_used"])
+        if entry.get("ids") != ids:
+            cast_txt = "\n".join(
+                f"- {s}: {chars[s].name} — {look_in(chars[s], s, i, outfits)}" for s in in_scene if s in chars
+            )
+            text = "\n".join(f"{k} [{lines[k].speaker}, {ms[k] / 1000:.1f}s] {lines[k].text}" for k in ids)
+            new = new_pictures(sc["duration_ms"], reuse) if reuse else None
+            d = P._llm(db, st, "illustrate",
                            PR.illustrated_shots(st.title, place, cast_txt, text, min(MAX_HEROES_PER_SCENE, room),
                                                 PACES[pace], new),
                            max_tokens=6000, temperature=0.5,
                            validate=lambda d, ids=ids, ms=ms, sl=set(in_scene), pc=pace, nw=new:
                            check_shots(d, ids, sl, ms, pc, nw) + strategy.picture_errors(fmt, d.get("shots") or [], cfg))  # fmt: skip
-                shots = d["shots"]
-                if reuse:
-                    cut_back(shots)
-                for s in shots:
-                    if s.get("hero") and room <= 0:
-                        s["hero"] = False
-                    if s.get("hero"):
-                        room, heroes_left = room - 1, heroes_left - 1
-                        early_used += 1 if total > 0 and at[i] < CLIMAX_FROM * total else 0
-                entry = {"ids": ids, "shots": shots}
-                cache[sid] = entry
-                _save(st, illustrated=dict(cache))
-                db.commit()
-            shots = entry["shots"]
+            shots = d["shots"]
+            if reuse:
+                cut_back(shots)
+            for s in shots:
+                if s.get("hero") and room <= 0:
+                    s["hero"] = False
+                if s.get("hero"):
+                    room, count["heroes_left"] = room - 1, count["heroes_left"] - 1
+                    count["early_used"] += 1 if total > 0 and at[i] < CLIMAX_FROM * total else 0
+            entry = {"ids": ids, "shots": shots}
+            cache[sid] = entry
+            _save(st, illustrated=dict(cache))
+            db.commit()
+        light = backdrops.lighting((st.screenplay["scenes"][i] or {}).get("time", "noon"))
+        set_key = backdrops.key_of(loc, light) if loc else None
+        return sc, i, starts, place, entry["shots"], set_key
+
+    def request(s: dict, i: int, place: str, set_key) -> tuple[list[Path], str, bool]:
+        """A shot's reference pictures and prompt."""
+        if s.get("today"):  # the narrator's present-day aside: modern strangers, not the story's set
+            s["characters"] = []
+        refs, names, looks = shot_people(s, i, chars, outfits)
+        own_set = bool(set_key and not s.get("today"))
+        if own_set:
+            refs.append(P._path(set_key))
+        return refs, picture_prompt(s, names, looks, place, own_set, strategy.picture_guard(fmt)), own_set
+
+    pic = P.story_route(st, "pictures")
+    if P.batch_on(st, "pictures", pic):  # every new picture in one half-price batch, then the rest as before
+        todo = {}
+        for row in rows:
+            sc, i, starts, place, shots, set_key = board(row)
+            for k, s in enumerate(shots):
+                if not s.get("key") and s.get("same_as") is None:
+                    refs, prompt, _ = request(s, i, place, set_key)
+                    todo[f"{i}:{k}"] = (prompt, refs)
+        room = int(
+            (st.budget_usd - (st.cost_usd or 0)) // max(SPV.picture_usd(pic["model"], batch=True), 0.001)
+        )
+        todo = dict(list(todo.items())[: max(0, room)])
+        if todo:
+            try:
+                job = SPV.submit_picture_batch(pic, todo, f"story-{st.id}-pictures")
+            except LLMError as e:  # the account can't batch (no billing, quota): paint them now instead
+                log.warning("story %s: picture batch refused (%s); painting now", st.id, str(e)[:200])
+                SPV.mark_down("gemini")
+                job = None
+            if job:
+                raise SPV.Batched({**job, "route": "pictures"})
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td)
+        for row in rows:
+            sc, i, starts, place, shots, set_key = board(row)
             span = timing(shots, starts, sc["duration_ms"])
-            light = backdrops.lighting((st.screenplay["scenes"][i] or {}).get("time", "noon"))
-            set_key = backdrops.key_of(loc, light) if loc else None
             tracks = []
             for k, (s, (a, b)) in enumerate(zip(shots, span, strict=True)):
                 if not s.get("key") and s.get("same_as") is not None:
@@ -462,7 +498,7 @@ def render(db, st) -> str:
                     )
                     img = None
                     try:
-                        img, cost = X.picture(prompt, refs)
+                        img, cost = SPV.call_picture(pic, prompt, refs)
                     except LLMError as e:
                         # the image filter sometimes refuses a harmless picture (seen on "draw her as she was
                         # then" flashbacks): one gentler try without the flashback rule, then the shot before
@@ -472,7 +508,8 @@ def render(db, st) -> str:
                             "story %s scene %s shot %s: picture refused, retrying gently", st.id, i, k
                         )
                         try:
-                            img, cost = X.picture(
+                            img, cost = SPV.call_picture(
+                                pic,
                                 picture_prompt(
                                     {**s, "flashback": False},
                                     names,
@@ -502,7 +539,7 @@ def render(db, st) -> str:
                         if boxed(
                             img
                         ):  # drawn as a framed picture on a blank page: one more try, told to fill
-                            img, cost = X.picture(prompt + FILL, refs)
+                            img, cost = SPV.call_picture(pic, prompt + FILL, refs)
                             P._record(st, "illustrate", cost or X.PICTURE_USD)
                         f = work / f"s{i}-{k}.jpg"
                         f.write_bytes(to_frame(img))
@@ -556,3 +593,33 @@ def render(db, st) -> str:
 
 def _save(st, **parts) -> None:
     st.meta = {**(st.meta or {}), **parts}
+
+
+def take_pictures(st, results: dict) -> None:
+    """Pictures back from a batch, into their shots ("scene:shot" keys). A missing, refused or framed picture is
+    left empty: the stage paints it right away (with its usual gentler and fill-the-frame retries)."""
+    from app.storystudio import pipeline as P
+
+    cache = {k: dict(v) for k, v in ((st.meta or {}).get("illustrated") or {}).items()}
+    with tempfile.TemporaryDirectory() as td:
+        for key, res in results.items():
+            if "ok" not in res or ":" not in key:
+                continue
+            P._record(st, "illustrate", res["cost"])
+            i, k = (int(x) for x in key.split(":"))
+            shots = [dict(s) for s in (cache.get(str(i)) or {}).get("shots") or []]
+            if k >= len(shots) or shots[k].get("key") or boxed(res["ok"]):
+                continue
+            f = Path(td) / f"s{i}-{k}.jpg"
+            f.write_bytes(to_frame(res["ok"]))
+            shots[k]["key"] = P._put(P._key(st, f"scene{i + 1:02d}", "shots", f"{k:02d}-{X.new_id()}.jpg"), f)
+            cache[str(i)] = {**cache[str(i)], "shots": shots}
+    _save(st, illustrated=cache)
+    errs = [r["error"] for r in results.values() if "error" in r]
+    if errs:
+        log.warning(
+            "story %s: %d picture(s) not in the batch (%s); painting them now",
+            st.id,
+            len(errs),
+            errs[0][:200],
+        )

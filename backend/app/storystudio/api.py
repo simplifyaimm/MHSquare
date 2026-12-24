@@ -23,6 +23,7 @@ from app.api.media import parse_range
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.deps import get_current_user
+from app.llm import settings_store
 from app.llm.tts import TtsError, VoiceRef, sarvam
 from app.services.storage import get_storage
 from app.storystudio import casting, library, lint, originality, plot, scene_check, strategy
@@ -140,7 +141,12 @@ def library_view(db: Session = Depends(get_db)):
 
 def _settings_out() -> dict:
     cfg = lint.settings("story")
-    return {"values": {k: cfg[k] for k in lint.EDITABLE},
+    from app.storystudio import providers as SPV
+
+    keys = {p: bool(settings_store.read_raw().get(v)) for p, v in SPV.KEYS.items()}
+    keys[SPV.OLD] = bool(settings_store.read_raw().get("OPENROUTER_API_KEY"))
+    return {"values": {k: cfg[k] for k in lint.EDITABLE}, "keys": keys,
+            "providers": list(SPV.PROVIDERS), "route_stages": [*SPV.TEXT_STAGES, *SPV.PICTURE_STAGES],
             "labels": {**{k: f["label"] for k, f in originality.FORMATS.items()}, **strategy.LABELS}}  # fmt: skip
 
 
@@ -384,7 +390,9 @@ def _story_out(db: Session, st: Story, full: bool = True) -> dict:
     out = {"id": str(st.id), "title": st.title, "target_s": st.target_s, "brief": st.brief, "stage": st.stage,
            "stages": st.stages, "cost_usd": round(st.cost_usd or 0, 4), "budget_usd": st.budget_usd,
            "finished": st.finished, "created_at": st.created_at.isoformat() if st.created_at else None,
-           "final_url": url(st.final_key), "animatic_url": url(st.animatic_key), "format": P.fmt_of(st)}  # fmt: skip
+           "final_url": url(st.final_key), "animatic_url": url(st.animatic_key), "format": P.fmt_of(st),
+           "batch": {k: v for k, v in ((st.meta or {}).get("batch") or {}).items()
+                     if k in ("provider", "kind", "count", "submitted_at", "stage")} or None}  # fmt: skip
     if not full:
         return out
     lines = db.scalars(
@@ -434,7 +442,11 @@ def _safe(title: str) -> str:
 
 @router.get("/stories")
 def list_stories(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Story).order_by(Story.created_at.desc()).limit(200))
+    rows = db.scalars(select(Story).order_by(Story.created_at.desc()).limit(200)).all()
+    try:
+        P.revive_polls(db)  # a batch check lost to a worker restart starts again
+    except Exception:  # noqa: BLE001, S110 — never block the list
+        pass
     return [_story_out(db, st, full=False) for st in rows]
 
 
@@ -489,6 +501,10 @@ def delete_story(story_id: uuid.UUID, db: Session = Depends(get_db)):
     st = _get(db, story_id)
     if any(P.status(st, s) == "running" for s in STAGES):
         raise HTTPException(409, "a stage is running")
+    if (st.meta or {}).get("batch"):
+        from app.storystudio import providers as SPV
+
+        SPV.cancel(st.meta["batch"])
     P.cleanup_story(st)
     db.delete(st)
     db.commit()
@@ -509,13 +525,67 @@ def run_stage(story_id: uuid.UUID, stage: str, body: RunBody | None = None, db: 
         raise HTTPException(409, str(e)) from e
     if stage == "voice" and not sarvam.configured():
         raise HTTPException(409, "Add the Sarvam API key in Settings → AI providers first")
-    if any(P.status(st, s) == "running" for s in STAGES):
-        raise HTTPException(409, "another stage of this story is running")
+    if any(P.status(st, s) in ("running", "batched") for s in STAGES):
+        raise HTTPException(409, "another stage of this story is running or waiting for a batch")
     P.mark(st, stage, "running", error=None)
     st.stage = stage
     db.commit()
     tasks.story_stage.delay(str(st.id), stage, (body or RunBody()).only)
     return {"status": "running"}
+
+
+@router.post("/stories/{story_id}/batch/now", status_code=202)
+def batch_now(story_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Stop waiting for a batch: cancel it and do the work right away (full price)."""
+    from app.storystudio import tasks
+
+    st = _get(db, story_id)
+    only = ((st.meta or {}).get("batch") or {}).get("only")
+    try:
+        stage = P.batch_now(db, st)
+    except P.GateError as e:
+        raise HTTPException(409, str(e)) from e
+    tasks.story_stage.delay(str(st.id), stage, only, True)
+    return {"status": "running"}
+
+
+class BlindBody(BaseModel):
+    story_id: uuid.UUID
+    stage: str
+
+
+@router.get("/blind-tests")
+def blind_tests():
+    from app.storystudio import blindtest
+
+    return blindtest.tests("story")
+
+
+@router.post("/blind-tests", status_code=202)
+def start_blind_test(body: BlindBody, db: Session = Depends(get_db)):
+    from app.storystudio import blindtest, tasks
+
+    st = _get(db, body.story_id)
+    try:
+        t = blindtest.start(st, body.stage)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    tasks.story_blind_test.delay(st.channel, t["id"])
+    return t
+
+
+class PickBody(BaseModel):
+    label: str = Field(min_length=1, max_length=1)
+
+
+@router.post("/blind-tests/{test_id}/pick")
+def pick_blind_test(test_id: str, body: PickBody):
+    from app.storystudio import blindtest
+
+    try:
+        return blindtest.pick("story", test_id, body.label)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.post("/stories/{story_id}/stages/{stage}/approve")

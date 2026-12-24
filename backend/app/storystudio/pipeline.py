@@ -19,15 +19,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_sessionmaker
-from app.llm import client
 from app.llm.errors import ErrorKind, LLMError
 from app.llm.tts import TtsError, VoiceRef, cache_key, sarvam
-from app.services import routing
 from app.services.generation import renderer
 from app.services.planner import extract_json
 from app.services.storage import get_storage
 from app.storystudio import audio, backdrops, casting, hero, lint, originality, scene_check
 from app.storystudio import prompts as PR
+from app.storystudio import providers as SPV
 from app.storystudio import sprites as SP
 from app.storystudio import strategy as ST
 from app.storystudio.models import (
@@ -83,6 +82,8 @@ def check_can_run(st: Story, stage: str) -> None:
         raise GateError(f"approve “{STAGES[STAGES.index(stage) - 1]}” first")
     if status(st, stage) == "running":
         raise GateError(f"“{stage}” is already running")
+    if status(st, stage) == "batched":
+        raise GateError(f"“{stage}” is waiting for a batch: choose “Do it now” to stop waiting")
     if status(st, stage) == "approved":
         raise GateError(f"“{stage}” is approved: re-open it to run it again")
 
@@ -198,22 +199,78 @@ def _record(st: Story, stage: str, cost: float) -> None:
     st.meta = meta
 
 
+def story_route(st: Story, stage: str) -> dict:
+    """The provider/model/batch chosen for this stage (Settings → Story → Models, decision #190)."""
+    models = {**lint.DEFAULTS["story.models"], **(lint.settings(st.channel).get("story.models") or {})}
+    return SPV.route({"story.models": models}, stage)
+
+
+def batch_on(st: Story, stage: str, r: dict) -> bool:
+    """Batch this stage's work now? Only with the provider's key saved, and once per run of the stage: whatever a
+    batch didn't deliver is then done right away (so a stage never waits twice)."""
+    meta = st.meta or {}
+    if not r["batch"] or r["provider"] not in SPV.BATCH_OK or meta.get("batch_off", {}).get(stage):
+        return False
+    if SPV.is_down(r["provider"]):
+        return False
+    if (meta.get("batch_rounds") or {}).get(stage, 0) >= (6 if stage in SPV.TEXT_STAGES else 1):
+        return False
+    try:
+        SPV.key(r["provider"])
+    except LLMError:
+        return False
+    return True
+
+
+def _hash(*parts) -> str:
+    import hashlib
+
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def _batched_text(st: Story, stage: str, r: dict, msgs: list[dict], max_tokens: int) -> tuple[str, float]:
+    """A reply that came back from a batch (its cost was counted when it arrived); otherwise send this call as a batch
+    and wait. A reply the batch couldn't give (error, cut off) is made right away."""
+    h = _hash(r["model"], PR.SYSTEM, msgs, max_tokens)
+    got = dict((st.meta or {}).get("batch_text") or {})
+    if h in got:
+        res = got.pop(h)
+        st.meta = {**(st.meta or {}), "batch_text": got}
+        if "ok" in res:
+            return res["ok"], 0.0
+        text, cost, _ = SPV.call_text({**r, "batch": False}, PR.SYSTEM, msgs, max_tokens=max_tokens)
+        return text, cost
+    try:
+        job = SPV.submit_text_batch(r, {h: {"system": PR.SYSTEM, "messages": msgs, "max_tokens": max_tokens}})
+    except LLMError as e:  # the account can't batch right now: answer now instead
+        log.warning("story %s: %s batch refused (%s); asking now", st.id, stage, str(e)[:200])
+        text, cost, _ = SPV.call_text({**r, "batch": False}, PR.SYSTEM, msgs, max_tokens=max_tokens)
+        return text, cost
+    raise SPV.Batched({**job, "route": stage})
+
+
 def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8000, temperature: float = 0.8,
          validate=None) -> dict:  # fmt: skip
     """One JSON reply; on a parse/validation error, one retry with the errors."""
     if (st.cost_usd or 0) >= st.budget_usd:
         raise Paused(f"the story budget (${st.budget_usd:.2f}) is used up — raise it to continue")
-    cfg = routing.load()
+    r = story_route(st, stage)
     msgs = [{"role": "user", "content": prompt}]
+    kept = {**((st.meta or {}).get("last_prompts") or {}), stage: prompt}  # for the blind model test (#190)
+    st.meta = {**(st.meta or {}), "last_prompts": kept}
     for attempt in range(2):
         try:
-            text, res = client.chat(cfg.planner.model, msgs, system=PR.SYSTEM, fallbacks=cfg.planner.fallbacks,
-                                    max_tokens=max_tokens, temperature=temperature)  # fmt: skip
+            if batch_on(st, stage, r):
+                text, cost = _batched_text(st, stage, r, msgs, max_tokens)
+            else:
+                text, cost, _ = SPV.call_text(
+                    r, PR.SYSTEM, msgs, max_tokens=max_tokens, temperature=temperature
+                )
         except LLMError as e:
             if e.kind == ErrorKind.budget:
                 raise Paused(str(e)) from e
             raise
-        _record(st, stage, res.cost_usd)
+        _record(st, stage, cost)
         db.commit()
         try:
             data = extract_json(text)
@@ -1388,7 +1445,6 @@ def _publish_thumbs(
 ) -> list[dict]:
     import base64
 
-    from app.kidsniche import providers as KX
     from app.storystudio import publish as PB
 
     chars = {c.slug: c for c in cast_of(db, st.channel)}
@@ -1412,7 +1468,8 @@ def _publish_thumbs(
         try:
             if (st.cost_usd or 0) >= st.budget_usd:
                 raise Paused("budget")
-            img, cost = KX.picture(
+            img, cost = SPV.call_picture(
+                story_route(st, "thumbnails"),
                 PB.art_prompt(
                     t, who_txt + "; reference 1 shows the moment", guard=ST.picture_guard(fmt_of(st))
                 ),
@@ -1479,11 +1536,17 @@ RUNNERS = {"premise": run_premise, "outline": run_outline, "screenplay": run_scr
 ITEM_STAGES = {"voice", "scenes", "publish"}
 
 
-def run_stage(story_id: str, stage: str, only: list[str] | None = None) -> None:
+def run_stage(story_id: str, stage: str, only: list[str] | None = None, resume: bool = False) -> None:
     with get_sessionmaker()() as db:
         st = db.get(Story, uuid.UUID(story_id))
         if st is None:
             return
+        if not resume:  # a new run of the stage may batch again
+            meta = dict(st.meta or {})
+            for k in ("batch_rounds", "batch_off"):
+                meta[k] = {s: n for s, n in (meta.get(k) or {}).items() if s not in (stage, "pictures")}
+            st.meta = meta
+            db.commit()
         try:
             if stage in ITEM_STAGES:
                 RUNNERS[stage](db, st, only)
@@ -1491,6 +1554,12 @@ def run_stage(story_id: str, stage: str, only: list[str] | None = None) -> None:
                 RUNNERS[stage](db, st)
             mark(st, stage, "review", error=None)
             db.commit()
+        except SPV.Batched as e:  # the work went to a half-price batch: wait, then carry on by itself (#190)
+            job = {**e.job, "stage": stage, "only": only, "polled_at": _now()}
+            st.meta = {**(st.meta or {}), "batch": job}
+            mark(st, stage, "batched", error=None)
+            db.commit()
+            schedule_poll(story_id, 120)
         except Paused as e:
             db.rollback()
             st = db.get(Story, uuid.UUID(story_id))
@@ -1502,6 +1571,100 @@ def run_stage(story_id: str, stage: str, only: list[str] | None = None) -> None:
             st = db.get(Story, uuid.UUID(story_id))
             mark(st, stage, "failed", error=f"{e}"[:2000])
             db.commit()
+
+
+# ------------------------------------------------------------------ batches (decision #190)
+
+
+def _now() -> float:
+    import time
+
+    return time.time()
+
+
+def schedule_poll(story_id: str, after_s: int) -> None:
+    from app.storystudio import tasks
+
+    tasks.story_batch_poll.apply_async((story_id,), countdown=after_s)
+
+
+def poll_batch(story_id: str) -> None:
+    """Check a batched stage's job: still running → look again later; ended → keep its results and run the stage
+    again, which uses them and does anything they lack right away."""
+    with get_sessionmaker()() as db:
+        st = db.get(Story, uuid.UUID(story_id))
+        job = (st.meta or {}).get("batch") if st else None
+        if not job or status(st, job["stage"]) != "batched":
+            return
+        waited_h = (_now() - job["submitted_at"]) / 3600
+        try:
+            results = SPV.poll(job)
+        except Exception as e:  # noqa: BLE001 — a failed look is retried; the job is still there
+            log.warning("story %s: batch check failed: %s", story_id, e)
+            results = None
+        if results is None and waited_h < lint.settings(st.channel)["story.batch_max_wait_h"]:
+            st.meta = {**st.meta, "batch": {**job, "polled_at": _now()}}
+            db.commit()
+            schedule_poll(story_id, 180 if waited_h < 1 else 600)
+            return
+        if results is None:
+            SPV.cancel(job)
+            results = {"*": {"error": "the batch took too long"}}
+        take_batch(st, job, results)
+        route = job.get("route") or job["stage"]
+        meta = dict(st.meta)
+        meta["batch"] = None
+        meta["batch_rounds"] = {**(meta.get("batch_rounds") or {}),
+                                route: (meta.get("batch_rounds") or {}).get(route, 0) + 1}  # fmt: skip
+        st.meta = meta
+        mark(st, job["stage"], "running", error=None)
+        db.commit()
+    from app.storystudio import tasks
+
+    tasks.story_stage.delay(story_id, job["stage"], job.get("only"), True)
+
+
+def take_batch(st: Story, job: dict, results: dict) -> None:
+    """Keep what a batch returned: replies for the text cache, pictures straight into the storyboard."""
+    if job["kind"] == "pictures":
+        from app.storystudio import illustrated as IL
+
+        IL.take_pictures(st, results)
+        return
+    got = dict((st.meta or {}).get("batch_text") or {})
+    for k in job.get("keys") or []:
+        res = results.get(k) or results.get("*") or {"error": "missing from the batch"}
+        if "ok" in res:
+            _record(st, job["stage"], res["cost"])
+        got[k] = (
+            {"ok": res["ok"]}
+            if "ok" in res and not res.get("cut")
+            else {"error": res.get("error", "cut off")}
+        )
+    st.meta = {**(st.meta or {}), "batch_text": got}
+
+
+def batch_now(db: Session, st: Story) -> str:
+    """The user doesn't want to wait: cancel the batch and do the work right away (full price)."""
+    job = (st.meta or {}).get("batch")
+    if not job or status(st, job["stage"]) != "batched":
+        raise GateError("nothing is waiting for a batch")
+    SPV.cancel(job)
+    route = job.get("route") or job["stage"]
+    st.meta = {**st.meta, "batch": None, "batch_off": {**(st.meta.get("batch_off") or {}), route: True}}
+    mark(st, job["stage"], "running", error=None)
+    db.commit()
+    return job["stage"]
+
+
+def revive_polls(db: Session) -> None:
+    """A poll lost to a worker restart: start it again (called when the story list is read)."""
+    for st in db.scalars(select(Story)).all():
+        job = (st.meta or {}).get("batch")
+        if job and status(st, job.get("stage", "")) == "batched" and _now() - job.get("polled_at", 0) > 1500:
+            st.meta = {**st.meta, "batch": {**job, "polled_at": _now()}}
+            db.commit()
+            schedule_poll(str(st.id), 5)
 
 
 def estimate_usd(db: Session, st: Story, stage: str) -> float:

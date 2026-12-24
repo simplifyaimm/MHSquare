@@ -84,10 +84,24 @@ DEFAULTS: dict = {
         "झूठे भगवान", "सच्चा धर्म", "झूठा धर्म", "से बड़ा भगवान", "से बड़े भगवान", "से बड़ी देवी", "से बड़ा देवता",
         "से बड़ा धर्म", "से ऊँचा धर्म", "उनके भगवान", "उनका भगवान", "हमारा धर्म बड़ा",
     ],
+    # model routes per stage (#190): provider anthropic | gemini | sarvam | openrouter (the old shared route);
+    # batch = the provider's batch API at half price (the stage waits, then resumes by itself)
+    "story.models": {
+        **{s: {"provider": "anthropic", "model": "claude-opus-5-5", "batch": False}
+           for s in ("premise", "outline", "screenplay", "scenes", "hero", "illustrate")},
+        "publish": {"provider": "anthropic", "model": "claude-opus-5-5", "batch": True},
+        "pictures": {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": True},
+        "thumbnails": {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": False},
+    },
+    "story.batch_max_wait_h": 26,  # a batch still running after this is cancelled and the stage does the rest itself
+    "story.blind_test_models": [{"provider": "anthropic", "model": "claude-opus-5-5"},
+                                {"provider": "sarvam", "model": "sarvam-105b"},
+                                {"provider": "anthropic", "model": "claude-haiku-5-5"}],
 }  # fmt: skip
 EDITABLE = ("story.format_mix", "story.default_format", "story.mix_window", "story.lengths", "story.default_length",
             "story.festivals", "story.festival_lead_days", "story.competitor_titles", "story.competitor_threshold",
-            "story.made_for_kids", "story.picture_pace_reference_s")  # fmt: skip
+            "story.made_for_kids", "story.picture_pace_reference_s", "story.models", "story.batch_max_wait_h",
+            "story.blind_test_models")  # fmt: skip
 
 
 def settings(channel: str = "story") -> dict:
@@ -107,6 +121,13 @@ def save_settings(changes: dict, channel: str = "story") -> dict:
         want = type(DEFAULTS[k])
         if not (isinstance(v, want) or (want is float and isinstance(v, int) and not isinstance(v, bool))):
             raise ValueError(f"{k} must be {want.__name__}")
+    if "story.models" in changes:
+        from app.storystudio import providers
+
+        errs = providers.route_errors(changes["story.models"])
+        if errs:
+            raise ValueError("; ".join(errs))
+        changes = {**changes, "story.models": {**DEFAULTS["story.models"], **changes["story.models"]}}
     st, key = get_storage(), SETTINGS_KEY.format(channel=channel)
     old = {}
     if st.exists(key):

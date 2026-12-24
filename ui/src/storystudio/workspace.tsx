@@ -130,7 +130,7 @@ function StagePanel({ st, stage }: { st: Story; stage: Stage }) {
   const m = useStoryMutations(st.id);
   const s = st.stages[stage] ?? { status: "locked" };
   const est = st.estimates?.[stage] ?? 0;
-  const err = m.run.error ?? m.approve.error ?? m.reopen.error;
+  const err = m.run.error ?? m.approve.error ?? m.reopen.error ?? m.batchNow.error;
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Card>
@@ -145,7 +145,7 @@ function StagePanel({ st, stage }: { st: Story; stage: Stage }) {
                 !(stage === "premise" && s.status === "review" && !st.premises.length) && (
                   <Button
                     variant={s.status === "review" ? "secondary" : "default"}
-                    disabled={s.status === "running" || m.run.isPending}
+                    disabled={s.status === "running" || s.status === "batched" || m.run.isPending}
                     onClick={() => m.run.mutate({ stage })}
                   >
                     <Play size={16} /> {s.status === "review" ? "Run again" : RUN_LABEL[stage]}
@@ -170,6 +170,21 @@ function StagePanel({ st, stage }: { st: Story; stage: Stage }) {
           </div>
           {s.status === "running" && (
             <p className="text-sm text-accent-2">Working… this page updates by itself.</p>
+          )}
+          {s.status === "batched" && (
+            <div className="flex flex-wrap items-center gap-3 text-sm text-accent-2">
+              <span>
+                Waiting for a half-price {st.batch?.provider ?? ""} batch
+                {st.batch
+                  ? ` of ${st.batch.count} ${st.batch.kind === "pictures" ? "pictures" : "reply"}`
+                  : ""}
+                {st.batch ? `, sent ${new Date(st.batch.submitted_at * 1000).toLocaleTimeString()}` : ""}.
+                Usually under a few hours; it carries on by itself.
+              </span>
+              <Button variant="ghost" onClick={() => m.batchNow.mutate()} disabled={m.batchNow.isPending}>
+                Do it now (full price)
+              </Button>
+            </div>
           )}
           {s.error && <p className="whitespace-pre-wrap text-sm text-danger">{s.error}</p>}
           {err && <p className="text-sm text-danger">{err.message}</p>}

@@ -1,0 +1,443 @@
+"""Story Studio's own model routes (decision #190): each story stage can call a provider directly — the Anthropic API,
+the Gemini API or Sarvam — or keep the old shared LiteLLM route ("openrouter"), and pictures and some text can go
+through the providers' batch APIs at half price. Story only: Tech and Kids keep the shared LiteLLM aliases.
+
+Keys are the ones saved in Settings → AI providers (local/llmconfig.env); they are read here, never written or
+returned. Direct calls don't pass through LiteLLM's daily key budget, so their cost is worked out here from the
+reply's token counts and charged to the story (whose own budget still caps every call)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import time
+from pathlib import Path
+
+import httpx
+from PIL import Image
+
+from app.llm import settings_store
+from app.llm.errors import ErrorKind, LLMError
+
+log = logging.getLogger(__name__)
+
+ANTHROPIC = "https://api.anthropic.com/v1"
+GEMINI = "https://generativelanguage.googleapis.com"
+SARVAM = "https://api.sarvam.ai/v1"
+OLD = "openrouter"  # the shared LiteLLM route as it was before #190 (planner-llm / kids-image aliases)
+PROVIDERS = ("anthropic", "gemini", "sarvam", OLD)
+TEXT_STAGES = ("premise", "outline", "screenplay", "scenes", "hero", "illustrate", "publish")
+PICTURE_STAGES = ("pictures", "thumbnails")  # scene keyframes; outfit references + thumbnail art
+BATCH_OK = {"anthropic", "gemini"}
+
+# list prices, USD per million tokens (in, out); pictures per image. Batch = half price on both providers.
+PRICES = {
+    "claude-opus-5-6": (4.0, 20.0), "claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-6": (2.0, 10.0),
+    "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50),
+    "gemini-2.5-pro": (1.25, 10.0), "gemini-2.5-flash": (0.30, 2.50),
+}  # fmt: skip
+PICTURE_PRICES = {"gemini-2.5-flash-image": 0.039, "gemini-3-pro-image-preview": 0.134}
+UNPRICED = (
+    "sarvam-105b",
+    "sarvam-105b-conversations",
+)  # Sarvam's price isn't published per token: counted as $0
+KEYS = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY", "sarvam": "MHSQUARE_SARVAM_API_KEY"}
+DOWN = ("credit", "balance", "billing", "quota", "api key", "api_key", "authentication", "permission", "not_found",
+        "overloaded", "resource_exhausted", "payment")  # fmt: skip
+
+
+class Batched(RuntimeError):
+    """The stage's work was sent to a provider's batch API: the stage waits ("batched") and resumes by itself."""
+
+    def __init__(self, job: dict):
+        super().__init__(f"waiting for a {job['provider']} batch of {job['count']} item(s)")
+        self.job = job
+
+
+def key(provider: str) -> str:
+    k = settings_store.read_raw().get(KEYS.get(provider, ""), "")
+    if not k:
+        raise LLMError(ErrorKind.invalid, f"no {provider} API key: add it in Settings → AI providers")
+    return k
+
+
+def route(cfg: dict, stage: str) -> dict:
+    r = dict((cfg.get("story.models") or {}).get(stage) or {})
+    return {
+        "provider": r.get("provider") or OLD,
+        "model": r.get("model") or "",
+        "batch": bool(r.get("batch")),
+    }
+
+
+def text_usd(model: str, usage_in: int, usage_out: int, batch: bool = False) -> float:
+    pin, pout = PRICES.get(model, (0.0, 0.0))
+    return round((usage_in * pin + usage_out * pout) / 1e6 * (0.5 if batch else 1.0), 6)
+
+
+def picture_usd(model: str, batch: bool = False) -> float:
+    return round(PICTURE_PRICES.get(model, 0.039) * (0.5 if batch else 1.0), 5)
+
+
+def _raise(provider: str, r: httpx.Response) -> None:
+    try:
+        err = r.json().get("error") or {}
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+    except ValueError:
+        msg = r.text
+    msg = f"{provider}: {msg or r.text}"[:1500]
+    quota = any(w in msg.lower() for w in ("quota", "billing", "credit", "precondition"))
+    kind = (ErrorKind.budget if quota else ErrorKind.rate_limit if r.status_code == 429
+            else ErrorKind.transient if r.status_code >= 500
+            else ErrorKind.budget if r.status_code in (401, 402, 403) else ErrorKind.invalid)  # fmt: skip
+    raise LLMError(kind, msg, r.status_code)
+
+
+_DOWN: dict[str, float] = {}  # provider -> when it last couldn't serve us
+DOWN_FOR_S = 1800
+
+
+def mark_down(provider: str) -> None:
+    _DOWN[provider] = time.time()
+
+
+def is_down(provider: str) -> bool:
+    """Down in the last half hour: go straight to the old route (no wasted request per call)."""
+    return time.time() - _DOWN.get(provider, 0) < DOWN_FOR_S
+
+
+def down(e: Exception) -> bool:
+    """The direct provider can't serve us (key, credit, quota, outage): the old route may still work."""
+    if not isinstance(e, LLMError):
+        return isinstance(e, httpx.HTTPError)
+    return e.kind in (ErrorKind.budget, ErrorKind.transient, ErrorKind.rate_limit) or any(
+        w in str(e).lower() for w in DOWN
+    )
+
+
+def _post(provider: str, url: str, body: dict, headers: dict, timeout: float = 900) -> dict:
+    for attempt in range(4):
+        try:
+            r = httpx.post(url, json=body, headers=headers, timeout=timeout)
+        except httpx.HTTPError as e:
+            if attempt == 3:
+                raise LLMError(ErrorKind.transient, f"{provider} unreachable: {e}") from e
+            time.sleep(5 * (attempt + 1))
+            continue
+        if r.status_code < 400:
+            return r.json()
+        out_of_quota = r.status_code == 429 and any(
+            w in r.text.lower() for w in ("quota", "billing", "credit")
+        )
+        if r.status_code in (429, 500, 502, 503, 529) and attempt < 3 and not out_of_quota:
+            time.sleep(15 * (attempt + 1))
+            continue
+        _raise(provider, r)
+    raise AssertionError("unreachable")
+
+
+# ------------------------------------------------------------------ text
+
+
+def _anthropic_headers() -> dict:
+    return {
+        "x-api-key": key("anthropic"),
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+
+
+def anthropic_body(model: str, system: str | None, messages: list[dict], max_tokens: int) -> dict:
+    # Claude 5.x models take no temperature (400) and think adaptively by default
+    body = {"model": model, "max_tokens": max_tokens, "messages": messages}
+    if system:
+        body["system"] = system
+    return body
+
+
+def anthropic_text(msg: dict) -> str:
+    if msg.get("stop_reason") == "refusal":
+        raise LLMError(ErrorKind.invalid, "anthropic: the model declined this request (refusal)")
+    return "".join(b.get("text", "") for b in msg.get("content") or [] if b.get("type") == "text")
+
+
+def _anthropic(model, system, messages, max_tokens) -> tuple[str, float, str]:
+    cost = 0.0
+    for _ in range(2):  # thinking counts against max_tokens: a cut-off reply gets one roomier retry
+        msg = _post("anthropic", f"{ANTHROPIC}/messages", anthropic_body(model, system, messages, max_tokens),
+                    _anthropic_headers())  # fmt: skip
+        u = msg.get("usage") or {}
+        cost += text_usd(model, (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
+                         + (u.get("cache_creation_input_tokens") or 0), u.get("output_tokens") or 0)  # fmt: skip
+        if msg.get("stop_reason") != "max_tokens":
+            return anthropic_text(msg), cost, f"anthropic/{model}"
+        max_tokens = min(64000, max_tokens * 2)
+    raise LLMError(ErrorKind.invalid, f"anthropic/{model}: reply cut off at max_tokens={max_tokens}")
+
+
+def _gemini_text(model, system, messages, max_tokens, temperature) -> tuple[str, float, str]:
+    body = {"contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                         for m in messages],
+            "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature}}  # fmt: skip
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    d = _post(
+        "gemini", f"{GEMINI}/v1beta/models/{model}:generateContent", body, {"x-goog-api-key": key("gemini")}
+    )
+    parts = ((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+    u = d.get("usageMetadata") or {}
+    out = (u.get("candidatesTokenCount") or 0) + (u.get("thoughtsTokenCount") or 0)
+    return ("".join(p.get("text", "") for p in parts if not p.get("thought")),
+            text_usd(model, u.get("promptTokenCount") or 0, out), f"gemini/{model}")  # fmt: skip
+
+
+def _sarvam(model, system, messages, max_tokens, temperature) -> tuple[str, float, str]:
+    msgs = ([{"role": "system", "content": system}] if system else []) + messages
+    d = _post("sarvam", f"{SARVAM}/chat/completions",
+              {"model": model, "messages": msgs, "max_tokens": max_tokens, "temperature": temperature},
+              {"api-subscription-key": key("sarvam")})  # fmt: skip
+    text = ((d.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    u = d.get("usage") or {}
+    return (
+        text,
+        text_usd(model, u.get("prompt_tokens") or 0, u.get("completion_tokens") or 0),
+        f"sarvam/{model}",
+    )
+
+
+def _old_text(system, messages, max_tokens, temperature) -> tuple[str, float, str]:
+    from app.llm import client
+    from app.services import routing
+
+    cfg = routing.load()
+    text, res = client.chat(cfg.planner.model, messages, system=system, fallbacks=cfg.planner.fallbacks,
+                            max_tokens=max_tokens, temperature=temperature)  # fmt: skip
+    return text, res.cost_usd, res.alias
+
+
+def call_text(r: dict, system: str | None, messages: list[dict], *, max_tokens: int = 8000,
+              temperature: float = 0.7, fallback: bool = True) -> tuple[str, float, str]:  # fmt: skip
+    """One reply on route r → (text, cost, "provider/model"). A direct provider that's down falls back to the old
+    route (so a story never stops because one account is out of credit)."""
+    p, m = r["provider"], r["model"]
+    if fallback and is_down(p):
+        return _old_text(system, messages, max_tokens, temperature)
+    try:
+        if p == "anthropic":
+            return _anthropic(m, system, messages, max_tokens)
+        if p == "gemini":
+            return _gemini_text(m, system, messages, max_tokens, temperature)
+        if p == "sarvam":
+            return _sarvam(m, system, messages, max_tokens, temperature)
+    except LLMError as e:
+        if not (fallback and down(e)):
+            raise
+        mark_down(p)
+        log.warning("story %s/%s unavailable (%s): using the old route", p, m, str(e)[:200])
+    return _old_text(system, messages, max_tokens, temperature)
+
+
+# ------------------------------------------------------------------ pictures
+
+
+def ref_part(path: Path, side: int = 1280) -> dict:
+    """A reference picture as an inline part, scaled down (the model works at about 1K anyway; keeps batches small)."""
+    im = Image.open(path).convert("RGB")
+    im.thumbnail((side, side))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    return {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}}
+
+
+def picture_request(prompt: str, refs: list[Path], aspect: str = "3:2") -> dict:
+    return {"contents": [{"role": "user", "parts": [{"text": prompt}, *[ref_part(p) for p in refs]]}],
+            "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect}}}  # fmt: skip
+
+
+def picture_of(resp: dict) -> bytes:
+    for c in resp.get("candidates") or []:
+        for p in (c.get("content") or {}).get("parts") or []:
+            d = p.get("inlineData") or p.get("inline_data")
+            if d and d.get("data"):
+                return base64.b64decode(d["data"])
+    reason = ((resp.get("candidates") or [{}])[0].get("finishReason") or
+              (resp.get("promptFeedback") or {}).get("blockReason") or "no image")  # fmt: skip
+    raise LLMError(ErrorKind.invalid, f"the image model returned no picture (filtered: {reason})")
+
+
+def call_picture(r: dict, prompt: str, refs: list[Path], aspect: str = "3:2") -> tuple[bytes, float]:
+    """A picture on route r (sync). Gemini direct falls back to the old route when the account is down."""
+    from app.kidsniche import providers as X
+
+    if r["provider"] == "gemini" and not is_down("gemini"):
+        m = r["model"] or "gemini-2.5-flash-image"
+        try:
+            empty = 0
+            while True:
+                d = _post("gemini", f"{GEMINI}/v1beta/models/{m}:generateContent",
+                          picture_request(prompt + (" Generate the image now." if empty else ""), refs, aspect),
+                          {"x-goog-api-key": key("gemini")}, timeout=300)  # fmt: skip
+                try:
+                    return picture_of(d), picture_usd(m)
+                except LLMError:
+                    if empty:
+                        raise
+                    empty += 1
+        except LLMError as e:
+            if "filtered" in str(e) or not down(e):
+                raise
+            mark_down("gemini")
+            log.warning("story pictures: gemini direct unavailable (%s): using the old route", str(e)[:200])
+    return X.picture(prompt, refs)
+
+
+# ------------------------------------------------------------------ batches
+
+
+def submit_text_batch(r: dict, items: dict[str, dict]) -> dict:
+    """items: custom_id -> {"system", "messages", "max_tokens"} → a job (Anthropic Message Batches)."""
+    reqs = [{"custom_id": cid, "params": anthropic_body(r["model"], it.get("system"), it["messages"],
+                                                        it.get("max_tokens", 8000))} for cid, it in items.items()]  # fmt: skip
+    d = _post(
+        "anthropic", f"{ANTHROPIC}/messages/batches", {"requests": reqs}, _anthropic_headers(), timeout=300
+    )
+    return {"provider": "anthropic", "kind": "text", "id": d["id"], "model": r["model"], "count": len(items), "keys": list(items),
+            "submitted_at": time.time()}  # fmt: skip
+
+
+def _upload_jsonl(lines: list[str], name: str) -> str:
+    data = ("\n".join(lines) + "\n").encode()
+    h = {"x-goog-api-key": key("gemini")}
+    start = httpx.post(f"{GEMINI}/upload/v1beta/files", timeout=60, json={"file": {"display_name": name}},
+                       headers={**h, "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start",
+                                "X-Goog-Upload-Header-Content-Length": str(len(data)),
+                                "X-Goog-Upload-Header-Content-Type": "application/jsonl"})  # fmt: skip
+    if start.status_code >= 400:
+        _raise("gemini", start)
+    url = start.headers.get("x-goog-upload-url")
+    up = httpx.post(url, content=data, timeout=600, headers={**h, "Content-Length": str(len(data)),
+                    "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"})  # fmt: skip
+    if up.status_code >= 400:
+        _raise("gemini", up)
+    return up.json()["file"]["name"]
+
+
+def submit_picture_batch(r: dict, items: dict[str, tuple[str, list[Path]]], name: str) -> dict:
+    """items: key -> (prompt, refs) → a job (Gemini Batch, input as an uploaded JSONL file)."""
+    m = r["model"] or "gemini-2.5-flash-image"
+    lines = [json.dumps({"key": k, "request": picture_request(p, refs)}) for k, (p, refs) in items.items()]
+    file_name = _upload_jsonl(lines, name)
+    d = _post("gemini", f"{GEMINI}/v1beta/models/{m}:batchGenerateContent",
+              {"batch": {"display_name": name, "input_config": {"file_name": file_name}}},
+              {"x-goog-api-key": key("gemini")}, timeout=120)  # fmt: skip
+    return {"provider": "gemini", "kind": "pictures", "id": d.get("name") or d["metadata"]["name"], "model": m,
+            "count": len(items), "submitted_at": time.time(), "input_file": file_name}  # fmt: skip
+
+
+def _get(url: str, headers: dict) -> httpx.Response:
+    r = httpx.get(url, headers=headers, timeout=300, follow_redirects=True)
+    if r.status_code >= 400:
+        _raise("batch", r)
+    return r
+
+
+def poll(job: dict) -> dict | None:
+    """None while the batch runs; when it has ended: {key: {"ok": bytes|str, "cost": float} | {"error": str}}.
+    A batch that failed, expired or was cancelled ends with every item an error (the stage then does them itself)."""
+    if job["provider"] == "anthropic":
+        h = _anthropic_headers()
+        st = _get(f"{ANTHROPIC}/messages/batches/{job['id']}", h).json()
+        if st.get("processing_status") != "ended":
+            return None
+        out = {}
+        for line in _get(st["results_url"], h).text.splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            res = row.get("result") or {}
+            if res.get("type") == "succeeded":
+                msg, u = res["message"], res["message"].get("usage") or {}
+                try:
+                    out[row["custom_id"]] = {"ok": anthropic_text(msg), "cut": msg.get("stop_reason") == "max_tokens",
+                                             "cost": text_usd(job["model"], u.get("input_tokens") or 0,
+                                                              u.get("output_tokens") or 0, batch=True)}  # fmt: skip
+                except LLMError as e:
+                    out[row["custom_id"]] = {"error": str(e)}
+            else:
+                out[row["custom_id"]] = {"error": json.dumps(res)[:300]}
+        return out
+    h = {"x-goog-api-key": key("gemini")}
+    st = _get(f"{GEMINI}/v1beta/{job['id']}", h).json()
+    state = st.get("state") or (st.get("metadata") or {}).get("state") or ""
+    if not st.get("done") and not any(
+        state.endswith(s) for s in ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
+    ):
+        return None
+    if not state.endswith("SUCCEEDED"):
+        return {"*": {"error": f"gemini batch ended: {state or st.get('error')}"}}
+    resp = st.get("response") or st.get("dest") or (st.get("metadata") or {}).get("output") or {}
+    fname = resp.get("responsesFile") or resp.get("fileName") or resp.get("file_name")
+    rows = []
+    if fname:
+        rows = [json.loads(x) for x in _get(f"{GEMINI}/download/v1beta/{fname}:download?alt=media", h).text.splitlines()
+                if x.strip()]  # fmt: skip
+    else:
+        inl = resp.get("inlinedResponses") or {}
+        rows = inl.get("inlinedResponses", inl) if isinstance(inl, dict) else inl
+    out = {}
+    for i, row in enumerate(rows):
+        k = row.get("key") or (row.get("metadata") or {}).get("key") or str(i)
+        if row.get("error"):
+            out[k] = {"error": json.dumps(row["error"])[:300]}
+            continue
+        try:
+            out[k] = {
+                "ok": picture_of(row.get("response") or {}),
+                "cost": picture_usd(job["model"], batch=True),
+            }
+        except LLMError as e:
+            out[k] = {"error": str(e)}
+    return out
+
+
+def cancel(job: dict) -> None:
+    try:
+        if job["provider"] == "anthropic":
+            httpx.post(
+                f"{ANTHROPIC}/messages/batches/{job['id']}/cancel", headers=_anthropic_headers(), timeout=60
+            )
+        else:
+            httpx.post(
+                f"{GEMINI}/v1beta/{job['id']}:cancel", headers={"x-goog-api-key": key("gemini")}, timeout=60
+            )
+    except (httpx.HTTPError, LLMError) as e:
+        log.warning("cancelling batch %s failed: %s", job.get("id"), e)
+
+
+def route_errors(models: dict) -> list[str]:
+    """What's wrong with a story.models value (Settings → Story)."""
+    import re
+
+    errs = []
+    for stage, r in models.items():
+        if stage not in TEXT_STAGES + PICTURE_STAGES:
+            errs.append(f"unknown stage {stage}")
+            continue
+        if not isinstance(r, dict) or r.get("provider") not in PROVIDERS:
+            errs.append(f"{stage}: provider must be one of {', '.join(PROVIDERS)}")
+            continue
+        p = r["provider"]
+        if p != OLD and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,80}", str(r.get("model") or "")):
+            errs.append(f"{stage}: give a model id")
+        if stage in PICTURE_STAGES and p not in ("gemini", OLD):
+            errs.append(f"{stage}: pictures can use gemini or openrouter")
+        if r.get("batch") and (p not in BATCH_OK or stage in ("thumbnails",)):
+            errs.append(f"{stage}: batch works with anthropic or gemini" + (" (not for thumbnails)"
+                                                                            if stage == "thumbnails" else ""))  # fmt: skip
+        if r.get("batch") and stage in PICTURE_STAGES and p != "gemini":
+            errs.append(f"{stage}: picture batches need gemini")
+        if r.get("batch") and stage in TEXT_STAGES and p != "anthropic":
+            errs.append(f"{stage}: text batches need anthropic")
+    return errs

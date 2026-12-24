@@ -21,6 +21,7 @@ import {
   type Traits,
   type Voice,
 } from "./api";
+import { BlindTestCard, ModelRoutesCard } from "./models";
 import { FestivalAlerts, FormatAdvice, StorySettingsCard } from "./strategy";
 
 const LENGTHS = [30, 60, 180, 720, 900, 960, 1200];
@@ -39,6 +40,7 @@ export function StatusPill({ s }: { s: StageState["status"] }) {
     approved: "bg-success/15 text-success",
     failed: "bg-danger/15 text-danger",
     paused: "bg-warning/15 text-warning",
+    batched: "bg-accent-2/15 text-accent-2",
   };
   return <span className={cn("rounded-full px-2 py-0.5 text-xs", tone[s])}>{s}</span>;
 }
@@ -243,6 +245,8 @@ export function StoriesHomePage() {
       </section>
 
       <StorySettingsCard />
+      <ModelRoutesCard />
+      <BlindTestCard stories={stories.data ?? []} />
     </div>
   );
 }

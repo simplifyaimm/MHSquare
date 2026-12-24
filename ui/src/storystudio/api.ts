@@ -17,7 +17,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
 };
 
 export type StageState = {
-  status: "locked" | "ready" | "running" | "review" | "approved" | "failed" | "paused";
+  status: "locked" | "ready" | "running" | "review" | "approved" | "failed" | "paused" | "batched";
   error?: string | null;
   stale?: boolean;
 };
@@ -85,7 +85,57 @@ export type StorySettings = {
     [k: string]: unknown;
   };
   labels: Record<string, string>;
+  keys?: Record<string, boolean>;
+  providers?: string[];
+  route_stages?: string[];
 };
+
+export type ModelRoute = { provider: string; model: string; batch: boolean };
+
+export type BlindTest = {
+  id: string;
+  story_id: string;
+  story_title: string;
+  stage: string;
+  status: "running" | "done";
+  created_at: number;
+  picked: string | null;
+  answers: { label: string; text: string; error?: string | null; model?: string; cost_usd?: number }[];
+};
+
+export function useBlindTests() {
+  return useQuery({
+    queryKey: ["story", "blind-tests"],
+    queryFn: () => api<BlindTest[]>("/story/blind-tests"),
+    refetchInterval: (q) =>
+      Array.isArray(q.state.data) && q.state.data.some((t) => t.status === "running") ? 4000 : false,
+  });
+}
+
+export function useBlindTestMutations() {
+  const qc = useQueryClient();
+  const done = () => qc.invalidateQueries({ queryKey: ["story", "blind-tests"] });
+  return {
+    start: useMutation({
+      mutationFn: (v: { story_id: string; stage: string }) =>
+        api<BlindTest>("/story/blind-tests", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(v),
+        }),
+      onSuccess: done,
+    }),
+    pick: useMutation({
+      mutationFn: (v: { id: string; label: string }) =>
+        api<BlindTest>(`/story/blind-tests/${v.id}/pick`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: v.label }),
+        }),
+      onSuccess: done,
+    }),
+  };
+}
 
 export function useStorySettings() {
   return useQuery({ queryKey: ["story", "settings"], queryFn: () => api<StorySettings>("/story/settings") });
@@ -191,6 +241,7 @@ export type StorySummary = {
   final_url: string | null;
   animatic_url: string | null;
   format?: string;
+  batch?: { provider: string; kind: string; count: number; submitted_at: number; stage: Stage } | null;
 };
 
 export type PublishCheck = {
@@ -258,6 +309,8 @@ export type Story = StorySummary & {
 
 const running = (s?: { stages: Record<string, StageState> }) =>
   !!s && Object.values(s.stages ?? {}).some((x) => x?.status === "running");
+const batched = (s?: { stages: Record<string, StageState> }) =>
+  !!s && Object.values(s.stages ?? {}).some((x) => x?.status === "batched");
 
 export function useLibrary() {
   return useQuery({ queryKey: ["story", "library"], queryFn: () => api<Library>("/story/library") });
@@ -267,7 +320,8 @@ export function useStories() {
   return useQuery({
     queryKey: ["story", "list"],
     queryFn: () => api<StorySummary[]>("/story/stories"),
-    refetchInterval: (q) => (q.state.data?.some((s) => running(s)) ? 4000 : false),
+    refetchInterval: (q) =>
+      q.state.data?.some((s) => running(s)) ? 4000 : q.state.data?.some((s) => batched(s)) ? 60000 : false,
   });
 }
 
@@ -276,7 +330,7 @@ export function useStory(id: string | undefined) {
     queryKey: ["story", id],
     enabled: !!id,
     queryFn: () => api<Story>(`/story/stories/${id}`),
-    refetchInterval: (q) => (running(q.state.data) ? 3000 : false),
+    refetchInterval: (q) => (running(q.state.data) ? 3000 : batched(q.state.data) ? 60000 : false),
   });
 }
 
@@ -317,6 +371,7 @@ export function useStoryMutations(id?: string) {
       api(`/story/stories/${id}/stages/${v.stage}/run`, json("POST", { only: v.only ?? null })),
     ),
     approve: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/approve`, json("POST"))),
+    batchNow: m<void>(() => api(`/story/stories/${id}/batch/now`, json("POST"))),
     editOutline: m((v: PlotEdit) => api(`/story/stories/${id}/outline`, json("PUT", v))),
     reopen: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/reopen`, json("POST"))),
     choose: m((v: { index?: number; custom?: string }) =>
