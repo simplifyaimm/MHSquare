@@ -89,13 +89,15 @@ DEFAULTS: dict = {
     "story.models": {
         **{s: {"provider": "anthropic", "model": "claude-opus-5-5", "batch": False}
            for s in ("premise", "outline", "screenplay", "scenes", "hero", "illustrate")},
-        "scene_plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "batch": False},  # per act (#191)
+        "scene_plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "batch": False,
+                       "effort": "medium", "thinking": "off"},  # per act (#191); layout needs less thinking than writing (#193)
         "publish": {"provider": "anthropic", "model": "claude-haiku-5-5", "batch": False},  # titles, description (#191)
         "pictures": {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": True},
         "thumbnails": {"provider": "gemini", "model": "gemini-2.5-flash-image", "batch": False},
     },
     "story.images.keyframe_mode": "batch",  # "batch": all shots in one half-price job after the shot list is approved
     "story.clips_per_episode": 3,  # animated clips: hook, turn, climax (an episode can change its own number)
+    "story.subtle_clips": 4,  # short small-movement clips spread through the middle (#193), only when pictures are funded
     "story.max_repaints": 2,
     "story.packaging_reserve_usd": 0.30,  # kept back from painting for titles and thumbnail art (#191)  # per shot, counting refused-picture retries and asked-for repaints
     "story.ab_keyframes": 10,  # the A/B test paints this many shots with each picture model
@@ -109,14 +111,30 @@ DEFAULTS: dict = {
 EDITABLE = ("story.format_mix", "story.default_format", "story.mix_window", "story.lengths", "story.default_length",
             "story.festivals", "story.festival_lead_days", "story.competitor_titles", "story.competitor_threshold",
             "story.made_for_kids", "story.picture_pace_reference_s", "story.models", "story.batch_max_wait_h",
-            "story.blind_test_models", "story.images.keyframe_mode", "story.clips_per_episode", "story.max_repaints",
+            "story.blind_test_models", "story.images.keyframe_mode", "story.clips_per_episode", "story.subtle_clips", "story.max_repaints",
             "story.ab_keyframes", "story.ab_picture_models", "story.packaging_reserve_usd")  # fmt: skip
 LIMITS = {
     "story.packaging_reserve_usd": (0.0, 2.0),
     "story.clips_per_episode": (0, 6),
+    "story.subtle_clips": (0, 10),
     "story.max_repaints": (0, 5),
     "story.ab_keyframes": (2, 20),
 }
+
+
+def merge_models(saved: dict) -> dict:
+    """Saved routes over the defaults. A saved route on the default model keeps the default's extra fields (effort,
+    thinking) it doesn't name, so a setting added later reaches stories whose routes were saved before (#193)."""
+    out = dict(DEFAULTS["story.models"])
+    for stage, r in saved.items():
+        d = out.get(stage) or {}
+        same = (
+            isinstance(r, dict)
+            and r.get("model") == d.get("model")
+            and r.get("provider") == d.get("provider")
+        )
+        out[stage] = {**d, **r} if same else r
+    return out
 
 
 def settings(channel: str = "story") -> dict:
@@ -128,7 +146,7 @@ def settings(channel: str = "story") -> dict:
         return {
             **DEFAULTS,
             **saved,
-            "story.models": {**DEFAULTS["story.models"], **(saved.get("story.models") or {})},
+            "story.models": merge_models(saved.get("story.models") or {}),
         }
     return dict(DEFAULTS)
 

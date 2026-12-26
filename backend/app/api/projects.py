@@ -469,16 +469,18 @@ def list_screens(project_id: uuid.UUID, db: Session = Depends(get_db)):
 def capture_screens(project_id: uuid.UUID, body: ScreenCapture, db: Session = Depends(get_db)):
     """Capture documentation pages (allow-listed hosts) so the planner can put the real page on screen."""
     from app.services import screens as SCR
+    from app.services import style as S
 
     p = _get_project(db, project_id)
     if p.source_project_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "A language version uses its English project's screens")
+    hosts = SCR.hosts_for(S.is_short(p.content_type))  # a Short may also show news and announcement pages
     if body.url:
-        if not SCR.urls_in(body.url):
+        if not SCR.urls_in(body.url, hosts):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                f"Only documentation links on {', '.join(SCR.HOSTS)} can be captured")  # fmt: skip
+                                f"Only links on {', '.join(hosts)} can be captured")  # fmt: skip
         try:
-            got, errors = [SCR.capture(db, p, SCR.urls_in(body.url)[0])], []
+            got, errors = [SCR.capture(db, p, SCR.urls_in(body.url, hosts)[0])], []
         except SCR.ScreenError as e:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
     else:

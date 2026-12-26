@@ -70,6 +70,7 @@ export function ShotListCard({ st }: { st: Story }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [note, setNote] = useState("");
   const [clips, setClips] = useState<string | null>(null);
+  const [subtle, setSubtle] = useState<string | null>(null);
   const list = st.shotlist ?? [];
   if (!list.length) return null;
   const pending = !!st.shotlist_pending;
@@ -77,6 +78,7 @@ export function ShotListCard({ st }: { st: Story }) {
   const locked = st.stages.scenes?.status === "approved";
   const total = list.reduce((n, sc) => n + sc.shots.filter((s) => s.same_as == null).length, 0);
   const heroes = list.reduce((n, sc) => n + sc.shots.filter((s) => s.hero).length, 0);
+  const subtles = list.reduce((n, sc) => n + sc.shots.filter((s) => s.subtle).length, 0);
   const err = m.approveShotlist.error ?? m.repaint.error ?? m.setClips.error ?? m.run.error;
   const toggle = (ref: string) => {
     const next = new Set(picked);
@@ -90,7 +92,9 @@ export function ShotListCard({ st }: { st: Story }) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">Shot list</span>
           <span className="text-xs text-muted">
-            {total} new pictures · {heroes} animated clip{heroes === 1 ? "" : "s"}
+            {total} new pictures · {heroes} animated clip{heroes === 1 ? "" : "s"} · {subtles} small-movement
+            clip
+            {subtles === 1 ? "" : "s"}
           </span>
           <label className="ml-auto flex items-center gap-2 text-xs text-muted">
             Clips this episode
@@ -103,7 +107,26 @@ export function ShotListCard({ st }: { st: Story }) {
               onChange={(e) => setClips(e.target.value)}
               onBlur={() => {
                 if (clips !== null && Number(clips) !== st.clips_per_episode)
-                  m.setClips.mutate(Number(clips), { onSuccess: () => setClips(null) });
+                  m.setClips.mutate({ clips: Number(clips) }, { onSuccess: () => setClips(null) });
+              }}
+              disabled={locked}
+            />
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted">
+            Small movements
+            <Input
+              type="number"
+              min={0}
+              max={10}
+              className="h-8 w-16"
+              value={subtle ?? String(st.subtle_clips ?? 4)}
+              onChange={(e) => setSubtle(e.target.value)}
+              onBlur={() => {
+                if (subtle !== null && Number(subtle) !== st.subtle_clips)
+                  m.setClips.mutate(
+                    { clips: st.clips_per_episode ?? 3, subtle: Number(subtle) },
+                    { onSuccess: () => setSubtle(null) },
+                  );
               }}
               disabled={locked}
             />
@@ -121,7 +144,9 @@ export function ShotListCard({ st }: { st: Story }) {
         {pending && (
           <p className="text-xs text-muted">
             Nothing is painted yet. Read the shots; approve to paint them all (as one half-price batch when
-            the batch setting is on). Clips go at the hook, the turn and the climax.
+            the batch setting is on). Clips go at the hook, the turn and the climax; small movements (5 s,
+            about $0.18 each) are spread through the middle and are made only while every picture is still
+            paid for.
           </p>
         )}
         {!pending && !locked && (
@@ -180,6 +205,11 @@ export function ShotListCard({ st }: { st: Story }) {
                           {s.hero && (
                             <span className="flex items-center gap-1 text-accent-2">
                               <Sparkles size={12} /> clip
+                            </span>
+                          )}
+                          {s.subtle && (
+                            <span className="flex items-center gap-1 text-accent-2">
+                              <Sparkles size={12} /> small movement
                             </span>
                           )}
                           {s.flashback && <span>flashback</span>}

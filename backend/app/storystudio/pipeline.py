@@ -210,15 +210,17 @@ def spend_limit(st: Story, stage: str = "") -> float:
 
 
 def worst_usd(r: dict, chars: int, max_tokens: int) -> float:
-    """The most one text call can cost: its prompt (about 2 characters a token, Hindi included) and a full reply."""
+    """The most one text call can cost: its prompt (about 2 characters a token, Hindi included) and a full reply.
+    Anthropic retries a cut-off reply once with twice the room, so its worst case is both replies (#193)."""
     model = r["model"] if r["provider"] != SPV.OLD else "claude-opus-5-5"
+    if r["provider"] == "anthropic" and not r.get("batch"):
+        return SPV.text_usd(model, chars // 2, min(64000, max_tokens * 3))
     return SPV.text_usd(model, chars // 2, max_tokens)
 
 
 def story_route(st: Story, stage: str) -> dict:
     """The provider/model/batch chosen for this stage (Settings → Story → Models, decision #190)."""
-    models = {**lint.DEFAULTS["story.models"], **(lint.settings(st.channel).get("story.models") or {})}
-    return SPV.route({"story.models": models}, stage)
+    return SPV.route({"story.models": lint.settings(st.channel).get("story.models") or {}}, stage)
 
 
 def batch_on(st: Story, stage: str, r: dict) -> bool:
@@ -299,6 +301,9 @@ def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8
                     r, PR.SYSTEM, msgs, max_tokens=max_tokens, temperature=temperature, prefix=prefix
                 )
         except LLMError as e:
+            if getattr(e, "cost_usd", 0):  # billed even though it failed (a cut-off or refused reply)
+                _record(st, stage, e.cost_usd)
+                db.commit()
             if e.kind == ErrorKind.budget:
                 raise Paused(str(e)) from e
             raise
@@ -311,6 +316,9 @@ def _llm(db: Session, st: Story, stage: str, prompt: str, *, max_tokens: int = 8
             data, errs = None, [f"not valid JSON: {e}"]
         if not errs:
             return data
+        log.warning(
+            "story %s %s reply failed its checks (%d): %s", st.id, stage, len(errs), "; ".join(errs[:8])
+        )
         if attempt == 0:
             msgs += [{"role": "assistant", "content": text}, {"role": "user", "content": PR.fix(errs)}]
     raise ValueError("the model's reply was still invalid: " + "; ".join(errs[:5]))

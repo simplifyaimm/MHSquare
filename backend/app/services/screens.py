@@ -37,6 +37,20 @@ HOSTS = (
     "python.langchain.com", "docs.docker.com", "kubernetes.io", "docs.python.org", "developer.mozilla.org",
     "docs.github.com", "learn.microsoft.com", "cloud.google.com",
 )  # fmt: skip
+# Shorts and Instagram reels talk about what is happening in the market right now: besides the docs above they may
+# show the announcement itself (a company's own blog or newsroom) or reputable tech/business news (user, 2026-12-25).
+# Long videos keep official documentation only.
+NEWS_HOSTS = (
+    "openai.com", "anthropic.com", "claude.com", "blog.google", "deepmind.google", "ai.meta.com", "about.fb.com",
+    "blogs.microsoft.com", "news.microsoft.com", "blogs.nvidia.com", "nvidianews.nvidia.com", "huggingface.co",
+    "mistral.ai", "x.ai", "apple.com", "github.blog", "techcrunch.com", "theverge.com", "reuters.com",
+    "bloomberg.com", "cnbc.com", "wired.com", "arstechnica.com", "venturebeat.com", "theinformation.com",
+    "businessinsider.com", "forbes.com", "bbc.com", "bbc.co.uk", "economictimes.indiatimes.com", "livemint.com",
+    "moneycontrol.com", "business-standard.com", "thehindu.com", "indianexpress.com", "hindustantimes.com",
+    "ndtv.com", "indiatoday.in", "inc42.com", "yourstory.com", "medianama.com", "abcnews.com", "apnews.com",
+    "seattletimes.com", "cnn.com", "theguardian.com", "nytimes.com", "axios.com", "engadget.com", "digitaltrends.com",
+    "fortune.com", "zdnet.com",
+)  # fmt: skip
 SECONDS_PER_SCREEN = 105  # the rhythm: about one real page every 1½–2 minutes of video
 MAX_AUTO = 8  # pages captured for one video (script links first, then the ones the picker suggests)
 _URL = re.compile(r"https://[A-Za-z0-9.-]+(?:/[^\s)\]>\"'`|]*)?")
@@ -50,8 +64,13 @@ class ScreenError(RuntimeError):
     pass
 
 
-def urls_in(text: str) -> list[str]:
-    """Documentation links a script mentions (allow-listed hosts), in order, without duplicates or fragments."""
+def hosts_for(short: bool = False) -> tuple[str, ...]:
+    """Sites a video may show: official docs; a Short/reel also the announcement and news pages."""
+    return HOSTS + NEWS_HOSTS if short else HOSTS
+
+
+def urls_in(text: str, hosts: tuple[str, ...] = HOSTS) -> list[str]:
+    """Links a script mentions on allow-listed hosts, in order, without duplicates or fragments."""
     out: list[str] = []
     for m in _URL.finditer(text or ""):
         url = m.group(0).rstrip(".,;:").split("#")[0].split("?")[0]
@@ -60,7 +79,7 @@ def urls_in(text: str) -> list[str]:
         ):  # a translated copy (es_es, he_il…): the English page is listed too
             continue
         host = (urlparse(url).hostname or "").lower()
-        if any(host == h or host.endswith("." + h) for h in HOSTS) and url not in out:
+        if any(host == h or host.endswith("." + h) for h in hosts) and url not in out:
             out.append(url)
     return out
 
@@ -136,13 +155,33 @@ Rules:
 Reply with ONLY JSON: {{"pages": [{{"url": "https://...", "shows": "what on the page proves which point"}}]}}"""
 
 
+SUGGEST_SHORT_SYSTEM = """You choose real web pages to show on screen in a 60-second tech/business Short (Instagram
+reel and YouTube Short) about something happening in the market right now, as proof of what the narrator says (the
+announcement itself, the report, a number, a quote, a headline).
+
+Rules:
+- Only pages on these sites: {hosts}. Prefer the primary source (the company's own announcement, blog post or
+  report), then a reputable news article about it, then official documentation. Never forums, social media or
+  aggregators.
+- Give exact English URLs you are confident exist (https, no #fragments, no query strings). A wrong URL is simply
+  skipped. Use the links in the script first; they are the sources the script was written from.
+- One page per claim; the most important first.
+Reply with ONLY JSON: {{"pages": [{{"url": "https://...", "shows": "what on the page proves which point"}}]}}"""
+SECONDS_PER_SCREEN_SHORT = 20  # a Short shows a real page about every 20 seconds (2–3 in a minute)
+MAX_SHORT = 3
+
+
+def target_count_short(duration_ms: int) -> int:
+    return max(1, min(MAX_SHORT, round(duration_ms / 1000 / SECONDS_PER_SCREEN_SHORT)))
+
+
 def target_count(duration_ms: int) -> int:
     """Pages a video should show: about one every 1½–2 minutes (at least 2, at most MAX_AUTO)."""
     return max(2, min(MAX_AUTO, round(duration_ms / 1000 / SECONDS_PER_SCREEN)))
 
 
-def suggest(script: str, want: int, have: list[str]) -> tuple[list[str], float]:
-    """Documentation URLs for the script's ideas (allow-listed hosts only, none already captured), and the cost."""
+def suggest(script: str, want: int, have: list[str], short: bool = False) -> tuple[list[str], float]:
+    """Page URLs for the script's ideas (allow-listed hosts only, none already captured), and the cost."""
     from app.llm import client as llm
     from app.services import routing
     from app.services.planner import extract_json
@@ -152,7 +191,8 @@ def suggest(script: str, want: int, have: list[str]) -> tuple[list[str], float]:
     text, res = llm.chat(
         cfg.planner.model,
         [{"role": "user", "content": f"SCRIPT:\n{script.strip()[:24000]}{have_note}\n\nGive up to {want + 3} pages."}],
-        system=SUGGEST_SYSTEM.format(hosts=", ".join(HOSTS)), fallbacks=cfg.planner.fallbacks, max_tokens=3000,
+        system=(SUGGEST_SHORT_SYSTEM if short else SUGGEST_SYSTEM).format(hosts=", ".join(hosts_for(short))),
+        fallbacks=cfg.planner.fallbacks, max_tokens=3000,
         temperature=0.2,
     )  # fmt: skip
     try:
@@ -160,17 +200,18 @@ def suggest(script: str, want: int, have: list[str]) -> tuple[list[str], float]:
     except ValueError:
         return [], res.cost_usd
     raw = " ".join(str(x.get("url", "")) for x in pages if isinstance(x, dict))
-    return [u for u in urls_in(raw) if u not in have], res.cost_usd
+    return [u for u in urls_in(raw, hosts_for(short)) if u not in have], res.cost_usd
 
 
-def prepare(db: Session, p: Project, script: str, duration_ms: int) -> float:
+def prepare(db: Session, p: Project, script: str, duration_ms: int, short: bool = False) -> float:
     """Capture the pages a video shows before it is planned: the script's own documentation links first, then pages
     the picker suggests, until the video has its target count. Never fails the planning: a page that does not load
     (moved, 404, no readable text) is skipped. Returns the AI cost."""
-    want = target_count(duration_ms)
+    want = target_count_short(duration_ms) if short else target_count(duration_ms)
+    hosts = hosts_for(short)
     got = {(a.meta or {}).get("url") for a in screens_of(db, p)}
     cost = 0.0
-    for url in urls_in(script)[:MAX_AUTO]:
+    for url in urls_in(script, hosts)[: MAX_SHORT if short else MAX_AUTO]:
         if url not in got:
             try:
                 got.add(capture(db, p, url).meta["url"])
@@ -179,7 +220,7 @@ def prepare(db: Session, p: Project, script: str, duration_ms: int) -> float:
     if len(got) >= want:
         return cost
     try:
-        urls, cost = suggest(script, want - len(got), sorted(u for u in got if u))
+        urls, cost = suggest(script, want - len(got), sorted(u for u in got if u), short)
     except Exception as e:  # noqa: BLE001 — the video is still planned without suggested pages
         log.warning("documentation pages not suggested: %s", e)
         return cost
@@ -214,21 +255,57 @@ def _landmarks(blocks: list[dict], n: int = 28) -> list[str]:
     return out[:n]
 
 
-def planner_block(db: Session, p: Project, duration_ms: int = 0) -> str:
+def _sentences(blocks: list[dict], n: int = 10) -> list[str]:
+    """A news or blog page proves its point in the article's sentences, not its headings: the paragraphs' sentences
+    (each an exact on-page substring), those with numbers or quotes first, in page order otherwise."""
+    out: list[str] = []
+    for b in blocks:
+        if b["tag"] != "p" or len(b["t"]) < 60:
+            continue
+        for s in re.split(r"(?<=[.!?\"”])\s+", b["t"]):
+            s = s.strip().strip('"“”').strip()  # stray quote marks off: still exact on-page text
+            if 30 <= len(s) <= 180 and s not in out:
+                out.append(s)
+    ranked = sorted(out, key=lambda s: (not re.search(r"\d|[\"“”]", s), out.index(s)))
+    return ranked[:n]
+
+
+def planner_block(db: Session, p: Project, duration_ms: int = 0, short: bool = False) -> str:
     rows = []
     for a in screens_of(db, p):
         m = a.meta or {}
-        marks = " · ".join(f'"{t}"' for t in _landmarks(m.get("blocks") or []))
-        rows.append(f"- SCREEN[{m['slug']}] — {m.get('title', '')} ({m['url']})\n  text on it: {marks}")
+        blocks = m.get("blocks") or []
+        marks = " · ".join(f'"{t}"' for t in _landmarks(blocks, 8 if short else 28))
+        row = f"- SCREEN[{m['slug']}] — {m.get('title', '')} ({m['url']})\n  text on it: {marks}"
+        if short and (
+            lines := _sentences(blocks)
+        ):  # a Short circles the article's own sentence (the quote, the number)
+            row += "\n  sentences on it (circle one, copied exactly):\n" + "\n".join(
+                f'    "{t}"' for t in lines
+            )
+        rows.append(row)
     if not rows:
         return ""
     rhythm = ""
-    if duration_ms:
+    if duration_ms and short:
+        n = min(target_count_short(duration_ms), len(rows))
+        rhythm = (f"REQUIRED (Short): exactly {n} shots MUST put a real page on screen — the proof that this is real "
+                  "news is what makes a reel credible. Pick the moments where the narration states what a page says "
+                  "(a number, a quote, the claim). Spread them out, never in the first 3 seconds (the hook stays a "
+                  "bold animation), never two in a row, each at least 3 seconds so the circled line can be read on a "
+                  "phone. A page shot is a free code_animation (never an @template): the page fills most of the "
+                  "vertical frame, scrolls to the sentence and circles it, with a short headline above. ")  # fmt: skip
+    elif duration_ms:
         n = min(target_count(duration_ms), len(rows) * 2)
         rhythm = (f"RHYTHM: put a real page on screen in about {n} shots, spread evenly through the video (about one "
                   "every 1½–2 minutes, never two in a row, none in the first 20 seconds), each long enough to read the "
                   "circled line (at least 5 seconds). ")  # fmt: skip
-    return ("## REAL SCREENS (captured from the official documentation — use them, viewers trust the real page)\n"
+    source = (
+        "the source's own announcement, news or documentation pages"
+        if short
+        else "the official documentation"
+    )
+    return (f"## REAL SCREENS (captured from {source} — use them, viewers trust the real page)\n"
             + rhythm +
             "Where the narration talks about something one of these pages shows, put the page on screen: write "
             'SCREEN[slug] in the shot prompt followed by the exact on-page text to scroll to and circle, e.g. '
@@ -245,7 +322,7 @@ def refs(prompt: str) -> list[tuple[str, list[str]]]:
     out = []
     parts = REF.split(prompt or "")
     for i in range(1, len(parts), 2):
-        texts = re.findall(r"[\"“]([^\"”]{1,80})[\"”]", parts[i + 1])
+        texts = re.findall(r"[\"“]([^\"”]{1,200})[\"”]", parts[i + 1])  # a Short circles a whole sentence
         if parts[i] not in [s for s, _ in out]:
             out.append((parts[i], texts))
     return out[:MAX_PER_SHOT]

@@ -163,6 +163,46 @@ def new_pictures(total_ms: int, every_s: float) -> int:
     return max(2, round(total_ms / 1000 / every_s))
 
 
+def fit_new(shots: list[dict], cap: int) -> int:
+    """Hold a scene to its number of new pictures in code when the storyboard paints too many (#193): keep the first
+    shot, the animated ones, each shot that brings someone new on screen, then shots spread evenly; every other shot
+    cuts back to the earlier new picture with the most of its people (never the same picture twice in a row).
+    Returns how many shots were turned into cut-backs."""
+    fresh = [k for k, s in enumerate(shots) if s.get("same_as") is None]
+    if len(fresh) <= cap + 1:
+        return 0
+    keep, seen = {fresh[0]}, set(shots[fresh[0]].get("characters") or [])
+    keep |= {k for k in fresh if shots[k].get("hero")}
+    for k in fresh:
+        cs = set(shots[k].get("characters") or [])
+        if len(keep) < cap and cs - seen:
+            keep.add(k)
+        seen |= cs
+    rest = [k for k in fresh if k not in keep]
+    need = cap - len(keep)
+    if need > 0 and rest:
+        step = len(rest) / need
+        keep |= {rest[min(len(rest) - 1, int((j + 0.5) * step))] for j in range(need)}
+    changed = 0
+    for k, s in enumerate(shots):
+        if k in keep:
+            continue
+        a = s.get("same_as")
+        if a is not None and a in keep and a != k - 1 and shots[k - 1].get("same_as") != a:
+            continue  # the storyboard's own cut-back is fine
+        cands = [a for a in sorted(keep) if a < k and a != k - 1 and shots[k - 1].get("same_as") != a]
+        if not cands:
+            if s.get("picture"):
+                keep.add(k)
+                s["same_as"] = None
+            continue
+        mine = set(s.get("characters") or [])
+        s["same_as"] = max(cands, key=lambda a: (len(mine & set(shots[a].get("characters") or [])), a))
+        s["hero"] = False
+        changed += 1
+    return changed
+
+
 def cut_back(shots: list[dict]) -> None:
     """A shot that reuses an earlier picture takes over what it shows (never its animated clip)."""
     for s in shots:
@@ -306,6 +346,96 @@ def clips_wanted(st, cfg: dict) -> int:
     """The episode's own number of animated clips, else the channel's default (3)."""
     n = (st.meta or {}).get("clips_per_episode")
     return int(n) if isinstance(n, int) and 0 <= n <= 6 else int(cfg["story.clips_per_episode"])
+
+
+SUBTLE_S = 5  # a small-movement clip is always the short, cheap kind (#193)
+
+
+def subtle_wanted(st, cfg: dict) -> int:
+    """The episode's own number of small-movement clips, else the channel's default (4)."""
+    n = (st.meta or {}).get("subtle_clips")
+    return int(n) if isinstance(n, int) and 0 <= n <= 10 else int(cfg["story.subtle_clips"])
+
+
+def pick_subtle(cache: dict, n: int, at: list[int], total: int) -> None:
+    """Mark n shots for a small-movement clip (#193), spread evenly through the middle of the story, away from the
+    scenes that already have a big animated moment. In each chosen scene the pick is a new picture (not a repeat or a
+    flashback), lamp- or fire-lit first, then wide or medium framing, then the one covering the most lines. Shots that
+    already have their clip keep it."""
+    for sc in cache.values():
+        for sh in sc.get("shots", []):
+            if sh.get("subtle") and not sh.get("clip"):
+                sh["subtle"] = False
+    have = sum(1 for sc in cache.values() for sh in sc.get("shots", []) if sh.get("subtle"))
+    n -= have
+    if n <= 0 or not at or not total:
+        return
+    heroes = {int(i) for i, sc in cache.items() if any(sh.get("hero") for sh in sc.get("shots", []))}
+
+    def ok(sh: dict) -> bool:
+        return (not sh.get("hero") and not sh.get("subtle") and sh.get("same_as") is None
+                and not sh.get("flashback") and not sh.get("today") and sh.get("picture"))  # fmt: skip
+
+    def best(i: int) -> tuple[int, int] | None:
+        shots = (cache.get(str(i)) or {}).get("shots", [])
+        c = [(j, sh) for j, sh in enumerate(shots) if ok(sh)]
+        if not c:
+            return None
+        j, _ = max(
+            c,
+            key=lambda x: (lit(x[1]), x[1].get("camera") in ("wide", "medium"), len(x[1].get("lines") or [])),
+        )
+        return i, j
+
+    used: set[int] = set()
+    for m in range(n):
+        mark = 0.12 + 0.68 * (m + 0.5) / n
+        order = sorted(range(len(at)), key=lambda i: abs(at[i] / total - mark))
+        for i in order:
+            if i in heroes or i in used:
+                continue
+            pick = best(i)
+            if pick:
+                cache[str(pick[0])]["shots"][pick[1]]["subtle"] = True
+                used.add(i)
+                break
+
+
+def unpainted_new(cache: dict) -> int:
+    """New pictures still to paint. A shot that reuses an earlier picture (same_as) costs nothing, so it doesn't
+    count: counting it kept every clip from being made on मंदिर का दीया (75 of 160 shots reuse a picture)."""
+    return sum(
+        1
+        for sc in cache.values()
+        for x in sc.get("shots", [])
+        if not x.get("key") and x.get("same_as") is None
+    )
+
+
+def fill_heroes(cache: dict, clips: dict[int, int]) -> int:
+    """Each scene that is owed an animated clip (hook, turn, climax) gets one even when the storyboard marked none
+    (#193): the new picture there that is lamp- or fire-lit first, then wide or medium, then the longest."""
+    added = 0
+    for i, want in clips.items():
+        shots = (cache.get(str(i)) or {}).get("shots", [])
+        have = sum(1 for sh in shots if sh.get("hero"))
+        c = [sh for sh in shots if not sh.get("hero") and not sh.get("subtle") and sh.get("same_as") is None
+             and not sh.get("flashback") and sh.get("picture")]  # fmt: skip
+        c.sort(
+            key=lambda sh: (lit(sh), sh.get("camera") in ("wide", "medium"), len(sh.get("lines") or [])),
+            reverse=True,
+        )
+        for sh in c[: max(0, want - have)]:
+            sh["hero"] = True
+            added += 1
+    return added
+
+
+def subtle_prompt(shot: dict) -> str:
+    hint = "The lamp flame flickers softly and its light breathes on the walls. " if lit(shot) else ""
+    return (f"Very subtle, slow natural movement only. {hint}People stay in place: a slow blink, a breath, hair or cloth "
+            "stirring a little. Camera locked, no zoom. Keep this exact 2D painted cartoon style, faces and place. "
+            "No new people, no new objects.")  # fmt: skip
 
 
 def limit_clips(cache: dict, n: int, at: list[int], total: int) -> None:
@@ -500,15 +630,56 @@ def _dur(p: Path) -> float:
     return float(out.strip())
 
 
-def still_track(pic: Path, ms: int, k: int, out: Path, past: bool = False) -> None:
-    """A slow camera move on the picture: push in, pull back or pan, by turns."""
+LIGHT_WORDS = ("lamp", "diya", "diyas", "lantern", "candle", "fire", "flame", "bonfire", "hearth", "chulha", "torch",
+               "दीया", "दीये", "लालटेन", "आग", "लौ", "अलाव")  # fmt: skip
+
+
+def move_for(shot: dict | None, k: int, secs: float) -> tuple[str, str, str]:
+    """The camera move for a still (zoom, x, y expressions for zoompan), free and eased (#192): close shots push in or
+    ease back on the face, wide shots pan across the place, medium shots push in while drifting to one side. The move
+    grows with the shot's length so short shots stay calm and long holds keep moving."""
+    cam = (shot or {}).get("camera", "")
+    e = f"(1-cos(PI*on/{max(1, round(secs * FPS))}))/2"  # ease in and out over the shot
+    amp = min(0.12, max(0.04, 0.03 + 0.012 * secs))
+    mid_x, mid_y = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    if cam == "wide":
+        frac = min(1.0, max(0.35, 0.25 + 0.07 * secs))
+        lo, hi = (0.5 - frac / 2, 0.5 + frac / 2) if k % 2 == 0 else (0.5 + frac / 2, 0.5 - frac / 2)
+        return "1.10", f"(iw-iw/zoom)*({lo:.3f}+({hi - lo:.3f})*{e})", mid_y
+    if cam == "close":
+        z = f"1+{amp:.3f}*{e}" if k % 2 == 0 else f"1+{amp:.3f}*(1-{e})"
+        return z, mid_x, "(ih-ih/zoom)*0.42"  # a touch above centre: faces sit high in the frame
+    side = 0.35 if k % 2 == 0 else 0.65
+    return f"1+{amp:.3f}*{e}", f"(iw-iw/zoom)*(0.5+({side - 0.5:.2f})*{e})", mid_y
+
+
+def lit(shot: dict | None) -> bool:
+    text = str((shot or {}).get("picture", "")).lower()
+    return any(w in text for w in LIGHT_WORDS)
+
+
+def still_track(pic: Path, ms: int, k: int, out: Path, past: bool = False, shot: dict | None = None) -> None:
+    """A slow, eased camera move on the picture, chosen by the shot's framing (move_for). The picture is scaled up 2x
+    first so slow moves glide instead of stepping a pixel at a time; lamp- or fire-lit shots get a soft flicker."""
     frames = max(1, round(ms / 1000 * FPS))
-    move = k % 3
-    z = ("min(1.0+0.0006*on,1.12)", "max(1.12-0.0006*on,1.0)", "1.08")[move]
-    x = "iw/2-(iw/zoom/2)" if move < 2 else f"(iw-iw/zoom)*on/{frames}"
+    z, x, y = move_for(shot, k, ms / 1000)
+    flicker = ",eq=brightness='0.016*sin(2*PI*t*1.1)+0.009*sin(2*PI*t*3.3)':eval=frame" if lit(shot) else ""
     _ffmpeg("-loop", "1", "-i", str(pic), "-vf",
-            f"scale={int(W * 1.15)}:{int(H * 1.15)},zoompan=z='{z}':d={frames}:x='{x}':y='ih/2-(ih/zoom/2)'"
-            f":s={W}x{H}:fps={FPS}" + (f",{TINT}" if past else ""), "-frames:v", str(frames), *ENC, str(out))  # fmt: skip
+            f"scale={W * 2}:{H * 2}:flags=lanczos,zoompan=z='{z}':d={frames}:x='{x}':y='{y}'"
+            f":s={W}x{H}:fps={FPS}{flicker}" + (f",{TINT}" if past else ""), "-frames:v", str(frames), *ENC, str(out))  # fmt: skip
+
+
+def merge_holds(segs: list[dict]) -> list[dict]:
+    """Back-to-back stills of the same picture become one longer move, so a held picture doesn't jump back to its
+    first frame at every new line."""
+    out: list[dict] = []
+    for g in segs:
+        p = out[-1] if out else None
+        if p and not p["clip"] and not g["clip"] and p["pic"] == g["pic"] and p["past"] == g["past"]:
+            p["ms"] += g["ms"]
+            continue
+        out.append(dict(g))
+    return out
 
 
 def clip_track(clip: Path, ms: int, out: Path, past: bool = False) -> None:
@@ -583,6 +754,16 @@ def render(db, st) -> str:
                 errs.append(f"scene {i}: missing — give its shots")
                 continue
             split_long(sc, x["ms"], x["pace_name"])
+            if (
+                x["new"] is not None
+                and isinstance(sc.get("shots"), list)
+                and all(isinstance(h, dict) for h in sc["shots"])
+            ):
+                n = fit_new(
+                    sc["shots"], x["new"]
+                )  # too many new pictures: cut back in code, not another call (#193)
+                if n:
+                    log.info("story %s scene %s: %d shots cut back to earlier pictures", st.id, i, n)
             errs += [f"scene {i}: {e}" for e in check_shots(sc, x["ids"], set(x["slugs"]), x["ms"], x["pace_name"],
                                                             x["new"]) + strategy.picture_errors(fmt, sc.get("shots") or [], cfg)]  # fmt: skip
         return errs
@@ -614,6 +795,10 @@ def render(db, st) -> str:
         return row.scene_json, i, x["starts"], x["place"], cache[str(i)]["shots"], set_key
 
     painted_any = any(sh.get("key") for sc in cache.values() for sh in sc.get("shots", []))
+    if not painted_any:
+        fill_heroes(cache, clip_plan(at, total, clips_wanted(st, cfg)))
+    limit_clips(cache, clips_wanted(st, cfg), at, total)
+    pick_subtle(cache, subtle_wanted(st, cfg), at, total)
     if (
         not (st.meta or {}).get("shotlist_approved") and not painted_any
     ):  # you approve the shot list first (#191)
@@ -672,7 +857,7 @@ def render(db, st) -> str:
         for row in rows:
             sc, i, starts, place, shots, set_key = board(row)
             span = timing(shots, starts, sc["duration_ms"])
-            tracks = []
+            tracks, segs = [], []
             for k, (s, (a, b)) in enumerate(zip(shots, span, strict=True)):
                 if not s.get("key") and s.get("same_as") is not None:
                     s["key"] = shots[s["same_as"]]["key"]
@@ -750,15 +935,20 @@ def render(db, st) -> str:
                         )
                     _save(st, illustrated=dict(cache))
                     db.commit()
-                if s.get("hero") and not s.get("clip"):
-                    secs = 5 if b - a <= 5200 else 10
+                if (s.get("hero") or s.get("subtle")) and not s.get("clip") and s.get("key"):
+                    secs = SUBTLE_S if not s.get("hero") or b - a <= 5200 else 10
                     cost = X.video_usd("calm", secs)
-                    if (st.cost_usd or 0) + cost <= P.spend_limit(st):
+                    unpainted = unpainted_new(cache)
+                    if (st.cost_usd or 0) + cost + unpainted * X.PICTURE_USD <= P.spend_limit(
+                        st
+                    ):  # pictures first
                         try:
-                            data = X.video_wait(X.video_submit("calm", P._path(s["key"]).read_bytes(),
-                                                               f"{s.get('motion') or 'Subtle natural movement.'} Keep "
-                                                               "this exact 2D painted cartoon style, faces and place. "
-                                                               "Slow gentle camera. No new people.", secs))  # fmt: skip
+                            ask = subtle_prompt(s) if not s.get("hero") else (
+                                f"{s.get('motion') or 'Subtle natural movement.'} Keep this exact 2D painted cartoon "
+                                "style, faces and place. Slow gentle camera. No new people.")  # fmt: skip
+                            data = X.video_wait(
+                                X.video_submit("calm", P._path(s["key"]).read_bytes(), ask, secs)
+                            )
                             f = work / f"s{i}-{k}.mp4"
                             f.write_bytes(data)
                             P._record(st, "clips", cost)
@@ -769,11 +959,14 @@ def render(db, st) -> str:
                             db.commit()
                         except Exception as e:  # noqa: BLE001 — the picture with a camera move stays
                             log.warning("hero clip scene %s shot %s failed: %s", i, k, e)
-                t = work / f"t{i}-{k}.mp4"
-                if s.get("clip"):
-                    clip_track(P._path(s["clip"]), b - a, t, bool(s.get("flashback")))
+                segs.append({"clip": s.get("clip"), "pic": s["key"], "ms": b - a, "k": k, "shot": s,
+                             "past": bool(s.get("flashback"))})  # fmt: skip
+            for n, g in enumerate(merge_holds(segs)):
+                t = work / f"t{i}-{n}.mp4"
+                if g["clip"]:
+                    clip_track(P._path(g["clip"]), g["ms"], t, g["past"])
                 else:
-                    still_track(P._path(s["key"]), b - a, k, t, bool(s.get("flashback")))
+                    still_track(P._path(g["pic"]), g["ms"], g["k"], t, g["past"], g["shot"])
                 tracks.append(t)
             lst = work / f"scene{i}.txt"
             lst.write_text("".join(f"file '{t}'\n" for t in tracks), "utf-8")

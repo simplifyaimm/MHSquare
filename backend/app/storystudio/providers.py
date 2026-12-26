@@ -84,6 +84,7 @@ def route(cfg: dict, stage: str) -> dict:
         "provider": r.get("provider") or OLD,
         "model": r.get("model") or "",
         "batch": bool(r.get("batch")),
+        **{k: r[k] for k in ("effort", "thinking") if r.get(k)},  # how the model thinks (#193)
     }
 
 
@@ -174,10 +175,14 @@ def _anthropic_headers() -> dict:
 
 
 def anthropic_body(model: str, system: str | None, messages: list[dict], max_tokens: int,
-                   prefix: str | None = None) -> dict:  # fmt: skip
+                   prefix: str | None = None, effort: str | None = None, thinking: str | None = None) -> dict:  # fmt: skip
     """Claude 5.x models take no temperature (400) and think adaptively by default. A prefix (the cast, places and
     rules every call of a stage shares) goes first in the system prompt, marked for caching."""
     body = {"model": model, "max_tokens": max_tokens, "messages": messages}
+    if effort:  # how hard the model thinks (low … max); a layout task needs less than writing (#193)
+        body["output_config"] = {"effort": effort}
+    if thinking == "off" and model.startswith("claude-sonnet-5-5"):  # Sonnet 5.5 turns thinking off this way
+        body["thinking"] = {"type": "between_tools"}  # (no tools here, so: no hidden thinking at all, #193)
     if prefix:
         body["system"] = [{"type": "text", "text": prefix, "cache_control": {"type": "ephemeral"}}] + (
             [{"type": "text", "text": system}] if system else []
@@ -198,25 +203,37 @@ def anthropic_text(msg: dict) -> str:
     return "".join(b.get("text", "") for b in msg.get("content") or [] if b.get("type") == "text")
 
 
-def _anthropic(model, system, messages, max_tokens, prefix=None) -> tuple[str, float, str]:
+def _anthropic(
+    model, system, messages, max_tokens, prefix=None, effort=None, thinking=None
+) -> tuple[str, float, str]:
     cost = 0.0
     headers = _anthropic_headers()
     if server_fallback(model):
         headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
     for _ in range(2):  # thinking counts against max_tokens: a cut-off reply gets one roomier retry
-        body = anthropic_body(model, system, messages, max_tokens, prefix)
+        body = anthropic_body(model, system, messages, max_tokens, prefix, effort, thinking)
         if server_fallback(model):
             body["fallbacks"] = "default"
         msg = _post("anthropic", f"{ANTHROPIC}/messages", body, headers)
         cost += anthropic_usd(msg.get("model") or model, msg.get("usage") or {})
+        u = msg.get("usage") or {}
+        log.info("story anthropic/%s: %s in (+%s cached), %s out, %s, $%.4f", msg.get("model") or model,
+                 u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("output_tokens"),
+                 msg.get("stop_reason"), cost)  # fmt: skip
         if msg.get("stop_reason") != "max_tokens":
             try:
                 return anthropic_text(msg), cost, f"anthropic/{msg.get('model') or model}"
             except LLMError as e:
                 e.cost_usd = cost  # a refusal before any output may still be billed
                 raise
+        tail = "".join(b.get("text", "") for b in msg.get("content") or [] if b.get("type") == "text")[-400:]
+        log.warning("story anthropic/%s cut off at %s tokens; reply ends: %s", model, max_tokens, tail)
+        if max_tokens >= 64000:
+            break
         max_tokens = min(64000, max_tokens * 2)
-    raise LLMError(ErrorKind.invalid, f"anthropic/{model}: reply cut off at max_tokens={max_tokens}")
+    e = LLMError(ErrorKind.invalid, f"anthropic/{model}: reply cut off at max_tokens={max_tokens}")
+    e.cost_usd = cost  # the cut-off replies were billed: the story counts them (#193)
+    raise e
 
 
 def _gemini_text(model, system, messages, max_tokens, temperature) -> tuple[str, float, str]:
@@ -274,12 +291,14 @@ def call_text(r: dict, system: str | None, messages: list[dict], *, max_tokens: 
     try:
         if p == "anthropic":
             try:
-                return _anthropic(m, system, messages, max_tokens, prefix)
+                return _anthropic(m, system, messages, max_tokens, prefix, r.get("effort"), r.get("thinking"))
             except LLMError as e:
                 if "refusal" not in str(e) or m == REFUSAL_FALLBACK:
                     raise
                 log.warning("story anthropic/%s declined: one try on %s", m, REFUSAL_FALLBACK)
-                text, cost, used = _anthropic(REFUSAL_FALLBACK, system, messages, max_tokens, prefix)
+                text, cost, used = _anthropic(
+                    REFUSAL_FALLBACK, system, messages, max_tokens, prefix, r.get("effort")
+                )
                 return text, cost + (getattr(e, "cost_usd", 0.0) or 0.0), used
         if p == "gemini":
             return _gemini_text(m, system, messages, max_tokens, temperature)
@@ -514,6 +533,10 @@ def route_errors(models: dict) -> list[str]:
             errs.append(f"{stage}: provider must be one of {', '.join(PROVIDERS)}")
             continue
         p = r["provider"]
+        if r.get("thinking") not in (None, "off"):
+            errs.append(f"{stage}: thinking can only be off (or left out)")
+        if r.get("effort") not in (None, "low", "medium", "high", "xhigh", "max"):
+            errs.append(f"{stage}: effort must be low, medium, high, xhigh or max")
         if p != OLD and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:-]{1,80}", str(r.get("model") or "")):
             errs.append(f"{stage}: give a model id")
         if stage in PICTURE_STAGES and p not in ("gemini", OLD, "openrouter_direct"):

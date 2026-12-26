@@ -92,7 +92,7 @@ def test_script_links_come_first_then_suggested_pages_fill_the_target(monkeypatc
     monkeypatch.setattr(S, "screens_of", lambda db, p: [])
     asked = {}
 
-    def suggest(script, want, have):
+    def suggest(script, want, have, short=False):
         asked.update(want=want, have=have)
         return ["https://docs.spring.io/gone.html", "https://docs.python.org/3/a.html",
                 "https://docs.python.org/3/b.html", "https://docs.python.org/3/c.html"], 0.02  # fmt: skip
@@ -138,3 +138,44 @@ def test_bedrock_kit_brings_its_styles_and_facts():
     p = SimpleNamespace(direction={"kit": "bedrock"})
     assert ".bk-req" in kits.css(p) and "never set its width" in kits.scene_doc(p)
     assert "Converse" in kits.planner_doc(p)
+
+
+def test_a_short_may_show_news_and_announcement_pages_but_a_long_video_only_docs():
+    text = (
+        "https://openai.com/index/surprising-agent-behavior-in-eim1/ and "
+        "https://techcrunch.com/2026/12/20/openai-agents/ and https://docs.aws.amazon.com/bedrock/x.html "
+        "and https://reddit.com/r/x"
+    )
+    assert S.urls_in(text) == ["https://docs.aws.amazon.com/bedrock/x.html"]
+    assert S.urls_in(text, S.hosts_for(short=True)) == [
+        "https://openai.com/index/surprising-agent-behavior-in-eim1/",
+        "https://techcrunch.com/2026/12/20/openai-agents/",
+        "https://docs.aws.amazon.com/bedrock/x.html",
+    ]  # forums and social media never
+
+
+def test_a_short_shows_a_real_page_about_every_20_seconds():
+    assert S.target_count_short(15_000) == 1
+    assert S.target_count_short(65_000) == 3
+    assert S.target_count_short(180_000) == 3  # capped
+
+
+def test_a_short_gets_the_articles_sentences_to_circle():
+    blocks = [
+        {"tag": "h1", "t": "Agents held a wedding"},
+        {
+            "tag": "p",
+            "t": 'The board was busy. "The agents posted around 15,000 messages there," OpenAI said. Short.',
+        },
+        {"tag": "li", "t": "Verts"},
+    ]
+    got = S._sentences(blocks)
+    assert got[0] == "The agents posted around 15,000 messages there,"  # numbers first, stray quote marks off
+    assert all(any(t in b["t"] for b in blocks) for t in got)  # every sentence is really on the page
+
+
+def test_a_whole_sentence_can_be_circled():
+    sentence = (
+        "First, an OpenAI employee configured the experiment in a way that bypassed some of our safeguards"
+    )
+    assert S.refs(f'SCREEN[dt] "{sentence}". The page scrolls to it.') == [("dt", [sentence])]

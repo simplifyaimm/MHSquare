@@ -416,7 +416,7 @@ def _cost_out(db: Session, st: Story) -> dict:
 def _shotlist_out(st: Story) -> list[dict]:
     cache = (st.meta or {}).get("illustrated") or {}
     return [{"scene": int(i), "shots": [{"k": k, **{f: s.get(f) for f in ("lines", "characters", "camera", "picture",
-                                                                      "hero", "same_as", "flashback", "paints",
+                                                                      "hero", "subtle", "same_as", "flashback", "paints",
                                                                       "safe_changes", "reused")},
                                           "url": url(s.get("key")), "clip_url": url(s.get("clip"))}
                                          for k, s in enumerate(sc.get("shots", []))]}
@@ -453,6 +453,7 @@ def _story_out(db: Session, st: Story, full: bool = True) -> dict:
         shotlist=_shotlist_out(st),
         shotlist_pending=bool((st.meta or {}).get("shotlist_pending")),
         clips_per_episode=_clips(st),
+        subtle_clips=_subtle(st),
     )  # fmt: skip
     return out
 
@@ -597,6 +598,13 @@ def _clips(st: Story) -> int:
     return IL.clips_wanted(st, lint.settings(st.channel))
 
 
+def _subtle(st: Story) -> int:
+    from app.storystudio import illustrated as IL
+    from app.storystudio import lint
+
+    return IL.subtle_wanted(st, lint.settings(st.channel))
+
+
 def _start_scenes(db: Session, st: Story) -> None:
     from app.storystudio import tasks
 
@@ -625,6 +633,7 @@ def approve_shotlist(story_id: uuid.UUID, db: Session = Depends(get_db)):
 
 class ClipsBody(BaseModel):
     clips: int = Field(ge=0, le=6)
+    subtle: int | None = Field(default=None, ge=0, le=10)  # small-movement clips (#193)
 
 
 @router.post("/stories/{story_id}/clips")
@@ -632,7 +641,8 @@ def set_clips(story_id: uuid.UUID, body: ClipsBody, db: Session = Depends(get_db
     """This episode's number of animated clips (hook, turn, climax first). Fewer than planned drops the extras; more
     than planned needs the shot list planned again."""
     st = _get(db, story_id)
-    st.meta = {**(st.meta or {}), "clips_per_episode": body.clips}
+    st.meta = {**(st.meta or {}), "clips_per_episode": body.clips,
+               **({"subtle_clips": body.subtle} if body.subtle is not None else {})}  # fmt: skip
     db.commit()
     return _story_out(db, st)
 

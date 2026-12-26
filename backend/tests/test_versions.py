@@ -60,6 +60,8 @@ def test_hinglish_version_retimes_the_english_shots_without_ai(fakes, ready_proj
     asked = []
 
     def matcher(alias, messages, *, system=None, **kw):
+        if "ON-SCREEN TEXT" in system:  # the Hinglish review keeps every English screen here
+            return json.dumps({"shots": []}), client.CallResult(alias=alias, cost_usd=0.001)
         asked.append(messages[0]["content"])
         assert "line up two narrations" in system
         return json.dumps({"starts": [1, 2, 4]}), client.CallResult(alias=alias, cost_usd=0.002)
@@ -163,3 +165,41 @@ def test_hindi_full_stop_ends_a_phrase():
     words = [{"w": w, "start_ms": i * 300, "end_ms": i * 300 + 250} for i, w in enumerate(
         ["ChatGPT", "search", "नहीं", "करता।", "वो", "answer", "बनाता", "है।"])]  # fmt: skip
     assert [s["text"] for s in segment_words(words)] == ["ChatGPT search नहीं करता।", "वो answer बनाता है।"]
+
+
+def test_only_a_shot_that_should_follow_the_hinglish_gets_hinglish_text(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.generation import templates as T
+
+    tpl = T.to_prompt("stat", {"eyebrow": "SCALE", "value": "15,000", "label": "messages", "on": "messages"})
+    shots = [
+        SimpleNamespace(index=0, visual_type="code_animation", prompt="Card 'What if the server dies?'", notes="",
+                        transcript_text="Server down ho gaya toh kya hoga?"),
+        SimpleNamespace(index=1, visual_type="code_animation", prompt=tpl, notes="", transcript_text="15,000 messages"),
+        SimpleNamespace(index=2, visual_type="code_animation", prompt='SCREEN[quotas] "Requests per minute"',
+                        notes="", transcript_text="limit dekho"),
+    ]  # fmt: skip
+    english = [SimpleNamespace(index=s.index, transcript_text="en") for s in shots]
+    answer = {"shots": [
+        {"n": 1, "why": "the hook question is spoken", "prompt": "Card 'Server down ho gaya toh?'"},
+        {"n": 2, "why": "bad", "prompt": "@template stat\n{not json"},  # broken template: dropped
+        {"n": 3, "why": "bad", "prompt": 'SCREEN[quotas] "Limit"'},  # real-page text changed: dropped
+    ]}  # fmt: skip
+
+    class DB:
+        def scalars(self, _q):
+            return shots
+
+    seen = {}
+
+    def chat(alias, messages, *, system=None, **kw):
+        seen["system"] = system
+        return json.dumps(answer), client.CallResult(alias=alias, cost_usd=0.01)
+
+    monkeypatch.setattr(V.llm, "chat", chat)
+    changed, cost = V.localise(DB(), SimpleNamespace(id="v"), english)
+    assert [c["index"] for c in changed] == [0] and cost == 0.01
+    assert shots[0].prompt == "Card 'Server down ho gaya toh?'" and "Hinglish on screen" in shots[0].notes
+    assert shots[1].prompt == tpl and shots[2].prompt == 'SCREEN[quotas] "Requests per minute"'
+    assert "ROMAN Hinglish" in seen["system"]

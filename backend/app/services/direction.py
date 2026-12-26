@@ -142,6 +142,10 @@ def recommend(p: Project, profile: StyleProfile, script: str) -> dict:
         d = normalise(extract_json(text), profile)
     except (ValueError, KeyError) as ex:
         raise DirectionError(f"could not read the recommendation: {ex}") from ex
+    if style.is_short(
+        p.content_type
+    ):  # Shorts and reels wear the Bedrock series' notebook look, never the dark
+        d = d.model_copy(update={"look": "notebook"})  # look every other creator uses (decision #196)
     return {**d.model_dump(), "source": "ai", "model": res.alias, "cost_usd": round(res.cost_usd, 4),
             "at": datetime.now(UTC).isoformat(timespec="seconds"), "style_profile_version": profile.version}  # fmt: skip
 

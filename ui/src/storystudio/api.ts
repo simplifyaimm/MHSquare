@@ -120,6 +120,7 @@ export type Shot = {
   camera: string;
   picture: string;
   hero: boolean;
+  subtle?: boolean;
   same_as: number | null;
   flashback?: boolean;
   paints?: number;
@@ -331,6 +332,7 @@ export type Story = StorySummary & {
   shotlist?: { scene: number; shots: Shot[] }[];
   shotlist_pending?: boolean;
   clips_per_episode?: number;
+  subtle_clips?: number;
   judge: {
     scores?: Record<string, number>;
     weak_scenes?: { index: number; why: string }[];
@@ -413,7 +415,9 @@ export function useStoryMutations(id?: string) {
     approve: m((stage: Stage) => api(`/story/stories/${id}/stages/${stage}/approve`, json("POST"))),
     batchNow: m<void>(() => api(`/story/stories/${id}/batch/now`, json("POST"))),
     approveShotlist: m<void>(() => api(`/story/stories/${id}/shotlist/approve`, json("POST"))),
-    setClips: m((clips: number) => api(`/story/stories/${id}/clips`, json("POST", { clips }))),
+    setClips: m((b: { clips: number; subtle?: number }) =>
+      api(`/story/stories/${id}/clips`, json("POST", b)),
+    ),
     repaint: useMutation({
       mutationFn: (v: { shots: string[]; note: string }) =>
         api<{ marked: string[]; capped: string[]; cap: number }>(

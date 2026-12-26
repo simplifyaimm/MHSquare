@@ -376,9 +376,9 @@ def _plan(db: Session, p: Project) -> None:
     from app.services.generation import kits
 
     brief += kits.planner_doc(p)
-    if long_form and script.strip():  # real documentation pages, about one every 1½–2 minutes (decision #188)
-        direction_cost += SCR.prepare(db, p, script, duration)
-    if screen_brief := SCR.planner_block(db, p, duration if long_form else 0):
+    if script.strip():  # real pages: docs every 1½–2 min (#188); a Short also news/blogs, about every 20 s (#195)
+        direction_cost += SCR.prepare(db, p, script, duration, short=not long_form)
+    if screen_brief := SCR.planner_block(db, p, duration, short=not long_form):
         brief += "\n\n" + screen_brief
     if p.direction:
         brief += "\n\n" + DIR.brief(p.direction)

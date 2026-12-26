@@ -3,9 +3,11 @@
 The creator uploads the Hinglish narration (required) and, optionally, the Hinglish script. The version project goes
 through the normal ingest (cleanup, transcription, cut review). Then, instead of planning new shots, `match` lines
 the English shot list up with the Hinglish narration: one text call tells, for every English shot, at which phrase
-of the Hinglish narration the same idea starts. The shots keep their visuals (same prompts, on-screen text stays
-English) and are re-rendered from the English scene code, sped up or slowed down to the new timing — no AI cost
-per shot (generation.source_scene).
+of the Hinglish narration the same idea starts. Most shots keep their visuals (same prompts, English on screen) and
+are re-rendered from the English scene code, sped up or slowed down to the new timing — no AI cost per shot
+(generation.source_scene). Then `localise` reviews the shot list once: where the screen should follow the Hinglish
+narration (a line shown as spoken, a question or punchline, an example the Hinglish told differently) it rewrites
+only that shot's on-screen text in Roman Hinglish; a rewritten shot is generated normally (decision #197).
 """
 
 import logging
@@ -195,6 +197,104 @@ def match(db: Session, p: Project) -> None:
     p.direction = src.direction
     p.plan_meta = {"model": res.alias, "cost_usd": round(res.cost_usd, 4), "segments": len(segs),
                    "matched_from": str(src.id), "source_shots": mapping}  # fmt: skip
+    db.flush()
+    try:  # never fails the version: without it every shot simply keeps its English screen
+        changed, cost = localise(db, p, src_shots)
+        p.plan_meta = {**p.plan_meta, "localised": changed, "cost_usd": round(res.cost_usd + cost, 4)}
+    except Exception as e:  # noqa: BLE001
+        log.warning("version %s: on-screen text not localised: %s", p.id, e)
     p.status, p.error = ProjectStatus.planned, None
     db.commit()
     log.info("version %s: %d shots re-timed to %d ms", p.id, len(times), duration)
+
+
+# ---------------------------------------------------------------- Hinglish on screen where it matters
+
+MAX_LOCALISED = (
+    0.3  # at most this share of shots is rewritten: the version stays the English video, re-voiced
+)
+
+LOCALISE_SYSTEM = """You adapt the ON-SCREEN TEXT of a tech explainer's shots for its Hinglish version (Hindi +
+English mixed). The animations stay the same; most shots keep their English text, which is fine: Indian viewers read
+tech English every day. Change a shot only where the screen should follow what the Hinglish narration says:
+- a line the narrator says that is also written on screen (a question, a punchline, a quote, a takeaway, a hook);
+- an example, analogy or name that the Hinglish narration tells differently (an Indian example instead of the
+  English one, a different number or scenario);
+- a heading that would read oddly against the Hinglish voice-over.
+Never change a shot just to translate it. Never translate technical terms, API names, code, numbers, product names,
+UI labels or anything copied from a real page.
+
+How to rewrite a chosen shot:
+- write the new text in ROMAN Hinglish (Latin letters, e.g. "Kya hota hai agar server down ho jaye?"), never
+  Devanagari, keeping tech words in English; about the same length as before so the layout still fits;
+- change ONLY the visible text (headings, labels, captions, card text, quoted lines). Keep everything else
+  character for character: the layout, icons, colours, animation description, SCREEN[...] references and their
+  quoted page text, and the JSON structure of an @template prompt (same keys, valid JSON);
+- an "on" cue (the narration word that triggers a beat) must be a word that appears in the HINGLISH narration of
+  that shot written in Latin letters exactly as transcribed; if there is none, remove that "on" entry.
+Rewrite at most {cap} shots; fewer is better. Reply with ONLY JSON:
+{{"shots": [{{"n": 3, "why": "one short reason", "prompt": "the complete new prompt"}}]}}  ({{"shots": []}} if none)"""
+
+
+def _localise_user(shots: list[Shot], src_by_index: dict[int, Shot]) -> str:
+    rows = []
+    for s in shots:
+        en = src_by_index.get(s.index)
+        rows.append(f"### SHOT {s.index + 1} ({s.visual_type})\nENGLISH NARRATION: {(en.transcript_text if en else '').strip()}"
+                    f"\nHINGLISH NARRATION: {s.transcript_text.strip()}\nPROMPT:\n{s.prompt.strip()}")  # fmt: skip
+    return "\n\n".join(rows)
+
+
+def _keeps_shape(old: str, new: str) -> bool:
+    """A rewrite may change visible text only: a template stays a valid template, real-page references stay."""
+    from app.services.generation import templates as T
+    from app.services.screens import REF
+
+    if not new.strip() or REF.findall(old) != REF.findall(new):
+        return False
+    try:
+        a, b = T.parse(old), T.parse(new)
+    except T.TemplateError:
+        return False
+    if (a is None) != (b is None):
+        return False
+    if a is not None:
+        if a[0] != b[0]:
+            return False
+        try:
+            T.validate(b[0], b[1])
+        except T.TemplateError:
+            return False
+    return True
+
+
+def localise(db: Session, p: Project, src_shots: list[Shot]) -> tuple[list[dict], float]:
+    """Rewrite the on-screen text of the few shots that should follow the Hinglish narration. Returns
+    ([{index, why}], cost). A rewrite that breaks the shot's structure is dropped (the shot keeps English)."""
+    from app.services.planner import extract_json
+
+    shots = list(db.scalars(select(Shot).where(Shot.project_id == p.id).order_by(Shot.index)))
+    if not shots:
+        return [], 0.0
+    cap = max(1, int(len(shots) * MAX_LOCALISED))
+    cfg = routing.load()
+    text, res = llm.chat(cfg.planner.model,
+                         [{"role": "user", "content": _localise_user(shots, {s.index: s for s in src_shots})}],
+                         system=LOCALISE_SYSTEM.format(cap=cap), fallbacks=cfg.planner.fallbacks, max_tokens=16000,
+                         temperature=0.3, timeout=900)  # fmt: skip
+    try:
+        picks = extract_json(text).get("shots") or []
+    except ValueError:
+        return [], res.cost_usd
+    by_n = {s.index + 1: s for s in shots}
+    changed: list[dict] = []
+    for x in picks:
+        if len(changed) >= cap or not isinstance(x, dict):
+            continue
+        s, new = by_n.get(x.get("n")), str(x.get("prompt") or "")
+        if s is None or new.strip() == s.prompt.strip() or not _keeps_shape(s.prompt, new):
+            continue
+        s.prompt = new.strip()
+        s.notes = ((s.notes or "") + f"\n[Hinglish on screen: {str(x.get('why') or '')[:160]}]").strip()
+        changed.append({"index": s.index, "why": str(x.get("why") or "")[:160]})
+    return changed, res.cost_usd

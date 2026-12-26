@@ -69,7 +69,7 @@ def test_sonnet_asks_for_anthropics_fallback_but_haiku_and_batches_dont(monkeypa
 def test_a_sonnet_refusal_gets_one_try_on_opus(monkeypatch):
     calls = []
 
-    def anthropic(model, system, messages, max_tokens, prefix=None):
+    def anthropic(model, system, messages, max_tokens, prefix=None, effort=None, thinking=None):
         calls.append(model)
         if model == "claude-sonnet-5-5":
             raise SPV.LLMError(SPV.ErrorKind.invalid, "anthropic: the model declined this request (refusal)")

@@ -85,3 +85,30 @@ def test_wordy_or_odd_answers_are_trimmed_not_rejected(ready_project):  # noqa: 
                            "hook": "h" * 400, "pacing": "Brisk", "density": "RICH"}, style.active(db))  # fmt: skip
     assert len(d.persona) <= 120 and d.persona.endswith("…") and len(d.hook) <= 240
     assert d.pacing == "medium" and d.density == "rich"
+
+
+def test_shorts_and_reels_default_to_the_notebook_look():
+    from types import SimpleNamespace
+
+    short = SimpleNamespace(direction=None, content_type="reel")
+    assert style.look(short) == "notebook"  # never the dark look every other creator uses
+    assert style.look(SimpleNamespace(direction=None, content_type="long_form")) == "brand"
+    chosen = SimpleNamespace(direction={"look": "brand"}, content_type="reel")
+    assert style.look(chosen) == "brand"  # the creator can still switch one video back
+
+
+def test_the_ai_direction_for_a_short_is_always_notebook(fakes, ready_project, monkeypatch):  # noqa: F811
+    from app.llm import client as llm_client
+
+    with get_sessionmaker()() as db:
+        p = db.get(Project, uuid.UUID(ready_project[2]))
+        p.content_type = "reel"
+        answer = '{"primary_mode": "tech", "modes": ["tech"], "look": "brand"}'
+        monkeypatch.setattr(DIR.llm, "chat", lambda *a, **k: (answer, SimpleResult()))
+        d = DIR.recommend(p, style.active(db), "# Kafka\n\nKafka is a log.")
+    assert d["look"] == "notebook"
+    assert llm_client  # imported for the patch target's module
+
+
+class SimpleResult:
+    alias, cost_usd = "fake", 0.0
