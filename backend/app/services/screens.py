@@ -289,11 +289,12 @@ def planner_block(db: Session, p: Project, duration_ms: int = 0, short: bool = F
     rhythm = ""
     if duration_ms and short:
         n = min(target_count_short(duration_ms), len(rows))
-        rhythm = (f"REQUIRED (Short): exactly {n} shots MUST put a real page on screen — the proof that this is real "
-                  "news is what makes a reel credible. Pick the moments where the narration states what a page says "
-                  "(a number, a quote, the claim). Spread them out, never in the first 3 seconds (the hook stays a "
-                  "bold animation), never two in a row, each at least 3 seconds so the circled line can be read on a "
-                  "phone. A page shot is a free code_animation (never an @template): the page fills most of the "
+        rhythm = (f"PAGES IN A SHORT (decision #199): if this Short reports news, a launch, a number or a claim from a "
+                  f"source, exactly {n} shots MUST put a real page on screen (the proof makes a reel credible), at the "
+                  "moments where the narration states what the page says. If it explains how something works, show "
+                  "at most 1 page and only where seeing it makes a beginner trust the point; otherwise none, because "
+                  "drawings explain better. Never in the first 3 seconds, never two in a row, each at least 3 "
+                  "seconds. A page shot is a free code_animation (never an @template): the page fills most of the "
                   "vertical frame, scrolls to the sentence and circles it, with a short headline above. ")  # fmt: skip
     elif duration_ms:
         n = min(target_count(duration_ms), len(rows) * 2)

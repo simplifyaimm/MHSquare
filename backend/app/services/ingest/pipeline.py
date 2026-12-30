@@ -180,8 +180,39 @@ def step_cleanup(project_id: str) -> None:
         _fail(pid, e)
 
 
+_HINGLISH_WORDS = frozenset("hai hain tha thi the kya kyun kaise nahi nahin ka ki ke ko se mein aur toh bhi yeh ye "
+                            "woh wo jo par ab agar lekin matlab aap apna apni hum hota hoti karta karte karo dekho "
+                            "bata batao samjho chahiye wala wali".split())  # fmt: skip
+
+
+def script_is_hinglish(text: str) -> bool:
+    """Hinglish narration, written in Devanagari or in Roman letters ("Kya hota hai…"); English otherwise."""
+    letters = [c for c in text if c.isalpha()]
+    if letters and sum("\u0900" <= c <= "\u097f" for c in letters) / len(letters) > 0.15:
+        return True
+    words = [w.strip(".,!?:;\"'()").lower() for w in text.split()]
+    words = [w for w in words if w.isalpha()]
+    return len(words) >= 20 and sum(w in _HINGLISH_WORDS for w in words) / len(words) > 0.08
+
+
+def _hinglish(p: Project) -> bool:
+    """From the project name, else from the uploaded script itself (decision #200)."""
+    if "hinglish" in (p.name or "").lower():
+        return True
+    db = Session.object_session(p)
+    a = latest_asset(db, p.id, AssetKind.script) if db is not None else None
+    try:
+        return a is not None and script_is_hinglish(
+            get_storage().path(a.storage_key).read_text("utf-8-sig")[:20000]
+        )
+    except OSError:
+        return False
+
+
 def _cloud(p: Project) -> bool:
-    return (p.ingest_settings or {}).get("engine") == "scribe"
+    """Scribe when chosen, or by default for a Hinglish project or script: local WhisperX garbles Hinglish (decision #199)."""
+    engine = (p.ingest_settings or {}).get("engine")
+    return engine == "scribe" or (not engine and _hinglish(p))
 
 
 def _transcriber(p: Project):
@@ -214,7 +245,7 @@ def step_transcribe(project_id: str, stage: str) -> None:
             if src is None:
                 raise IngestError(f"missing {kind}")
             path = get_storage().path(src.storage_key)
-            lang = (p.ingest_settings or {}).get("language")
+            lang = (p.ingest_settings or {}).get("language") or ("hi" if _cloud(p) and _hinglish(p) else None)
             result = _transcriber(p).transcribe(path, lang)
             version = 1 if stage == "raw" else 2
             db.execute(delete(Transcript).where(Transcript.project_id == pid, Transcript.version == version))

@@ -14,6 +14,7 @@ import html as _html
 import json
 import math
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -339,7 +340,9 @@ class Ctx:
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", s.lower())
+    """Letters and digits of any script (Devanagari vowel signs included), so a Hinglish cue like "तिल" matches the
+    spoken word; punctuation, spaces and symbols are dropped (decision #199)."""
+    return "".join(c for c in s.lower() if unicodedata.category(c)[0] in "LMN")
 
 
 class Beats:

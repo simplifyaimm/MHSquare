@@ -62,7 +62,11 @@ KITS = {
 
 
 def kit_of(project) -> str | None:
-    k = ((getattr(project, "direction", None) or {}) if project is not None else {}).get("kit")
+    from app.services.style.defaults import series_of
+
+    k = series_of(getattr(project, "name", None)).get("kit") or (
+        ((getattr(project, "direction", None) or {}) if project is not None else {}).get("kit")
+    )  # a series always wears its kit (decision #201)
     return k if k in KITS else None
 
 

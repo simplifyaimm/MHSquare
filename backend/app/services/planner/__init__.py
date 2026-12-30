@@ -304,6 +304,25 @@ def _script_text(db: Session, p: Project) -> str:
     return get_storage().path(a.storage_key).read_text("utf-8-sig") if a else ""
 
 
+# Every video is made for a beginner: pictures explain, text only labels (decisions #199, #200).
+BEGINNER_VISUALS = (
+    "BEGINNER VISUALS (every video): explain with pictures a beginner understands without reading: pencil-style "
+    "drawings of the real thing, diagrams with arrows showing what flows where, before/after, a visual metaphor, a "
+    "number that counts up. Draw each key idea as a custom code_animation; use list templates (checklist, steps, "
+    "compare, stat) only when the narration itself is a list or a comparison. On-screen text labels the picture: "
+    "at most 6 words per element, never a sentence or paragraph; text-only cards only for a chapter break or the "
+    "last shot. Where the narration explains code, an API call, a config or a command, show the REAL code in the "
+    "`ide` template (VS Code) copied from the script, and point at the line being talked about on its spoken word. "
+    "OPENING: the first shots (the hook, about 15 s) are a drawn scene of a person and their real problem, e.g. "
+    "someone typing a question and getting a wrong answer, never an editor, console or code; code comes once the "
+    "idea is clear. Where a real page backs a claim, use it (see the pages block). Sync: every beat happens on a word spoken in that "
+    "shot, given as the `on` cue copied exactly as the transcript writes it (Devanagari stays Devanagari)."
+)
+SHORT_VISUALS = (
+    "SHORT/REEL: watched on a phone, often with the sound low; change the picture every 2–4 seconds."
+)
+
+
 def run_planning(project_id: str) -> None:
     pid = uuid.UUID(project_id)
     with get_sessionmaker()() as db:
@@ -376,10 +395,13 @@ def _plan(db: Session, p: Project) -> None:
     from app.services.generation import kits
 
     brief += kits.planner_doc(p)
-    if script.strip():  # real pages: docs every 1½–2 min (#188); a Short also news/blogs, about every 20 s (#195)
+    if (
+        script.strip()
+    ):  # real pages: docs every 1½–2 min (#188); a Short also news/blogs, about every 20 s (#195)
         direction_cost += SCR.prepare(db, p, script, duration, short=not long_form)
     if screen_brief := SCR.planner_block(db, p, duration, short=not long_form):
         brief += "\n\n" + screen_brief
+    brief += "\n\n" + BEGINNER_VISUALS + ("" if long_form else "\n" + SHORT_VISUALS)
     if p.direction:
         brief += "\n\n" + DIR.brief(p.direction)
         modes = p.direction.get("modes") or modes  # the approved direction narrows the brand's enabled modes

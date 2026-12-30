@@ -74,7 +74,14 @@ def _size(p: Project, cv: style.Canvas, quality: str) -> tuple[int, int]:
     return (3840, 2160) if p.resolution == "3840x2160" else (1920, 1080)
 
 
-def _bg(profile) -> str:
+NOTEBOOK_PAPER = "f7f5ee"
+
+
+def _bg(profile, project=None) -> str:
+    """Colour behind a shot that does not fill the frame (a reel's top and bottom): the notebook's cream paper for a
+    notebook video, never the dark brand navy around it (decision #199)."""
+    if project is not None and style.look(project) == "notebook":
+        return NOTEBOOK_PAPER
     return ((profile.animation_style or {}).get("background") or {}).get("to", "#060b14").lstrip("#")
 
 
@@ -156,7 +163,7 @@ def warm_proxy(take_id: str) -> bool:
         profile = style.active(db)
         cv = style.canvas(profile, p)
         W, H = _size(p, cv, "proxy")  # noqa: N806
-        bg = _bg(profile)
+        bg = _bg(profile, p)
         wm = "" if cv.footer and take.generator in FOOTER_GENERATORS else _watermark(profile, cv, W)
         out, n = _proxy_path(p, shot, take, W, H, bg, wm)
         if n <= 0 or out.exists():
@@ -176,7 +183,7 @@ def build_preview(project_id: str, quality: str = "proxy") -> None:
             profile = style.active(db)
             cv = style.canvas(profile, p)
             W, H = _size(p, cv, quality)  # noqa: N806
-            bg = _bg(profile)
+            bg = _bg(profile, p)
             shots = list(db.scalars(select(Shot).where(Shot.project_id == pid).order_by(Shot.index)))
             audio = latest_asset(db, pid, AssetKind.audio_final)
             if not shots or audio is None:

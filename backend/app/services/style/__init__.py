@@ -171,11 +171,13 @@ def canvas(profile: StyleProfile, project: Project) -> Canvas:
 
 def look(project: Project | None) -> str:
     """The video's look from its creative direction: "brand" (dark navy) or "notebook" (light paper). Without a
-    chosen look a long video is "brand" and a Short or reel is "notebook" (decision #196)."""
+    chosen look every video is "brand"; a Short's look is chosen per script by its direction (decision #198)."""
+    if project is not None and (fixed := D.series_of(getattr(project, "name", None)).get("look")):
+        return fixed  # a series keeps its look (decision #201)
     v = ((project.direction if project is not None else None) or {}).get("look")
     if v in D.LOOKS:
         return v
-    return "notebook" if project is not None and is_short(project.content_type) else "brand"
+    return "brand"
 
 
 def look_style(

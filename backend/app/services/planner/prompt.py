@@ -49,10 +49,11 @@ SEGMENTS with exact timestamps, which visual types are available, and whether fa
     eyebrow (optional mono tag, ≤ 4 words, e.g. "02 · THE ANSWER"), headline (≤ 9 words, the line that matters),
     sub (optional, ≤ 10 words), highlight (0–2 words of the headline/sub shown in the accent colour).
     Its `prompt` is a one-line note (e.g. "chapter card"); never put instructions where text is expected.
-15. SCENE TEMPLATES FIRST. Most code_animation shots fit a hand-designed template; give those shots a `template`
-    object {"name": …, "params": {…}} with the EXACT on-screen content (they render with no further AI work and
-    always look on-brand). Only leave `template` out when no template can show the idea — then the `prompt` brief
-    is used to write a custom scene (expensive; aim for ≤ 20% of code_animation shots). Rules for params: short
+15. SCENE TEMPLATES FOR LISTS, DRAWINGS FOR IDEAS. When the narration is a list, steps, a comparison, a stat or a
+    real-world scenario, give the shot a `template` object {"name": …, "params": {…}} with the EXACT on-screen
+    content (it renders with no further AI work and always looks on-brand). When the narration explains how or why
+    something works, leave `template` out and write the `prompt` as a drawing brief: the objects, arrows and changes
+    a beginner needs to see (a custom scene; worth it where it makes the idea click). Rules for params: short
     on-screen text (labels ≤ 4 words), icons only from the icon library, `entity` = a vocabulary id (draws it
     identically), `on` = a word or short phrase spoken in that shot (the element appears on it). Vary templates
     between neighbouring shots. Use the `scenario` template for the running real-world example.

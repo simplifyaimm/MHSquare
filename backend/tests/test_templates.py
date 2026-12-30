@@ -350,3 +350,13 @@ def test_a_long_stat_value_is_drawn_smaller_not_cut():
     size = int(re.search(r'id="v" style="font-size:(\d+)px', sc.html).group(1))
     assert size < 260 and size * 0.5 * len("OAI-SearchBot") <= 1920 - 240
     assert "font-size:260px" in T.build("stat", {"value": "3×", "label": "faster"}, ctx()).html
+
+
+def test_hinglish_cues_match_devanagari_words():
+    b = T.Beats(
+        ctx([{"w": "मान", "t": 0.2}, {"w": "लो,", "t": 0.5}, {"w": "तिल", "t": 1.4}, {"w": "है.", "t": 1.8}])
+    )
+    assert b.at("तिल", 0, 1) == round(
+        1.4 - 0.12, 2
+    )  # the matra-bearing word is kept, not stripped to nothing
+    assert b.at("लो", 0, 1) == round(0.5 - 0.12, 2)

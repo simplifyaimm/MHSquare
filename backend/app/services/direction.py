@@ -85,7 +85,7 @@ Pick "brand" unless the script is a calm beginner explainer that the notebook lo
 Reply with ONLY JSON:
 {{"primary_mode": "tech", "modes": ["tech", "scenario"], "templates": ["compare", "steps", "scenario"],
  "persona": "Robin, a Java developer (carried example) — or empty if the script has none",
- "hook": "the opening visual in one sentence (what is on screen in the first 15 seconds)",
+ "hook": "the opening visual in one sentence (what is on screen in the first 15 seconds): a drawn scene of a person and their real problem, never an editor, console or code",
  "pacing": "calm|medium|fast", "density": "sparse|balanced|rich", "look": "brand|notebook",
  "reasons": ["why this approach fits THIS script (2–4 short bullets)"],
  "avoid": ["visual approaches that would confuse or bore this audience"]}}"""
@@ -102,6 +102,15 @@ def _system(profile: StyleProfile) -> str:
     )
 
 
+# Shorts and reels: no house look. The look is judged per script (decision #198, replacing #196's always-notebook).
+SHORT_LOOK = (
+    "Look for this Short/reel: ignore the default above and pick whichever look makes THIS script stop the scroll "
+    "and read fastest on a phone. Judge the topic, tone and audience: dark brand for breaking news, hype, drama, "
+    "money and launches; notebook for calm explainers, how-it-works and beginner concepts. The dark look is what "
+    'most tech creators use, so prefer notebook when both fit equally. Give the reason in "reasons".\n\n'
+)
+
+
 def _user(p: Project, profile: StyleProfile, script: str) -> str:
     ps = style.preset(profile, p.content_type)
     pillar = ((profile.brand or {}).get("pillars", {}).get(p.pillar or "", {}) or {}).get(
@@ -110,6 +119,7 @@ def _user(p: Project, profile: StyleProfile, script: str) -> str:
     return (f"Content type: {ps.get('label', p.content_type)} · pillar: {pillar} · audience: {p.audience_level} · "
             f"topic kind: {p.topic_kind or '—'} (reach = broad audience, authority = depth)\n"
             f"Topic: {p.topic or p.name}\nCreator's style notes: {(p.style_notes or '').strip() or '(none)'}\n\n"
+            f"{SHORT_LOOK if style.is_short(p.content_type) else ''}"
             f"## Script\n{script.strip()[:20000]}")  # fmt: skip
 
 
@@ -142,10 +152,8 @@ def recommend(p: Project, profile: StyleProfile, script: str) -> dict:
         d = normalise(extract_json(text), profile)
     except (ValueError, KeyError) as ex:
         raise DirectionError(f"could not read the recommendation: {ex}") from ex
-    if style.is_short(
-        p.content_type
-    ):  # Shorts and reels wear the Bedrock series' notebook look, never the dark
-        d = d.model_copy(update={"look": "notebook"})  # look every other creator uses (decision #196)
+    if fixed := D.series_of(getattr(p, "name", None)):  # a series keeps its look and kit (decision #201)
+        d = d.model_copy(update=fixed)
     return {**d.model_dump(), "source": "ai", "model": res.alias, "cost_usd": round(res.cost_usd, 4),
             "at": datetime.now(UTC).isoformat(timespec="seconds"), "style_profile_version": profile.version}  # fmt: skip
 

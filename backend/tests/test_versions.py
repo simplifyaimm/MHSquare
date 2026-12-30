@@ -203,3 +203,16 @@ def test_only_a_shot_that_should_follow_the_hinglish_gets_hinglish_text(monkeypa
     assert shots[0].prompt == "Card 'Server down ho gaya toh?'" and "Hinglish on screen" in shots[0].notes
     assert shots[1].prompt == tpl and shots[2].prompt == 'SCREEN[quotas] "Requests per minute"'
     assert "ROMAN Hinglish" in seen["system"]
+
+
+def test_english_and_hinglish_scripts_are_told_apart():
+    from app.services.ingest.pipeline import script_is_hinglish
+
+    english = "When you press enter on ChatGPT, your message is split into tokens. " * 4
+    roman = (
+        "Jab aap ChatGPT pe enter dabate ho, toh aapka message tokens mein toot jaata hai. Kya hota hai phir? "
+        * 3
+    )
+    deva = "मान लो आपके गाल पे एक छोटा सा तिल है। AI photo को पहले numbers में बदलते हैं।"
+    assert not script_is_hinglish(english)
+    assert script_is_hinglish(roman) and script_is_hinglish(deva)

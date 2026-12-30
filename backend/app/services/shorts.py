@@ -512,8 +512,10 @@ def _words(db: Session, project_id: uuid.UUID) -> list[dict]:
     return list(t.words) if t else []
 
 
-def _bg(profile) -> str:
-    return ((profile.animation_style or {}).get("background") or {}).get("to", "#060b14").lstrip("#")
+def _bg(profile, project=None) -> str:
+    from app.services.assembly.preview import _bg as frame_bg  # one rule: cream paper behind a notebook video
+
+    return frame_bg(profile, project)
 
 
 def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, words: list[dict],
@@ -538,7 +540,7 @@ def stage_segment(db: Session, p: Project, profile, shot: Shot, cache: Path, wor
     out = cache / f"{shot.index:04d}_{key}.mp4"
     if out.exists():
         return out
-    bg = _bg(profile)
+    bg = _bg(profile, p)
     src, mode = None, "fit16x9"
     if native:  # templates and text cards are re-drawn natively for the vertical panel: sharp and free
         try:

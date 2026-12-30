@@ -87,28 +87,41 @@ def test_wordy_or_odd_answers_are_trimmed_not_rejected(ready_project):  # noqa: 
     assert d.pacing == "medium" and d.density == "rich"
 
 
-def test_shorts_and_reels_default_to_the_notebook_look():
+def test_a_short_has_no_house_look():
     from types import SimpleNamespace
 
-    short = SimpleNamespace(direction=None, content_type="reel")
-    assert style.look(short) == "notebook"  # never the dark look every other creator uses
-    assert style.look(SimpleNamespace(direction=None, content_type="long_form")) == "brand"
-    chosen = SimpleNamespace(direction={"look": "brand"}, content_type="reel")
-    assert style.look(chosen) == "brand"  # the creator can still switch one video back
+    assert style.look(SimpleNamespace(direction=None, content_type="reel")) == "brand"
+    assert style.look(SimpleNamespace(direction={"look": "notebook"}, content_type="reel")) == "notebook"
 
 
-def test_the_ai_direction_for_a_short_is_always_notebook(fakes, ready_project, monkeypatch):  # noqa: F811
-    from app.llm import client as llm_client
+def test_the_ai_picks_a_shorts_look_from_its_script(fakes, ready_project, monkeypatch):  # noqa: F811
+    seen = {}
+
+    def chat(model, messages, **k):
+        seen["user"] = messages[-1]["content"]
+        return '{"primary_mode": "tech", "modes": ["tech"], "look": "brand"}', SimpleResult()
 
     with get_sessionmaker()() as db:
         p = db.get(Project, uuid.UUID(ready_project[2]))
         p.content_type = "reel"
-        answer = '{"primary_mode": "tech", "modes": ["tech"], "look": "brand"}'
-        monkeypatch.setattr(DIR.llm, "chat", lambda *a, **k: (answer, SimpleResult()))
+        monkeypatch.setattr(DIR.llm, "chat", chat)
         d = DIR.recommend(p, style.active(db), "# Kafka\n\nKafka is a log.")
-    assert d["look"] == "notebook"
-    assert llm_client  # imported for the patch target's module
+    assert d["look"] == "brand"  # the AI's choice is kept, not forced to notebook
+    assert "stop the scroll" in seen["user"]
 
 
 class SimpleResult:
     alias, cost_usd = "fake", 0.0
+
+
+def test_a_series_keeps_its_look_and_kit():
+    from types import SimpleNamespace
+
+    from app.services.generation import kits
+
+    ep = SimpleNamespace(
+        name="Bedrock #3 — Knowledge Bases", direction={"look": "brand", "kit": ""}, content_type="long_form"
+    )
+    assert style.look(ep) == "notebook" and kits.kit_of(ep) == "bedrock"
+    other = SimpleNamespace(name="Faceless #4 — MCP", direction={"look": "brand"}, content_type="long_form")
+    assert style.look(other) == "brand" and kits.kit_of(other) is None
